@@ -1,0 +1,40 @@
+//! Réseau du client, en trois couches :
+//!
+//! 1. **Transport** ([`Transport`]) : un canal non fiable (datagrammes) et un
+//!    canal fiable. Phase 1 : l'UDP chiffré d'ORPHEUS. Plus tard : QUIC et
+//!    WebTransport, sans toucher aux couches du dessus.
+//! 2. **Protocole** : encodage des messages, basé sur la crate `orpheus-wire`
+//!    (à brancher).
+//! 3. **Jeu** : ne voit que des événements et des snapshots décodés.
+
+pub mod loopback;
+
+/// Canal d'un message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel {
+    /// Peut être perdu, dupliqué ou arriver dans le désordre : état du jeu, entrées.
+    Unreliable,
+    /// Arrive une fois, dans l'ordre : lobby, chat, commandes, téléchargements.
+    Reliable,
+}
+
+/// Message reçu par un transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Received {
+    pub channel: Channel,
+    pub payload: Vec<u8>,
+}
+
+/// Couche de transport, indépendante du protocole.
+pub trait Transport {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Envoie un message sur le canal demandé.
+    fn send(&mut self, channel: Channel, payload: &[u8]) -> Result<(), Self::Error>;
+
+    /// Renvoie le prochain message reçu, sans bloquer.
+    fn poll(&mut self) -> Result<Option<Received>, Self::Error>;
+
+    /// Taille maximale d'un message non fiable, en octets.
+    fn max_datagram_size(&self) -> usize;
+}

@@ -1,0 +1,60 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/client",
+    "crates/client-assets",
+    "crates/client-net",
+    "crates/client-render",
+    "crates/client-shaders",
+]
+default-members = [
+    "crates/client",
+    "crates/client-assets",
+    "crates/client-net",
+    "crates/client-render",
+    "crates/client-shaders",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "MIT"
+repository = "https://github.com/toinouH/Prom-th-e"
+publish = false
+
+[workspace.dependencies]
+# Bevy fournit l'ECS, les assets, l'interface et le debug ; le rendu du jeu est en Slang.
+bevy = { version = "0.20.1", default-features = false }
+# Ajouté pour le backend OpenGL natif (secours des vieux GPU), que `bevy` n'expose pas.
+bevy_render = { version = "0.20.1", features = ["gles"] }
+# Même version majeure que le naga utilisé par le wgpu de Bevy 0.20, pour valider pareil.
+naga = { version = "30.0.2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+client-assets = { path = "crates/client-assets" }
+client-net = { path = "crates/client-net" }
+client-render = { path = "crates/client-render" }
+client-shaders = { path = "crates/client-shaders" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+needless_pass_by_ref_mut = "warn"
+
+# Bevy est très lent sans optimisation : on optimise les dépendances même en dev.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

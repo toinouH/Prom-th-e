@@ -1,0 +1,24 @@
+[package]
+name = "client-render"
+description = "Rendu de Prométhée : graphe de rendu Slang, backends, niveaux de qualité"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = [
+    "std",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_render",
+    "bevy_shader",
+    "shader_format_spirv",
+] }
+client-shaders = { workspace = true }
+thiserror = { workspace = true }

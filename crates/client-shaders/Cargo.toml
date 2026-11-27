@@ -1,0 +1,18 @@
+[package]
+name = "client-shaders"
+description = "Shaders Slang de Prométhée, compilés et validés pour chaque backend au build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+naga = { workspace = true, features = ["spv-in", "wgsl-out", "hlsl-out", "msl-out", "glsl-out"] }
+serde = { workspace = true }
+serde_json = { workspace = true }

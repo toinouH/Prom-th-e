@@ -1,0 +1,62 @@
+# Prométhée
+
+Client cleanroom en Rust pour **Overwatch 1 (build 1.74.0.0.104319)**, construit sur [Bevy](https://bevyengine.org) avec un rendu entièrement écrit en [Slang](https://shader-slang.org). Il se connecte au serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS), qui sert de référence pour le protocole et le comportement.
+
+> **État : squelette.** Le workspace, la chaîne de shaders et les premiers modules sont en place ; le client ouvre une fenêtre mais n'affiche ni ne se connecte encore à rien.
+
+## Principes
+
+- **Aucun asset.** Le dépôt ne contient aucun fichier, clé ou code de déchiffrement d'Overwatch. Le client lit un format neutre (glTF 2.0 + KTX2) produit par un convertisseur séparé, à partir de l'installation de chaque joueur.
+- **Rendu 100 % Slang.** Bevy fournit l'ECS, les assets, la fenêtre et le debug ; les shaders du jeu sont en Slang, compilés et validés pour chaque backend au build.
+- **Du matériel récent à l'Intel HD 4400.** Trois niveaux de qualité sur un seul chemin de rendu (forward clusterisé) ; le niveau bas tourne sans compute, sur OpenGL.
+- **Serveur qui fait autorité.** Le client est open source : la protection contre la triche est côté serveur.
+
+## Backends graphiques
+
+| Plateforme | Par défaut | Secours |
+| --- | --- | --- |
+| Windows | DX12 | OpenGL |
+| Linux | Vulkan | OpenGL |
+| macOS | Metal | — |
+| Navigateur | WebGPU | — |
+
+Pour forcer un backend : `promethee --backend dx12|vulkan|metal|gl|webgpu` (ou la variable `WGPU_BACKEND`).
+
+## Prérequis
+
+- **Rust 1.97.1** ou plus récent (minimum de Bevy 0.20).
+- **slangc**, le compilateur Slang, version figée dans [`crates/client-shaders/SLANG_VERSION`](crates/client-shaders/SLANG_VERSION). Au choix :
+  - le [SDK Vulkan](https://vulkan.lunarg.com/sdk/home), qui contient `slangc`, avec la variable `VULKAN_SDK` définie ;
+  - une [release de Slang](https://github.com/shader-slang/slang/releases), avec `slangc` dans le `PATH` ;
+  - la variable `SLANGC` pointant vers l'exécutable.
+- Sous Linux, les en-têtes habituels de Bevy pour la fenêtre (X11 ou Wayland).
+
+Une autre version de `slangc` que celle figée n'est qu'un avertissement au build.
+
+## Compiler et lancer
+
+```sh
+cargo test --workspace          # tests + compilation/validation de tous les shaders
+cargo run --bin promethee       # backend par défaut de la plateforme
+cargo run --bin promethee -- --backend gl
+```
+
+## Organisation
+
+| Crate | Rôle |
+| --- | --- |
+| [`client`](crates/client) | Binaire `promethee` : application Bevy, choix du backend |
+| [`client-render`](crates/client-render) | Socle du rendu : backends, niveaux de qualité, enregistrement des shaders |
+| [`client-shaders`](crates/client-shaders) | Shaders Slang ; le `build.rs` les compile et les valide pour toutes les cibles |
+| [`client-net`](crates/client-net) | Réseau en trois couches : transport, protocole ORPHEUS, jeu |
+| [`client-assets`](crates/client-assets) | Format neutre des paquets : manifeste adressé par SHA-256, vérifications |
+
+### Chaîne de shaders
+
+Chaque `crates/client-shaders/shaders/*.slang` est compilé par `slangc` en SPIR-V (avec sa réflexion JSON), puis naga le valide et le traduit vers WGSL, HLSL, MSL, GLSL 3.30 et GLSL ES 3.00. **Si une seule cible échoue, le build échoue.** Le GLSL généré est aussi vérifié contre les identifiants réservés (`__`) que les pilotes OpenGL stricts refusent.
+
+Le client embarque le SPIR-V (bureau) et le WGSL (navigateur). Les autres traductions restent dans le dossier de build pour inspection. Les modules importables (`import color;`) vont dans `shaders/modules/` et ne sont pas compilés seuls.
+
+## Licence
+
+[MIT](LICENSE). Overwatch et ses assets appartiennent à leurs ayants droit ; ce projet n'est ni affilié à Blizzard Entertainment ni approuvé par elle.

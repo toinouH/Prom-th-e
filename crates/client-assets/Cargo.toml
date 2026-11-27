@@ -1,0 +1,18 @@
+[package]
+name = "client-assets"
+description = "Format neutre des paquets d'assets de Prométhée (glTF + KTX2, manifeste adressé par hash)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
