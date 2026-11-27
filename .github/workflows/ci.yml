@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Durée de vie des snapshots : assez pour tester, sans encombrer le stockage.
+  SNAPSHOT_RETENTION_DAYS: 7
+
+jobs:
+  # Formatage et lints : une seule plateforme suffit.
+  lint:
+    name: Format et clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: ./.github/actions/setup-slang
+      - name: Dépendances système (fenêtre X11 / Wayland)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  # Tests et binaire de release sur chaque plateforme de bureau.
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            binary: promethee
+          - name: windows-x86_64
+            os: windows-latest
+            binary: promethee.exe
+          - name: macos-aarch64
+            os: macos-latest
+            binary: promethee
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-slang
+      - name: Dépendances système (fenêtre X11 / Wayland)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      # Les tests valident aussi tous les shaders pour toutes les cibles (build.rs).
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked --bin promethee
+
+      - name: Préparer le snapshot
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          short_sha="${GITHUB_SHA::8}"
+          echo "SNAPSHOT_NAME=promethee-${{ matrix.name }}-${short_sha}" >> "$GITHUB_ENV"
+          mkdir -p snapshot
+          cp "target/release/${{ matrix.binary }}" README.md LICENSE snapshot/
+
+      - name: Publier le snapshot
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SNAPSHOT_NAME }}
+          path: snapshot/
+          retention-days: ${{ env.SNAPSHOT_RETENTION_DAYS }}
+          if-no-files-found: error

@@ -1,0 +1,65 @@
+name: Installer Slang
+description: >
+  Installe slangc à la version figée dans crates/client-shaders/SLANG_VERSION,
+  depuis les releases officielles de Slang, et définit la variable SLANGC.
+
+runs:
+  using: composite
+  steps:
+    - name: Lire la version de Slang
+      id: version
+      shell: bash
+      run: |
+        version="$(tr -d '[:space:]' < crates/client-shaders/SLANG_VERSION)"
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)   platform="linux-x86_64" ;;
+          Windows-X64) platform="windows-x86_64" ;;
+          macOS-ARM64) platform="macos-aarch64" ;;
+          macOS-X64)   platform="macos-x86_64" ;;
+          *) echo "::error::plateforme non prise en charge : ${RUNNER_OS}-${RUNNER_ARCH}"; exit 1 ;;
+        esac
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+        echo "platform=${platform}" >> "$GITHUB_OUTPUT"
+        echo "dir=${RUNNER_TOOL_CACHE}/slang-${version}-${platform}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache de Slang
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.version.outputs.dir }}
+        key: slang-${{ steps.version.outputs.version }}-${{ steps.version.outputs.platform }}
+
+    - name: Télécharger Slang ${{ steps.version.outputs.version }}
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        VERSION: ${{ steps.version.outputs.version }}
+        PLATFORM: ${{ steps.version.outputs.platform }}
+        DIR: ${{ steps.version.outputs.dir }}
+      run: |
+        # Nom des archives publiées par Slang : slang-<version>-<os>-<arch>.tar.gz
+        asset="slang-${VERSION}-${PLATFORM}.tar.gz"
+        dir="$DIR"
+        if [ "$RUNNER_OS" = "Windows" ]; then dir="$(cygpath -u "$DIR")"; fi
+        download="$(mktemp -d)"
+        gh release download "v${VERSION}" --repo shader-slang/slang \
+          --pattern "$asset" --dir "$download"
+        mkdir -p "$dir"
+        tar -xzf "${download}/${asset}" -C "$dir"
+
+    - name: Définir SLANGC
+      shell: bash
+      env:
+        DIR: ${{ steps.version.outputs.dir }}
+      run: |
+        dir="$DIR"
+        if [ "$RUNNER_OS" = "Windows" ]; then dir="$(cygpath -u "$DIR")"; fi
+        slangc="$(find "$dir" -type f \( -name slangc -o -name slangc.exe \) -path '*/bin/*' | head -n 1)"
+        if [ -z "$slangc" ]; then
+          echo "::error::slangc introuvable dans $DIR"
+          exit 1
+        fi
+        "$slangc" -version
+        if [ "$RUNNER_OS" = "Windows" ]; then slangc="$(cygpath -w "$slangc")"; fi
+        echo "SLANGC=${slangc}" >> "$GITHUB_ENV"

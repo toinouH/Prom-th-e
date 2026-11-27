@@ -1,5 +1,7 @@
 # Prométhée
 
+[![CI](https://github.com/toinouH/Prom-th-e/actions/workflows/ci.yml/badge.svg)](https://github.com/toinouH/Prom-th-e/actions/workflows/ci.yml)
+
 Client cleanroom en Rust pour **Overwatch 1 (build 1.74.0.0.104319)**, construit sur [Bevy](https://bevyengine.org) avec un rendu entièrement écrit en [Slang](https://shader-slang.org). Il se connecte au serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS), qui sert de référence pour le protocole et le comportement.
 
 > **État : squelette.** Le workspace, la chaîne de shaders et les premiers modules sont en place ; le client ouvre une fenêtre mais n'affiche ni ne se connecte encore à rien.
@@ -40,6 +42,12 @@ cargo test --workspace          # tests + compilation/validation de tous les sha
 cargo run --bin promethee       # backend par défaut de la plateforme
 cargo run --bin promethee -- --backend gl
 ```
+
+## Intégration continue et snapshots
+
+À chaque push sur `main` (et sur les pull requests), GitHub Actions vérifie le formatage et clippy, puis compile et teste le client sous Linux, Windows et macOS, avec `slangc` installé à la version de `SLANG_VERSION`.
+
+Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `promethee`, README, licence), téléchargeable depuis la page du run dans l'onglet [Actions](https://github.com/toinouH/Prom-th-e/actions). Les snapshots **expirent au bout de 7 jours** (`SNAPSHOT_RETENTION_DAYS` dans `.github/workflows/ci.yml`) pour ne pas encombrer le stockage. On peut aussi en produire un à la demande avec « Run workflow ».
 
 ## Organisation
 
