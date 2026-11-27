@@ -43,11 +43,24 @@ cargo run --bin promethee       # backend par défaut de la plateforme
 cargo run --bin promethee -- --backend gl
 ```
 
+### Client navigateur (WebGPU)
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown --bin promethee
+wasm-bindgen --target web --no-typescript --out-dir web-dist --out-name promethee \
+  target/wasm32-unknown-unknown/release/promethee.wasm
+cp web/index.html web-dist/
+python3 -m http.server -d web-dist 8080   # puis http://localhost:8080
+```
+
+La version de `wasm-bindgen-cli` doit être exactement celle de la crate `wasm-bindgen` dans `Cargo.lock`. La page doit être servie en HTTP (pas en `file://`), dans un navigateur avec WebGPU.
+
 ## Intégration continue et snapshots
 
-À chaque push sur `main` (et sur les pull requests), GitHub Actions vérifie le formatage et clippy, puis compile et teste le client sous Linux, Windows et macOS, avec `slangc` installé à la version de `SLANG_VERSION`.
+À chaque push sur `main` (et sur les pull requests), GitHub Actions vérifie le formatage et clippy, puis compile et teste le client sous Linux, Windows et macOS, et compile le client navigateur (wasm32 + WebGPU), avec `slangc` installé à la version de `SLANG_VERSION`.
 
-Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `promethee`, README, licence), téléchargeable depuis la page du run dans l'onglet [Actions](https://github.com/toinouH/Prom-th-e/actions). Les snapshots **expirent au bout de 7 jours** (`SNAPSHOT_RETENTION_DAYS` dans `.github/workflows/ci.yml`) pour ne pas encombrer le stockage. On peut aussi en produire un à la demande avec « Run workflow ».
+Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `promethee` ou paquet web, README, licence), téléchargeable depuis la page du run dans l'onglet [Actions](https://github.com/toinouH/Prom-th-e/actions). Les snapshots **expirent au bout de 7 jours** (`SNAPSHOT_RETENTION_DAYS` dans `.github/workflows/ci.yml`) pour ne pas encombrer le stockage. On peut aussi en produire un à la demande avec « Run workflow ».
 
 ## Organisation
 

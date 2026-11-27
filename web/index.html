@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Prométhée</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #111; color: #eee; font-family: system-ui, sans-serif; }
+      main { width: 100%; height: 100%; }
+      canvas { display: block; width: 100%; height: 100%; outline: none; }
+      #unsupported { display: none; padding: 2rem; }
+    </style>
+  </head>
+  <body>
+    <p id="unsupported">
+      Ce navigateur ne prend pas en charge WebGPU. Prométhée demande un navigateur récent
+      avec WebGPU activé (Chrome, Edge, Firefox ou Safari récents).
+    </p>
+    <main><canvas id="promethee"></canvas></main>
+    <script type="module">
+      if (!navigator.gpu) {
+        document.getElementById("unsupported").style.display = "block";
+        document.querySelector("main").style.display = "none";
+      } else {
+        const { default: init } = await import("./promethee.js");
+        // winit sort de la boucle d'événements par une exception volontaire : on l'ignore.
+        await init().catch((error) => {
+          if (!String(error).includes("Using exceptions for control flow")) throw error;
+        });
+      }
+    </script>
+  </body>
+</html>

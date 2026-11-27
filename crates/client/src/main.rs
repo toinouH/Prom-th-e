@@ -25,6 +25,9 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Prométhée".into(),
+                        // Navigateur : dessine dans le <canvas id="promethee"> de web/index.html.
+                        canvas: cfg!(target_arch = "wasm32").then(|| "#promethee".into()),
+                        fit_canvas_to_parent: true,
                         ..default()
                     }),
                     ..default()

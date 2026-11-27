@@ -18,18 +18,22 @@ workspace = true
 [dependencies]
 bevy = { workspace = true, features = [
     "std",
-    "multi_threaded",
     "bevy_asset",
     "bevy_log",
     "bevy_window",
     "bevy_winit",
     "bevy_render",
     "bevy_core_pipeline",
-    "x11",
-    "wayland",
 ] }
-# Uniquement pour activer le backend OpenGL natif de wgpu.
-bevy_render = { workspace = true }
 client-assets = { workspace = true }
 client-net = { workspace = true }
 client-render = { workspace = true }
+
+# Bureau : threads, fenêtres X11 / Wayland, et backend OpenGL natif de wgpu.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { workspace = true, features = ["multi_threaded", "x11", "wayland"] }
+bevy_render = { workspace = true }
+
+# Navigateur : WebGPU uniquement (pas de repli WebGL2, cf. plan de rendu).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { workspace = true, features = ["webgpu"] }

@@ -41,10 +41,8 @@ impl CompiledShader {
 
     /// Le SPIR-V en mots de 32 bits (petit-boutiste, l'ordre de Slang).
     pub fn spirv_words(&self) -> Vec<u32> {
-        self.spirv
-            .chunks_exact(4)
-            .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
-            .collect()
+        let (words, _) = self.spirv.as_chunks::<4>();
+        words.iter().map(|word| u32::from_le_bytes(*word)).collect()
     }
 }
 

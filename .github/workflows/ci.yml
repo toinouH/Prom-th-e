@@ -86,3 +86,50 @@ jobs:
           path: snapshot/
           retention-days: ${{ env.SNAPSHOT_RETENTION_DAYS }}
           if-no-files-found: error
+
+  # Client navigateur : wasm32 + WebGPU, empaqueté avec wasm-bindgen.
+  web:
+    name: Build web-webgpu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # Les shaders sont compilés par le build.rs, sur la machine hôte.
+      - uses: ./.github/actions/setup-slang
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+
+      - run: cargo build --release --locked --target wasm32-unknown-unknown --bin promethee
+
+      # wasm-bindgen-cli doit avoir exactement la version de la crate wasm-bindgen.
+      - name: Version de wasm-bindgen
+        id: wasm-bindgen
+        run: |
+          version="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Empaqueter le client web
+        run: |
+          wasm-bindgen --target web --no-typescript --out-dir web-dist --out-name promethee \
+            target/wasm32-unknown-unknown/release/promethee.wasm
+          cp web/index.html README.md LICENSE web-dist/
+          ls -la web-dist
+
+      - name: Préparer le snapshot
+        if: github.event_name != 'pull_request'
+        run: echo "SNAPSHOT_NAME=promethee-web-webgpu-${GITHUB_SHA::8}" >> "$GITHUB_ENV"
+
+      - name: Publier le snapshot
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.SNAPSHOT_NAME }}
+          path: web-dist/
+          retention-days: ${{ env.SNAPSHOT_RETENTION_DAYS }}
+          if-no-files-found: error
