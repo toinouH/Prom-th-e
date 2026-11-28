@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MIT
+//! Serveur de partie du bouchon : UDP chiffré, frames à 62,5 Hz.
+//!
+//! Le canal de messages des frames réutilise le code du client
+//! (`client_net::orpheus::channel`, porté d'ORPHEUS) ; tout le reste (sièges,
+//! fenêtres d'acquittement, renvois, minuterie) est écrit ici, côté serveur.
+
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use client_net::orpheus::channel::{self, EncodedMessage, MAX_PER_KIND};
+use orpheus_wire::bits::{BitReader, BitWriter};
+use orpheus_wire::game_link::{
+    ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
+    delivery, peek_connection,
+};
+use orpheus_wire::jam_codec::{Fields, Value};
+
+use crate::{FRAME, Seat, Shared, Step};
+
+const LOAD_MAP: u32 = 20300;
+const OWNERSHIP: u32 = 20302;
+const PONG: u32 = 20306;
+const MAP_LOADED: u32 = 21602;
+const PING: u32 = 21610;
+const SILENCE: Duration = Duration::from_secs(10);
+const RESEND: Duration = Duration::from_millis(250);
+/// Remplissage du « monde » de chaque frame (aucune entité simulée).
+const WORLD: &[u8] = b"bouchon : pas de monde";
+
+struct Outgoing {
+    sequence: u32,
+    message: EncodedMessage,
+    packets: Vec<u32>,
+    sent_at: Option<Instant>,
+}
+
+struct Peer {
+    seat: Seat,
+    address: SocketAddr,
+    cipher: LinkCipher,
+    window: ReceiveWindow,
+    next_sequence: u32,
+    open: bool,
+    heard: Instant,
+    frame: u32,
+    outbox: Vec<Outgoing>,
+    next_reliable_out: u32,
+    next_reliable_in: u32,
+    parked: BTreeMap<u32, channel::Message>,
+    loaded: bool,
+}
+
+impl Peer {
+    fn packet(&mut self, kind: u8, flags: u8, payload: Vec<u8>) -> Option<(u32, Vec<u8>)> {
+        let sequence = self.next_sequence;
+        let packet = Packet {
+            conn: self.seat.connection,
+            kind,
+            seq: sequence,
+            ack: self.window.expected,
+            ack_bits: self.window.bits,
+            flags,
+            payload,
+        };
+        let datagram = self.cipher.seal(&packet).ok()?;
+        self.next_sequence = self.next_sequence.wrapping_add(1);
+        Some((sequence, datagram))
+    }
+
+    fn queue(&mut self, shared: &Shared, id: u32, fields: &Fields) {
+        if let Ok(message) = channel::encode(&shared.game_schemas, id, fields) {
+            self.outbox.push(Outgoing {
+                sequence: self.next_reliable_out,
+                message,
+                packets: Vec::new(),
+                sent_at: None,
+            });
+            self.next_reliable_out += 1;
+        }
+    }
+
+    /// Frame de monde : numéro, messages fiables dus, remplissage.
+    fn frame(&mut self) -> Option<Vec<u8>> {
+        let now = Instant::now();
+        let due: Vec<usize> = self
+            .outbox
+            .iter()
+            .enumerate()
+            .filter(|(_, out)| out.sent_at.is_none_or(|at| now - at >= RESEND))
+            .map(|(index, _)| index)
+            .take(MAX_PER_KIND)
+            .collect();
+        let reliable: Vec<(u32, EncodedMessage)> = due
+            .iter()
+            .map(|&i| (self.outbox[i].sequence, self.outbox[i].message.clone()))
+            .collect();
+        let mut payload = BitWriter::new();
+        payload.var_a(self.frame);
+        self.frame = self.frame.wrapping_add(1);
+        channel::write_channel(&mut payload, &reliable, &[]).ok()?;
+        payload.raw(WORLD);
+        let (sequence, datagram) = self.packet(KIND_FRAME, ACK, payload.into_bytes())?;
+        for index in due {
+            self.outbox[index].packets.push(sequence);
+            self.outbox[index].sent_at = Some(now);
+        }
+        Some(datagram)
+    }
+}
+
+fn clock_ns(epoch: Instant) -> u64 {
+    u64::try_from(epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
+    let epoch = Instant::now();
+    let mut peers: HashMap<u32, Peer> = HashMap::new();
+    let mut next_tick = Instant::now();
+    let mut buffer = [0; MAX_DATAGRAM];
+    while !shared.stop.load(Ordering::Relaxed) {
+        match socket.recv_from(&mut buffer) {
+            Ok((count, from)) => {
+                receive(&socket, shared, &mut peers, &buffer[..count], from, epoch)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => {}
+        }
+        if Instant::now() >= next_tick {
+            next_tick += FRAME;
+            if next_tick < Instant::now() {
+                next_tick = Instant::now() + FRAME; // retard : on ne rattrape pas
+            }
+            peers.retain(|&connection, peer| {
+                if peer.heard.elapsed() > SILENCE {
+                    shared.step(Step::GameClosed {
+                        connection,
+                        reason: "silence de plus de 10 s",
+                    });
+                    return false;
+                }
+                if peer.open
+                    && let Some(datagram) = peer.frame()
+                {
+                    let _ = socket.send_to(&datagram, peer.address);
+                }
+                true
+            });
+        }
+    }
+}
+
+fn receive(
+    socket: &UdpSocket,
+    shared: &Shared,
+    peers: &mut HashMap<u32, Peer>,
+    datagram: &[u8],
+    from: SocketAddr,
+    epoch: Instant,
+) {
+    let Some(connection) = peek_connection(datagram) else {
+        return;
+    };
+    let peer = match peers.entry(connection) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(slot) => {
+            // Premier paquet d'un siège attribué par le lobby : il doit être un SYN.
+            let mut seats = shared.seats.lock().expect("verrou");
+            let Some(index) = seats.iter().position(|s| s.connection == connection) else {
+                return;
+            };
+            let seat = seats[index].clone();
+            let cipher = LinkCipher::new(seat.key_in, seat.key_out);
+            let Some(packet) = cipher.open(datagram) else {
+                return;
+            };
+            if packet.flags & SYN == 0 {
+                return;
+            }
+            seats.remove(index);
+            let mut peer = Peer {
+                seat,
+                address: from,
+                cipher,
+                window: ReceiveWindow::default(),
+                next_sequence: 0,
+                open: false,
+                heard: Instant::now(),
+                frame: 0,
+                outbox: Vec::new(),
+                next_reliable_out: 0,
+                next_reliable_in: 0,
+                parked: BTreeMap::new(),
+                loaded: false,
+            };
+            peer.window.accept(packet.seq);
+            if let Some((_, reply)) = peer.packet(KIND_CONTROL, SYN | ACK, Vec::new()) {
+                let _ = socket.send_to(&reply, from);
+            }
+            slot.insert(peer);
+            return;
+        }
+    };
+    let Some(packet) = peer.cipher.open(datagram) else {
+        return;
+    };
+    if !peer.window.accept(packet.seq) {
+        return;
+    }
+    peer.heard = Instant::now();
+    peer.address = from;
+    peer.outbox.retain(|out| {
+        !out.packets
+            .iter()
+            .any(|&sent| delivery(sent, packet.ack, packet.ack_bits) == Some(true))
+    });
+    if packet.flags & FIN != 0 {
+        if let Some((_, reply)) = peer.packet(KIND_CONTROL, FIN | ACK, Vec::new()) {
+            let _ = socket.send_to(&reply, from);
+        }
+        peers.remove(&connection);
+        shared.step(Step::GameClosed {
+            connection,
+            reason: "FIN du client",
+        });
+        return;
+    }
+    if packet.flags & SYN != 0 {
+        // SYN renvoyé (notre SYN|ACK s'est perdu) : on répond à nouveau.
+        if let Some((_, reply)) = peer.packet(KIND_CONTROL, SYN | ACK, Vec::new()) {
+            let _ = socket.send_to(&reply, from);
+        }
+        return;
+    }
+    if !peer.open {
+        peer.open = true;
+        let map = shared.config.map;
+        peer.queue(
+            shared,
+            LOAD_MAP,
+            &Fields::from([(0x4a8, Value::Unsigned(map))]),
+        );
+        shared.step(Step::GameOpened {
+            connection,
+            peer: from,
+            name: peer.seat.name.clone(),
+        });
+    }
+    if packet.kind != KIND_FRAME {
+        return;
+    }
+    let Ok(channel) =
+        channel::read_channel(&mut BitReader::new(&packet.payload), &shared.game_schemas)
+    else {
+        return;
+    };
+    for message in channel.reliable {
+        if message.sequence >= peer.next_reliable_in {
+            peer.parked.insert(message.sequence, message.message);
+        }
+    }
+    let mut messages = Vec::new();
+    while let Some(message) = peer.parked.remove(&peer.next_reliable_in) {
+        peer.next_reliable_in += 1;
+        messages.push(message);
+    }
+    messages.extend(channel.unreliable);
+    for message in messages {
+        match message.id {
+            MAP_LOADED if !peer.loaded => {
+                peer.loaded = true;
+                peer.queue(shared, OWNERSHIP, &Fields::new());
+                shared.step(Step::MapLoaded { connection });
+            }
+            PING => {
+                // Comme ORPHEUS : horodatages du client, puis réception et envoi (ns).
+                let mut stamps = match message.fields.get(&0x80) {
+                    Some(Value::Array(stamps)) => stamps.clone(),
+                    _ => Vec::new(),
+                };
+                let now = clock_ns(epoch);
+                stamps.extend([Value::Unsigned(now), Value::Unsigned(now)]);
+                let index = message
+                    .fields
+                    .get(&0x78)
+                    .cloned()
+                    .unwrap_or(Value::Unsigned(0));
+                peer.queue(
+                    shared,
+                    PONG,
+                    &Fields::from([(0x78, index), (0x80, Value::Array(stamps))]),
+                );
+            }
+            _ => {}
+        }
+    }
+}

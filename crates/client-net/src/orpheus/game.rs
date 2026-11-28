@@ -43,6 +43,8 @@ pub const KEEPALIVE: Duration = Duration::from_secs(1);
 pub const RESEND: Duration = Duration::from_millis(250);
 /// Intervalle des pings.
 pub const PING_INTERVAL: Duration = Duration::from_secs(1);
+/// Durée maximale de lecture par appel à [`GameLink::poll`].
+pub const POLL_BUDGET: Duration = Duration::from_millis(10);
 /// Délai d'ouverture du lien.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -357,6 +359,9 @@ impl GameLink {
     pub fn poll(&mut self, world: &mut dyn WorldSink) -> Result<Vec<FrameEvents>, GameError> {
         let mut frames = Vec::new();
         let mut acknowledge = false;
+        // Le serveur envoie en continu (62,5 Hz) : on ne lit que pendant une
+        // tranche de temps, sinon on ne répondrait jamais.
+        let until = Instant::now() + POLL_BUDGET;
         while let Some(packet) = self.receive()? {
             acknowledge = true;
             if packet.flags & FIN != 0 {
@@ -365,6 +370,9 @@ impl GameLink {
             if packet.kind == KIND_FRAME {
                 let events = self.read_frame(&packet.payload, world)?;
                 frames.push(events);
+            }
+            if Instant::now() >= until {
+                break;
             }
         }
         self.flush(acknowledge)?;

@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+//! Le client de Prométhée (`client-net`) fait tout le parcours contre le bouchon,
+//! avec le runtime synthétique du bouchon : aucune donnée du jeu.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use client_net::orpheus::session::{self, NetEvent, SessionConfig};
+use orpheus_bouchon::{Bouchon, Config, DEFAULT_MAP, Step};
+
+fn runtime() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime")
+}
+
+fn start() -> Bouchon {
+    Bouchon::start(Config {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        lobby_port: 0,
+        game_port: 0,
+        ..Config::default()
+    })
+    .expect("bouchon")
+}
+
+#[test]
+fn client_reaches_the_game_and_measures_ping() {
+    let mut bouchon = start();
+    let mut client = session::spawn(SessionConfig {
+        lobby: bouchon.lobby.to_string(),
+        name: "Testeur".into(),
+        runtime: runtime(),
+    });
+
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // Le bilan arrive après 5 s de frames : il prouve le ping et l'absence de
+    // messages fiables en souffrance.
+    let report = loop {
+        assert!(Instant::now() < deadline, "événements : {events:?}");
+        match client.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(NetEvent::Ended { error }) => {
+                panic!("session terminée : {error:?} après {events:?}")
+            }
+            Ok(report @ NetEvent::Frames { .. }) => break report,
+            Ok(event) => events.push(event),
+            Err(_) => {}
+        }
+    };
+    let NetEvent::Frames {
+        count,
+        messages,
+        world_bytes,
+        rtt_ms,
+        unacknowledged,
+        ..
+    } = report
+    else {
+        unreachable!()
+    };
+    // 62,5 Hz pendant au moins 5 s (marge pour une machine de CI chargée).
+    assert!(count > 150, "{count} frames seulement");
+    assert!(world_bytes > 0, "monde vide");
+    assert!(rtt_ms.is_some_and(|ms| ms < 1000), "ping : {rtt_ms:?}");
+    assert!(
+        unacknowledged.is_empty(),
+        "non acquittés : {unacknowledged:?}"
+    );
+    assert!(
+        messages.iter().any(|&(id, _)| id == 20306),
+        "pas de pong : {messages:?}"
+    );
+
+    assert!(events.contains(&NetEvent::LoggedIn {
+        battle_tag: Some("Testeur#1001".into())
+    }));
+    assert!(events.contains(&NetEvent::LoadMap { map: DEFAULT_MAP }));
+    assert!(
+        events.contains(&NetEvent::FirstMessage { id: 20302 }),
+        "{events:?}"
+    );
+
+    client.stop();
+    let mut steps = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::GameClosed {
+                reason: "FIN du client",
+                ..
+            }
+        )
+    }) {
+        assert!(Instant::now() < deadline, "étapes du bouchon : {steps:?}");
+        if let Ok(step) = bouchon.steps.recv_timeout(Duration::from_millis(100)) {
+            steps.push(step);
+        }
+    }
+    let kinds: Vec<&str> = steps
+        .iter()
+        .map(|step| match step {
+            Step::LobbyConnected { .. } => "lobby",
+            Step::LoggedIn { .. } => "connexion",
+            Step::PracticeRequested { .. } => "practice",
+            Step::HandoffSent { .. } => "billet",
+            Step::GameOpened { .. } => "partie",
+            Step::MapLoaded { .. } => "map chargée",
+            Step::GameClosed { .. } => "fin",
+            Step::LobbyClosed { .. } => "lobby fermé",
+        })
+        .collect();
+    assert_eq!(
+        &kinds[..7],
+        [
+            "lobby",
+            "connexion",
+            "practice",
+            "billet",
+            "partie",
+            "map chargée",
+            "fin"
+        ]
+    );
+    bouchon.stop();
+}
+
+#[test]
+fn two_clients_play_side_by_side() {
+    let mut bouchon = start();
+    let spawn = |name: &str| {
+        session::spawn(SessionConfig {
+            lobby: bouchon.lobby.to_string(),
+            name: name.into(),
+            runtime: runtime(),
+        })
+    };
+    let mut clients = [spawn("Un"), spawn("Deux")];
+    for client in &mut clients {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "pas d'entrée en jeu");
+            match client.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(NetEvent::FirstMessage { id: 20302 }) => break,
+                Ok(NetEvent::Ended { error }) => panic!("session terminée : {error:?}"),
+                _ => {}
+            }
+        }
+    }
+    for client in &mut clients {
+        client.stop();
+    }
+    bouchon.stop();
+}

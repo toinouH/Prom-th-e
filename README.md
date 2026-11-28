@@ -71,6 +71,17 @@ runtime = 'C:\chemin\runtime-104319'  # vide : variable ORPHEUS_RUNTIME_DIR
 
 Étapes, visibles dans le journal et le titre de la fenêtre : lobby joint, connexion, Practice Range demandée, passation de partie, lien UDP ouvert, map à charger. Le client confirme aussitôt « map chargée » (ce qui déclenche l'entrée en jeu côté serveur), envoie un ping par seconde et renvoie ses messages fiables tant qu'ils ne sont pas acquittés. Le journal note le premier message reçu de chaque type, puis toutes les 5 s un bilan : messages reçus, octets de monde non décodés, ping. Le contenu du monde (entités, StateScript) est reçu mais **pas encore décodé** : le client affiche toujours le héros choisi, pas la map. Pas encore dans le navigateur, qui ne peut ouvrir ni TCP ni UDP (il faudra une passerelle WebSocket/WebTransport).
 
+### Sans le jeu : le serveur bouchon
+
+[`tooling/orpheus-bouchon`](tooling/orpheus-bouchon/) est un serveur cleanroom qui parle juste assez du protocole 1.74 pour tout le parcours de connexion (lobby, Practice Range, lien UDP à 62,5 Hz, ping, entrée en jeu), avec des **schémas synthétiques** écrits pour le projet. Aucune entité n'est simulée. Il sert aux tests (`cargo test -p orpheus-bouchon` y connecte le vrai client) et aux essais sans Overwatch :
+
+```sh
+orpheus-bouchon --bind 127.0.0.1
+promethee --connect 127.0.0.1 --runtime runtime-bouchon
+```
+
+Les snapshots de bureau contiennent `tools/orpheus-bouchon` et `runtime-bouchon/` ; sous Windows, `essai-bouchon.bat` lance les deux et écrit le journal du client dans `journal-bouchon.txt`. Ses schémas ne valent que face au bouchon : un vrai ORPHEUS demande le runtime généré depuis le jeu.
+
 ## Prérequis
 
 - **Rust 1.97.1** ou plus récent (minimum de Bevy 0.20).

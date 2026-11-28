@@ -6,6 +6,7 @@ members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "tooling/orpheus-bouchon",
     "tooling/promethee-import",
     "tooling/promethee-pack",
 ]
@@ -15,6 +16,7 @@ default-members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "tooling/orpheus-bouchon",
     "tooling/promethee-import",
     "tooling/promethee-pack",
 ]

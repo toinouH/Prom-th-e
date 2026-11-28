@@ -1,0 +1,37 @@
+{
+  "F5FF548A": {
+    "20500": [{"type": 12, "off": 168, "count": 0, "array": false}],
+    "20503": [
+      {"type": 8, "off": 120, "count": 0, "array": false},
+      {"type": 0, "off": 128, "count": 0, "array": false}
+    ]
+  },
+  "3C7E3468": {
+    "21800": [{"type": 12, "off": 120, "count": 0, "array": false}]
+  },
+  "A6E53896": {
+    "24000": [
+      {"type": 8, "off": 120, "count": 0, "array": false},
+      {"type": 12, "off": 128, "count": 0, "array": false},
+      {"type": 8, "off": 168, "count": 0, "array": false}
+    ]
+  },
+  "074DAD18": {
+    "20600": [
+      {"type": 0, "off": 120, "count": 0, "array": false},
+      {"type": 14, "off": 128, "count": 0, "array": false, "fields": [
+        {"type": 14, "off": 0, "count": 0, "array": false, "fields": [
+          {"type": 8, "off": 0, "count": 0, "array": false},
+          {"type": 8, "off": 8, "count": 0, "array": false}
+        ]},
+        {"type": 6, "off": 40, "count": 0, "array": false},
+        {"type": 4, "off": 44, "count": 0, "array": false},
+        {"type": 1, "off": 46, "count": 64, "array": false},
+        {"type": 1, "off": 110, "count": 64, "array": false},
+        {"type": 1, "off": 174, "count": 32, "array": false},
+        {"type": 1, "off": 206, "count": 32, "array": false},
+        {"type": 0, "off": 238, "count": 0, "array": false}
+      ]}
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "C77F6403": {
+    "20300": [{"type": 8, "off": 1192, "count": 0, "array": false}],
+    "20302": [],
+    "20306": [
+      {"type": 6, "off": 120, "count": 0, "array": false},
+      {"type": 8, "off": 128, "count": -1, "array": true}
+    ]
+  },
+  "A7FBBD0C": {
+    "21602": [],
+    "21610": [
+      {"type": 6, "off": 120, "count": 0, "array": false},
+      {"type": 8, "off": 128, "count": -1, "array": true}
+    ]
+  }
+}

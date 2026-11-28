@@ -4232,6 +4232,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-bouchon"
+version = "0.1.0"
+dependencies = [
+ "client-net",
+ "getrandom 0.3.4",
+ "hmac",
+ "orpheus-wire",
+ "sha2",
+]
+
+[[package]]
 name = "orpheus-wire"
 version = "0.0.0"
 source = "git+https://github.com/leafall903/ORPHEUS?rev=d8b8281f5b9668a0a62f87c45c3de39d087cea06#d8b8281f5b9668a0a62f87c45c3de39d087cea06"

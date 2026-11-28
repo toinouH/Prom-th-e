@@ -1,0 +1,23 @@
+[package]
+name = "orpheus-bouchon"
+description = "Serveur ORPHEUS bouchon, cleanroom : lobby et lien UDP sans données du jeu, pour tester le client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "orpheus-bouchon"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+client-net = { workspace = true }
+getrandom = { workspace = true }
+hmac = { workspace = true }
+orpheus-wire = { workspace = true }
+sha2 = { workspace = true }
