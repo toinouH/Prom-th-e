@@ -25,15 +25,16 @@ if not exist "%BOUCHON%" (
 set "BACKEND=%~1"
 if "%BACKEND%"=="" set "BACKEND=auto"
 set "HERO=%~2"
-if "%HERO%"=="" set "HERO=mannequin"
 
 rem Écoute seulement en local : pas d'alerte du pare-feu Windows.
 echo Démarrage du serveur bouchon...
 start "orpheus-bouchon" "%BOUCHON%" --bind 127.0.0.1
 timeout /t 1 /nobreak >nul
 
-echo Lancement de Prométhée (backend %BACKEND%, héros %HERO%), journal : journal-bouchon.txt
-set "ARGS=--connect 127.0.0.1 --name Testeur --runtime "%RUNTIME%" --hero %HERO%"
+echo Lancement de Prométhée (backend %BACKEND%), journal : journal-bouchon.txt
+rem Sans héros en argument, celui de [preview] dans promethee.toml.
+set "ARGS=--connect 127.0.0.1 --name Testeur --runtime "%RUNTIME%""
+if not "%HERO%"=="" set "ARGS=%ARGS% --hero %HERO%"
 if /i not "%BACKEND%"=="auto" set "ARGS=%ARGS% --backend %BACKEND%"
 "%EXE%" %ARGS% > "%DIR%journal-bouchon.txt" 2>&1
 set "CODE=%ERRORLEVEL%"
