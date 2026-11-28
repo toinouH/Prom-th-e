@@ -20,6 +20,32 @@ pub const DEFAULT_TOML: &str = include_str!("../promethee.toml");
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub graphics: Graphics,
+    pub assets: Assets,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Assets {
+    /// Dossier du contenu installé, relatif à l'exécutable ou absolu.
+    pub dir: PathBuf,
+}
+
+impl Default for Assets {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::from("resources"),
+        }
+    }
+}
+
+impl Assets {
+    /// Chemin absolu du dossier, résolu par rapport au dossier de l'exécutable.
+    pub fn resolve(&self, base: Option<&Path>) -> PathBuf {
+        match base {
+            Some(base) if self.dir.is_relative() => base.join(&self.dir),
+            _ => self.dir.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -62,13 +88,17 @@ impl Config {
     }
 }
 
+/// Dossier de l'exécutable, base des chemins relatifs.
+pub fn exe_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_owned())
+}
+
 /// Emplacement du fichier : `PROMETHEE_CONFIG`, sinon à côté de l'exécutable.
 pub fn path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PROMETHEE_CONFIG") {
         return Some(PathBuf::from(path));
     }
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join(FILE_NAME))
+    Some(exe_dir()?.join(FILE_NAME))
 }
 
 /// Charge la configuration. Les problèmes sont renvoyés sous forme de
@@ -128,6 +158,20 @@ mod tests {
         assert_eq!(config.graphics.max_fps, 144);
         assert!(config.graphics.vsync);
         assert_eq!(config.graphics.backend().unwrap(), None);
+    }
+
+    #[test]
+    fn assets_dir_is_resolved_against_the_executable() {
+        let assets = Assets::default();
+        assert_eq!(
+            assets.resolve(Some(Path::new("/jeu"))),
+            Path::new("/jeu/resources")
+        );
+        let absolute = Config::parse("[assets]\ndir = \"/data/promethee\"\n").unwrap();
+        assert_eq!(
+            absolute.assets.resolve(Some(Path::new("/jeu"))),
+            Path::new("/data/promethee")
+        );
     }
 
     #[test]

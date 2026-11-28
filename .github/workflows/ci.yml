@@ -112,6 +112,10 @@ jobs:
           mkdir -p snapshot
           cp "target/release/${{ matrix.binary }}" crates/client/promethee.toml README.md LICENSE snapshot/
           if [ "$RUNNER_OS" = "Windows" ]; then cp scripts/windows/lancer-promethee.bat snapshot/; fi
+          # Dossier de contenu, avec le mannequin de test empaqueté par promethee-pack.
+          cp -r crates/client/resources snapshot/resources
+          cargo run --release --locked -p promethee-pack -- \
+            --kind hero --name mannequin --out snapshot/resources assets/test/mannequin/mannequin.glb
 
       - name: Publier le snapshot
         if: github.event_name != 'pull_request'

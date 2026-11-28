@@ -4,7 +4,7 @@
 
 Client cleanroom en Rust pour **Overwatch 1 (build 1.74.0.0.104319)**, construit sur [Bevy](https://bevyengine.org) avec un rendu entièrement écrit en [Slang](https://shader-slang.org). Il se connecte au serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS), qui sert de référence pour le protocole et le comportement.
 
-> **État : premiers pas.** La chaîne de shaders, la première passe de rendu Slang (un triangle de démonstration) et les tests de rendu par backend sont en place ; le client ne charge encore aucun asset et ne se connecte pas encore au serveur.
+> **État : premiers pas.** La chaîne de shaders, la première passe de rendu Slang (un triangle de démonstration), les tests de rendu par backend et le dossier de contenu `resources/` (paquets validés au démarrage) sont en place ; le client n'affiche pas encore les modèles et ne se connecte pas encore au serveur.
 
 ## Principes
 
@@ -33,9 +33,18 @@ Le client lit `promethee.toml` à côté de l'exécutable (ou au chemin donné p
 max_fps = 60      # images par seconde maximum ; 0 = pas de limite
 vsync = true      # synchronisation verticale
 backend = "auto"  # auto, dx12, vulkan, metal ou gl
+
+[assets]
+dir = "resources" # contenu installé, relatif à l'exécutable
 ```
 
 Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier. Le fichier commenté est dans [`crates/client/promethee.toml`](crates/client/promethee.toml) et inclus dans les snapshots de bureau. Dans le navigateur, c'est le navigateur qui cadence les images.
+
+## Contenu : le dossier `resources/`
+
+Les héros et les maps se rangent à côté de l'exécutable, dans `resources/heroes/<nom>/` et `resources/maps/<nom>/`. Chaque paquet a un `manifest.json` (tailles, empreintes SHA-256) ; au démarrage, le client vérifie tout et ignore les paquets invalides en le signalant dans le journal. Les paquets se créent avec [`promethee-pack`](tooling/) ; les snapshots de bureau contiennent déjà le mannequin de test (`heroes/mannequin`, CC0, voir [`assets/test/`](assets/test/)).
+
+Le client ne fait pour l'instant que lister et valider ce contenu : l'affichage des modèles est la prochaine étape.
 
 ## Prérequis
 
@@ -93,7 +102,8 @@ Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `
 | [`client-render`](crates/client-render) | Socle du rendu : backends, niveaux de qualité, enregistrement des shaders |
 | [`client-shaders`](crates/client-shaders) | Shaders Slang ; le `build.rs` les compile et les valide pour toutes les cibles |
 | [`client-net`](crates/client-net) | Réseau en trois couches : transport, protocole ORPHEUS, jeu |
-| [`client-assets`](crates/client-assets) | Format neutre des paquets : manifeste adressé par SHA-256, vérifications |
+| [`client-assets`](crates/client-assets) | Format neutre des paquets : manifeste adressé par SHA-256, vérifications, scan de `resources/` |
+| [`promethee-pack`](tooling/promethee-pack) | Outil : empaquette un modèle glTF en paquet pour `resources/` |
 
 ### Chaîne de shaders
 

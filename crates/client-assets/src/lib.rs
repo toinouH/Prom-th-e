@@ -9,6 +9,8 @@
 //! Un manifeste venant du réseau n'est pas digne de confiance : chemins,
 //! tailles et hash sont vérifiés avant tout usage.
 
+pub mod library;
+
 use std::collections::HashSet;
 use std::fmt;
 

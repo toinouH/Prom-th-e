@@ -15,21 +15,43 @@ use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, WgpuSettings};
 use bevy::window::PresentMode;
+use client_assets::library::{self, Category, Library};
 use client_render::{PrometheeRenderPlugin, backend};
 
 use config::Config;
 use frame_limit::FrameLimitPlugin;
 
-/// Messages de chargement de la configuration, journalisés au démarrage
-/// (le journal n'existe pas encore quand on lit le fichier).
+/// Messages de démarrage (configuration, contenu), journalisés une fois le
+/// journal prêt : il n'existe pas encore quand on lit les fichiers.
 #[derive(Resource)]
-struct ConfigNotes(Vec<String>);
+struct StartupNotes(Vec<String>);
+
+/// Contenu installé dans `resources/`, validé au démarrage.
+#[derive(Resource, Default)]
+pub struct ContentLibrary(pub Library);
 
 fn main() {
-    let (config, notes) = if cfg!(target_arch = "wasm32") {
+    let (config, mut notes) = if cfg!(target_arch = "wasm32") {
         (Config::default(), Vec::new())
     } else {
         config::load(config::path().as_deref())
+    };
+    let library = if cfg!(target_arch = "wasm32") {
+        Library::default()
+    } else {
+        let root = config.assets.resolve(config::exe_dir().as_deref());
+        let library = library::scan(&root);
+        notes.push(format!(
+            "contenu ({}) : {} héros, {} map(s)",
+            root.display(),
+            library.of(Category::Hero).count(),
+            library.of(Category::Map).count()
+        ));
+        for package in &library.packages {
+            notes.push(format!("  {}", package.manifest.name));
+        }
+        notes.extend(library.problems.iter().cloned());
+        library
     };
     let backends = match choose_backends(&config) {
         Ok(backends) => backends,
@@ -71,8 +93,9 @@ fn main() {
         .add_plugins(FrameLimitPlugin {
             max_fps: config.graphics.max_fps,
         })
-        .insert_resource(ConfigNotes(notes))
-        .add_systems(Startup, (log_config_notes, spawn_camera))
+        .insert_resource(StartupNotes(notes))
+        .insert_resource(ContentLibrary(library))
+        .add_systems(Startup, (log_startup_notes, spawn_camera))
         .run();
 }
 
@@ -90,7 +113,7 @@ fn choose_backends(config: &Config) -> Result<Backends, backend::UnknownBackend>
     })
 }
 
-fn log_config_notes(notes: Res<ConfigNotes>) {
+fn log_startup_notes(notes: Res<StartupNotes>) {
     for note in &notes.0 {
         info!("{note}");
     }

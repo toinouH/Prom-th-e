@@ -4,14 +4,22 @@ Outils qui produisent les paquets d'assets de Prométhée (format neutre : glTF 
 
 | Dossier | Rôle | Licence | État |
 | --- | --- | --- | --- |
-| `promethee-pack/` | Empaquette glTF, images et description en paquet validé (KTX2, manifeste SHA-256) | MIT | à venir |
+| [`promethee-pack/`](promethee-pack/) | Empaquette un modèle glTF en paquet validé (manifeste SHA-256) dans `resources/` ; KTX2 et schémas maison à venir | MIT | v0 |
 | `promethee-import/` | Lit les exports DataTool (`owmdl`, `owmat`, `owentity`, `owanimclip`, `owmap`) et les passe à `promethee-pack` | MIT | à venir |
-| [`blender/`](blender/) | Add-on Blender « Exporter vers Prométhée » | GPL-3.0-or-later | à venir |
+| [`blender/`](blender/) | Scripts Blender (mannequin de test) ; add-on « Exporter vers Prométhée » à venir | GPL-3.0-or-later | scripts |
 
 Deux chemins mènent au même paquet, donc à une seule validation :
 
 - **Contenu d'Overwatch** (installation du joueur) : CASC → DataTool → `promethee-import` → `promethee-pack`.
 - **Contenu créé** (modèles, maps communautaires) : Blender → glTF + propriétés personnalisées (`extras`) → `promethee-pack`.
+
+## promethee-pack
+
+```sh
+cargo run -p promethee-pack -- --kind hero --name mannequin --out resources assets/test/mannequin/mannequin.glb
+```
+
+Le modèle doit être un `.glb` autonome (aucun fichier ni URL externe) contenant au moins un maillage. Le paquet est écrit dans `resources/heroes/mannequin/` (`model.glb` + `manifest.json`).
 
 ## Licences
 

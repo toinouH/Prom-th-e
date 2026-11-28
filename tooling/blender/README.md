@@ -1,6 +1,12 @@
 # Add-on Blender « Exporter vers Prométhée »
 
-> À venir. Ce dossier est sous **GPL-3.0-or-later** (voir [LICENSE](LICENSE)), contrairement au reste du dépôt (MIT).
+> Ce dossier est sous **GPL-3.0-or-later** (voir [LICENSE](LICENSE)), contrairement au reste du dépôt (MIT).
+
+## Scripts
+
+- [`scripts/build_mannequin.py`](scripts/build_mannequin.py) : génère le mannequin de test (`assets/test/mannequin/mannequin.glb`, CC0). Voir [`assets/test/`](../../assets/test/).
+
+## Add-on (à venir)
 
 Objectif : créer du contenu pour Prométhée directement dans Blender, puis l'empaqueter en un clic.
 

@@ -1,3 +1,8 @@
 # Les scripts Windows gardent leurs fins de ligne CRLF.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Modèles et textures : binaires, jamais de conversion de fins de ligne.
+*.glb binary
+*.ktx2 binary
+*.png binary

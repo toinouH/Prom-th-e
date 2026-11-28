@@ -16,3 +16,9 @@ vsync = true
 # Linux, Metal sous macOS). L'option --backend de la ligne de commande et la
 # variable WGPU_BACKEND passent avant ce réglage.
 backend = "auto"
+
+[assets]
+# Dossier du contenu installé (héros, maps), relatif à l'exécutable ou absolu.
+# Chaque paquet y est rangé dans heroes/<nom>/ ou maps/<nom>/, avec son
+# manifest.json ; les paquets invalides sont ignorés et signalés au démarrage.
+dir = "resources"
