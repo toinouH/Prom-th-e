@@ -199,8 +199,11 @@ jobs:
     needs: [lint, build, web]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Les permissions d'un job remplacent celles du workflow : il faut
+    # redonner contents: read pour le checkout.
     permissions:
       actions: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
