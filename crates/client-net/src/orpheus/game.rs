@@ -2,42 +2,67 @@
 //! Lien de partie : UDP chiffré (AES-256-GCM) avec le serveur ORPHEUS.
 //!
 //! Ouverture : SYN → SYN|ACK → ACK, avec l'identifiant de connexion et les
-//! clés du billet de passation. Ensuite le serveur envoie des frames de monde
-//! (`KIND_FRAME`). Chaque frame commence par un numéro (var_a) et un canal de
-//! messages JAM ([`super::channel`]) ; le reste (réplication, StateScript) est
-//! confié à un [`WorldSink`], pour l'instant un bouchon.
+//! clés du billet de passation. Ensuite :
 //!
-//! Le serveur coupe un client silencieux depuis 10 s : on renvoie un ACK à
-//! chaque frame reçue et au moins toutes les [`KEEPALIVE`].
+//! - **serveur → client** : des frames de monde (`KIND_FRAME`) qui commencent
+//!   par un numéro (var_a) et un canal de messages JAM ([`super::channel`]) ;
+//!   le reste (réplication, StateScript) va à un [`WorldSink`], pour
+//!   l'instant un bouchon. Les messages fiables sont remis dans l'ordre de
+//!   leur séquence, une seule fois.
+//! - **client → serveur** : un canal de messages, sans numéro de frame ni
+//!   commandes de déplacement pour l'instant. Les messages fiables sont
+//!   renvoyés tant que l'en-tête d'un paquet du serveur ne les a pas acquittés.
+//!
+//! Comme le vrai client (cf. `game_ingress.rs` d'ORPHEUS) : à la réception du
+//! chargement de map (20300), on répond « map chargée » (21602), ce qui
+//! déclenche l'entrée en jeu côté serveur ; et on envoie un ping (21610) par
+//! seconde, auquel le serveur répond (20306) avec ses horodatages.
+//!
+//! Le serveur coupe un client silencieux depuis 10 s : on renvoie un paquet
+//! à chaque frame reçue et au moins toutes les [`KEEPALIVE`].
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use orpheus_wire::bits::BitReader;
+use orpheus_wire::bits::{BitReader, BitWriter};
 use orpheus_wire::game_link::{
     ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
+    delivery,
 };
-use orpheus_wire::jam_codec::{Schemas, Value};
+use orpheus_wire::jam_codec::{Fields, Schemas, Value};
 
-use super::channel::{self, Channel, Message};
+use super::channel::{self, Channel, EncodedMessage, MAX_PER_KIND, Message};
 use super::lobby::Handoff;
 
 /// Intervalle maximum entre deux paquets envoyés.
 pub const KEEPALIVE: Duration = Duration::from_secs(1);
+/// Délai avant de renvoyer un message fiable non acquitté.
+pub const RESEND: Duration = Duration::from_millis(250);
+/// Intervalle des pings.
+pub const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// Délai d'ouverture du lien.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Message de chargement de map (ClientInInstance).
+
+/// Chargement de map (ClientInInstance), champ 0x4a8 = GUID de la map.
 pub const LOAD_MAP: u32 = 20300;
-/// Champ de 20300 qui porte la map (GUID).
 pub const LOAD_MAP_FIELD: u32 = 0x4a8;
+/// Réponse au ping, avec nos horodatages suivis de ceux du serveur.
+pub const PONG: u32 = 20306;
+/// Map chargée (ClientOutInstance).
+pub const MAP_LOADED: u32 = 21602;
+/// Ping (ClientOutInstance) : 0x78 = numéro, 0x80 = horodatages (ns).
+pub const PING: u32 = 21610;
+const PING_INDEX: u32 = 0x78;
+const PING_STAMPS: u32 = 0x80;
 
 /// Reçoit la partie d'une frame qui suit le canal de messages : réplication
 /// des entités et StateScript. Pas encore décodée.
 pub trait WorldSink: Send {
-    /// `frame` : numéro de frame ; `rest` : données à partir de `bit` (en bits).
-    fn world(&mut self, frame: u32, rest: &[u8], bit: usize);
+    /// `frame` : numéro de frame ; `data` : toute la frame ; `bit` : position du monde.
+    fn world(&mut self, frame: u32, data: &[u8], bit: usize);
 }
 
 /// Bouchon : compte les frames et les octets ignorés.
@@ -48,13 +73,13 @@ pub struct IgnoredWorld {
 }
 
 impl WorldSink for IgnoredWorld {
-    fn world(&mut self, _frame: u32, rest: &[u8], bit: usize) {
+    fn world(&mut self, _frame: u32, data: &[u8], bit: usize) {
         self.frames += 1;
-        self.bytes += (rest.len() - (bit / 8).min(rest.len())) as u64;
+        self.bytes += (data.len() - (bit / 8).min(data.len())) as u64;
     }
 }
 
-/// Ce qu'une frame reçue a apporté.
+/// Ce qu'une frame reçue a apporté, messages fiables remis dans l'ordre.
 #[derive(Debug, Default, PartialEq)]
 pub struct FrameEvents {
     pub frame: u32,
@@ -73,8 +98,20 @@ pub enum GameError {
     Seal,
     #[error("frame de partie illisible : {0}")]
     Frame(String),
+    #[error("message de partie impossible à encoder : {0}")]
+    Encode(String),
     #[error("le serveur a fermé le lien de partie")]
     Closed,
+}
+
+/// Message fiable en attente d'acquittement.
+struct Outgoing {
+    sequence: u32,
+    id: u32,
+    message: EncodedMessage,
+    /// Paquets qui l'ont porté (un renvoi en ajoute un).
+    packets: Vec<u32>,
+    sent_at: Option<Instant>,
 }
 
 pub struct GameLink {
@@ -85,7 +122,18 @@ pub struct GameLink {
     window: ReceiveWindow,
     schemas: Arc<Schemas>,
     last_sent: Instant,
+    outbox: Vec<Outgoing>,
+    next_reliable_out: u32,
+    next_reliable_in: u32,
+    parked: BTreeMap<u32, Message>,
+    pings: bool,
+    ping_index: u32,
+    last_ping: Option<Instant>,
+    epoch: Instant,
+    map_loaded_sent: bool,
     pub server: SocketAddr,
+    /// Dernier aller-retour mesuré par ping.
+    pub rtt: Option<Duration>,
 }
 
 impl GameLink {
@@ -107,7 +155,7 @@ impl GameLink {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "aucune adresse IPv4"))?;
         let socket = UdpSocket::bind(("0.0.0.0", 0))?;
         socket.connect(server)?;
-        socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+        socket.set_read_timeout(Some(Duration::from_millis(20)))?;
         let mut link = Self {
             socket,
             cipher: LinkCipher::new(handoff.key_in, handoff.key_out),
@@ -116,17 +164,28 @@ impl GameLink {
             window: ReceiveWindow::default(),
             schemas,
             last_sent: Instant::now(),
+            outbox: Vec::new(),
+            next_reliable_out: 0,
+            next_reliable_in: 0,
+            parked: BTreeMap::new(),
+            pings: true,
+            ping_index: 0,
+            last_ping: None,
+            epoch: Instant::now(),
+            map_loaded_sent: false,
             server,
+            rtt: None,
         };
         link.open()?;
         Ok(link)
     }
 
-    fn send(&mut self, kind: u8, flags: u8, payload: Vec<u8>) -> Result<(), GameError> {
+    fn send_packet(&mut self, kind: u8, flags: u8, payload: Vec<u8>) -> Result<u32, GameError> {
+        let sequence = self.next_sequence;
         let packet = Packet {
             conn: self.connection,
             kind,
-            seq: self.next_sequence,
+            seq: sequence,
             ack: self.window.expected,
             ack_bits: self.window.bits,
             flags,
@@ -136,7 +195,7 @@ impl GameLink {
         self.socket.send(&datagram)?;
         self.next_sequence = self.next_sequence.wrapping_add(1);
         self.last_sent = Instant::now();
-        Ok(())
+        Ok(sequence)
     }
 
     /// Prochain paquet authentifié, ou `None` après un court délai.
@@ -152,6 +211,7 @@ impl GameLink {
                     if packet.conn != self.connection || !self.window.accept(packet.seq) {
                         continue;
                     }
+                    self.acknowledged(packet.ack, packet.ack_bits);
                     return Ok(Some(packet));
                 }
                 Err(error)
@@ -168,27 +228,129 @@ impl GameLink {
         }
     }
 
+    /// Retire les messages fiables dont un paquet porteur est acquitté.
+    fn acknowledged(&mut self, ack: u32, ack_bits: u64) {
+        self.outbox.retain(|outgoing| {
+            !outgoing
+                .packets
+                .iter()
+                .any(|&packet| delivery(packet, ack, ack_bits) == Some(true))
+        });
+    }
+
     fn open(&mut self) -> Result<(), GameError> {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         let mut retry = Instant::now();
-        self.send(KIND_CONTROL, SYN, Vec::new())?;
+        self.send_packet(KIND_CONTROL, SYN, Vec::new())?;
         loop {
             if Instant::now() >= deadline {
                 return Err(GameError::Timeout(CONNECT_TIMEOUT));
             }
             match self.receive()? {
                 Some(packet) if packet.flags & (SYN | ACK) == SYN | ACK => {
-                    return self.send(KIND_CONTROL, ACK, Vec::new());
+                    self.send_packet(KIND_CONTROL, ACK, Vec::new())?;
+                    return Ok(());
                 }
                 Some(_) => {}
                 None if retry.elapsed() > Duration::from_secs(1) => {
                     // SYN perdu : on le renvoie (nouvelle séquence, la fenêtre l'exige).
-                    self.send(KIND_CONTROL, SYN, Vec::new())?;
+                    self.send_packet(KIND_CONTROL, SYN, Vec::new())?;
                     retry = Instant::now();
                 }
                 None => {}
             }
         }
+    }
+
+    /// Met un message fiable en file ; il partira avec le prochain paquet.
+    pub fn send_reliable(&mut self, id: u32, fields: &Fields) -> Result<u32, GameError> {
+        let message = channel::encode(&self.schemas, id, fields)
+            .map_err(|error| GameError::Encode(error.to_string()))?;
+        let sequence = self.next_reliable_out;
+        self.next_reliable_out += 1;
+        self.outbox.push(Outgoing {
+            sequence,
+            id,
+            message,
+            packets: Vec::new(),
+            sent_at: None,
+        });
+        Ok(sequence)
+    }
+
+    /// Messages fiables pas encore acquittés (identifiants).
+    pub fn unacknowledged(&self) -> Vec<u32> {
+        self.outbox.iter().map(|outgoing| outgoing.id).collect()
+    }
+
+    fn ping_message(&mut self) -> Option<EncodedMessage> {
+        if !self.pings
+            || self
+                .last_ping
+                .is_some_and(|at| at.elapsed() < PING_INTERVAL)
+        {
+            return None;
+        }
+        self.last_ping = Some(Instant::now());
+        self.ping_index = self.ping_index.wrapping_add(1);
+        let fields = Fields::from([
+            (PING_INDEX, Value::Unsigned(u64::from(self.ping_index))),
+            (
+                PING_STAMPS,
+                Value::Array(vec![Value::Unsigned(self.clock_ns())]),
+            ),
+        ]);
+        match channel::encode(&self.schemas, PING, &fields) {
+            Ok(message) => Some(message),
+            Err(_) => {
+                // Schémas sans ping : on s'en passe.
+                self.pings = false;
+                None
+            }
+        }
+    }
+
+    fn clock_ns(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// Envoie les messages dus (fiables nouveaux ou à renvoyer, ping), ou un
+    /// simple ACK si `acknowledge` et rien d'autre à dire.
+    fn flush(&mut self, acknowledge: bool) -> Result<(), GameError> {
+        let now = Instant::now();
+        let due: Vec<usize> = self
+            .outbox
+            .iter()
+            .enumerate()
+            .filter(|(_, outgoing)| outgoing.sent_at.is_none_or(|at| now - at >= RESEND))
+            .map(|(index, _)| index)
+            .take(MAX_PER_KIND)
+            .collect();
+        let ping = self.ping_message();
+        if due.is_empty() && ping.is_none() {
+            if acknowledge || self.last_sent.elapsed() >= KEEPALIVE {
+                self.send_packet(KIND_CONTROL, ACK, Vec::new())?;
+            }
+            return Ok(());
+        }
+        let reliable: Vec<(u32, EncodedMessage)> = due
+            .iter()
+            .map(|&index| {
+                let outgoing = &self.outbox[index];
+                (outgoing.sequence, outgoing.message.clone())
+            })
+            .collect();
+        let unreliable: Vec<EncodedMessage> = ping.into_iter().collect();
+        let mut payload = BitWriter::new();
+        channel::write_channel(&mut payload, &reliable, &unreliable)
+            .map_err(|error| GameError::Encode(error.to_string()))?;
+        let packet = self.send_packet(KIND_FRAME, ACK, payload.into_bytes())?;
+        for index in due {
+            let outgoing = &mut self.outbox[index];
+            outgoing.packets.push(packet);
+            outgoing.sent_at = Some(now);
+        }
+        Ok(())
     }
 
     /// Traite ce qui est arrivé (attend au plus un court délai) et entretient le lien.
@@ -201,17 +363,16 @@ impl GameLink {
                 return Err(GameError::Closed);
             }
             if packet.kind == KIND_FRAME {
-                frames.push(self.read_frame(&packet.payload, world)?);
+                let events = self.read_frame(&packet.payload, world)?;
+                frames.push(events);
             }
         }
-        if acknowledge || self.last_sent.elapsed() >= KEEPALIVE {
-            self.send(KIND_CONTROL, ACK, Vec::new())?;
-        }
+        self.flush(acknowledge)?;
         Ok(frames)
     }
 
     fn read_frame(
-        &self,
+        &mut self,
         payload: &[u8],
         world: &mut dyn WorldSink,
     ) -> Result<FrameEvents, GameError> {
@@ -223,18 +384,46 @@ impl GameLink {
         } = channel::read_channel(&mut bits, &self.schemas)
             .map_err(|e| GameError::Frame(e.to_string()))?;
         world.world(frame, payload, bits.position());
-        let messages: Vec<Message> = reliable
-            .into_iter()
-            .map(|reliable| reliable.message)
-            .chain(unreliable)
-            .collect();
-        let load_map = messages
-            .iter()
-            .filter(|message| message.id == LOAD_MAP)
-            .find_map(|message| match message.fields.get(&LOAD_MAP_FIELD) {
-                Some(Value::Unsigned(map)) => Some(*map),
-                _ => None,
-            });
+
+        // Fiables : une seule fois, dans l'ordre des séquences.
+        for message in reliable {
+            if message.sequence >= self.next_reliable_in {
+                self.parked.insert(message.sequence, message.message);
+            }
+        }
+        let mut messages = Vec::new();
+        while let Some(message) = self.parked.remove(&self.next_reliable_in) {
+            self.next_reliable_in += 1;
+            messages.push(message);
+        }
+        messages.extend(unreliable);
+
+        let mut load_map = None;
+        for message in &messages {
+            match message.id {
+                LOAD_MAP => {
+                    if let Some(Value::Unsigned(map)) = message.fields.get(&LOAD_MAP_FIELD) {
+                        load_map = Some(*map);
+                    }
+                    // Pas encore de map à charger côté client : on confirme tout de suite.
+                    if !self.map_loaded_sent {
+                        self.map_loaded_sent = true;
+                        self.send_reliable(MAP_LOADED, &Fields::new())?;
+                    }
+                }
+                PONG => {
+                    if let Some(Value::Array(stamps)) = message.fields.get(&PING_STAMPS)
+                        && let Some(Value::Unsigned(sent)) = stamps.first()
+                    {
+                        let now = self.clock_ns();
+                        if *sent <= now {
+                            self.rtt = Some(Duration::from_nanos(now - sent));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         Ok(FrameEvents {
             frame,
             messages,
@@ -244,6 +433,6 @@ impl GameLink {
 
     /// Ferme proprement le lien (FIN).
     pub fn close(mut self) {
-        let _ = self.send(KIND_CONTROL, FIN | ACK, Vec::new());
+        let _ = self.send_packet(KIND_CONTROL, FIN | ACK, Vec::new());
     }
 }

@@ -57,7 +57,7 @@ Au démarrage, le client affiche le héros choisi (`[preview] hero`, ou `prometh
 Le client sait rejoindre la Practice Range d'un serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS) (branche `rust`). Il se connecte directement au lobby (TCP 3724) : pas de Battle.net, ni de clé côté client. Il lit les schémas des messages dans le **runtime ORPHEUS** que tu as généré depuis ton jeu (`python scripts/runtime.py build`, dans le dépôt d'ORPHEUS) ; ces fichiers ne sont jamais dans ce dépôt.
 
 ```sh
-promethee --connect 127.0.0.1 --name Joueur
+promethee --connect 127.0.0.1 --name Joueur --runtime <dossier du runtime ORPHEUS>
 ```
 
 ou, dans `promethee.toml` :
@@ -69,7 +69,7 @@ name = "Joueur"                       # vide : compte local par défaut (même m
 runtime = 'C:\chemin\runtime-104319'  # vide : variable ORPHEUS_RUNTIME_DIR
 ```
 
-Étapes, visibles dans le journal et le titre de la fenêtre : lobby joint, connexion, Practice Range demandée, passation de partie, lien UDP ouvert, map à charger. Ensuite le lien est entretenu (ACK) tant que le jeu tourne. Le contenu du monde (entités, StateScript) est reçu mais **pas encore décodé** : le client affiche toujours le héros choisi, pas la map. Pas encore dans le navigateur, qui ne peut ouvrir ni TCP ni UDP (il faudra une passerelle WebSocket/WebTransport).
+Étapes, visibles dans le journal et le titre de la fenêtre : lobby joint, connexion, Practice Range demandée, passation de partie, lien UDP ouvert, map à charger. Le client confirme aussitôt « map chargée » (ce qui déclenche l'entrée en jeu côté serveur), envoie un ping par seconde et renvoie ses messages fiables tant qu'ils ne sont pas acquittés. Le journal note le premier message reçu de chaque type, puis toutes les 5 s un bilan : messages reçus, octets de monde non décodés, ping. Le contenu du monde (entités, StateScript) est reçu mais **pas encore décodé** : le client affiche toujours le héros choisi, pas la map. Pas encore dans le navigateur, qui ne peut ouvrir ni TCP ni UDP (il faudra une passerelle WebSocket/WebTransport).
 
 ## Prérequis
 

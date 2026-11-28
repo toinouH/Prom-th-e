@@ -3,7 +3,7 @@
 //!
 //! Porté de `rust/src/game_messages.rs` d'ORPHEUS (licence MIT,
 //! © 2026 Arlecchino, © 2026 leafall903 et les contributeurs d'ORPHEUS) :
-//! seule la lecture côté client est reprise.
+//! lecture des frames du serveur, écriture des frames du client.
 //!
 //! ```text
 //! présence (1 bit) ; si 1 : fiables (4 bits), non fiables (4 bits), alignement,
@@ -12,7 +12,7 @@
 //! message = indice de protocole (u8), décalage du message (u8), champs.
 //! ```
 
-use orpheus_wire::bits::{BitError, BitReader};
+use orpheus_wire::bits::{BitError, BitReader, BitWriter};
 use orpheus_wire::jam_codec::{CodecError, Fields, Schemas};
 
 /// Ordre des protocoles sur le lien de partie : (CRC, premier message).
@@ -60,6 +60,83 @@ pub enum ChannelError {
     TruncatedSequence,
     #[error("en-tête de message au-delà de la fin du canal")]
     TruncatedMessageHeader,
+    #[error("message {0} absent du lien de partie")]
+    UnknownMessage(u32),
+    #[error("au plus {MAX_PER_KIND} messages de chaque sorte par frame")]
+    TooManyMessages,
+}
+
+/// Messages fiables, et non fiables, au plus par frame (compteurs sur 4 bits).
+pub const MAX_PER_KIND: usize = 15;
+
+/// Message encodé : indice de protocole, décalage, champs ; longueur en bits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodedMessage {
+    pub bytes: Vec<u8>,
+    pub bit_len: usize,
+}
+
+/// Protocole d'un message : indice sur le lien, CRC, décalage depuis son premier message.
+pub fn locate(id: u32) -> Result<(u8, u32, u8), ChannelError> {
+    let (index, &(crc, first)) = PROTOCOLS
+        .iter()
+        .enumerate()
+        .filter(|(_, protocol)| (protocol.1..protocol.1 + 256).contains(&id))
+        .max_by_key(|(_, protocol)| protocol.1)
+        .ok_or(ChannelError::UnknownMessage(id))?;
+    Ok((index as u8, crc, (id - first) as u8))
+}
+
+/// Encode un message, sans l'enveloppe du canal ni sa séquence fiable.
+pub fn encode(schemas: &Schemas, id: u32, fields: &Fields) -> Result<EncodedMessage, ChannelError> {
+    let (index, crc, offset) = locate(id)?;
+    let (body, body_bits) = schemas.encode_bits(crc, id, fields)?;
+    let mut bytes = Vec::with_capacity(2 + body.len());
+    bytes.extend([index, offset]);
+    bytes.extend(body);
+    Ok(EncodedMessage {
+        bytes,
+        bit_len: 16 + body_bits,
+    })
+}
+
+/// Écrit le canal : messages fiables (avec leur séquence) puis non fiables.
+pub fn write_channel(
+    bits: &mut BitWriter,
+    reliable: &[(u32, EncodedMessage)],
+    unreliable: &[EncodedMessage],
+) -> Result<(), ChannelError> {
+    if reliable.is_empty() && unreliable.is_empty() {
+        bits.bit(false);
+        return Ok(());
+    }
+    if reliable.len() > MAX_PER_KIND || unreliable.len() > MAX_PER_KIND {
+        return Err(ChannelError::TooManyMessages);
+    }
+    bits.bit(true);
+    bits.bits(reliable.len() as u64, 4)?;
+    bits.bits(unreliable.len() as u64, 4)?;
+    bits.align();
+    let total = reliable.len() + unreliable.len();
+    let mut written = 0;
+    // Chaque message commence sur un octet ; seul le dernier garde sa longueur exacte.
+    let mut message = |bits: &mut BitWriter, encoded: &EncodedMessage| {
+        written += 1;
+        if written == total {
+            bits.raw_bits(&encoded.bytes, encoded.bit_len)
+        } else {
+            bits.raw(&encoded.bytes);
+            Ok(())
+        }
+    };
+    for (sequence, encoded) in reliable {
+        bits.raw(&sequence.to_le_bytes());
+        message(bits, encoded)?;
+    }
+    for encoded in unreliable {
+        message(bits, encoded)?;
+    }
+    Ok(())
 }
 
 /// Lit le canal et laisse `reader` sur le champ suivant de la frame.

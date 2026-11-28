@@ -161,7 +161,9 @@ fn session_config(
     if address.trim().is_empty() {
         return None;
     }
-    let runtime = if config.server.runtime.as_os_str().is_empty() {
+    let runtime = if let Some(dir) = &options.runtime {
+        Some(std::path::PathBuf::from(dir))
+    } else if config.server.runtime.as_os_str().is_empty() {
         std::env::var_os("ORPHEUS_RUNTIME_DIR").map(std::path::PathBuf::from)
     } else {
         Some(match config::exe_dir() {
@@ -172,7 +174,7 @@ fn session_config(
     let Some(runtime) = runtime else {
         eprintln!(
             "promethee : connexion à {address} impossible sans runtime ORPHEUS \
-             ([server] runtime dans promethee.toml, ou ORPHEUS_RUNTIME_DIR)"
+             (--runtime, [server] runtime dans promethee.toml, ou ORPHEUS_RUNTIME_DIR)"
         );
         return None;
     };

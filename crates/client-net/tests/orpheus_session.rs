@@ -16,15 +16,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use client_net::orpheus::game::{LOAD_MAP, LOAD_MAP_FIELD};
+use client_net::orpheus::channel::{encode, read_channel, write_channel};
+use client_net::orpheus::game::{LOAD_MAP, LOAD_MAP_FIELD, MAP_LOADED, PING, PONG};
 use client_net::orpheus::handshake::{HELLO_CLIENT, HELLO_SERVER};
 use client_net::orpheus::lobby::{
     CREATE_GAME, GAME_REQUEST, GROUPS, HANDOFF, HANDOFF_MESSAGE, HELLO, IN_CONNECT, LOGIN,
     OUT_CONNECT,
 };
-use client_net::orpheus::orpheus_wire::bits::BitWriter;
+use client_net::orpheus::orpheus_wire::bits::{BitReader, BitWriter};
 use client_net::orpheus::orpheus_wire::game_link::{
-    ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, SYN,
+    ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
 };
 use client_net::orpheus::orpheus_wire::jam_cipher::Jam;
 use client_net::orpheus::orpheus_wire::jam_codec::{Fields, Schemas, Value};
@@ -35,6 +36,8 @@ use sha2::Sha256;
 
 const PRACTICE_RANGE: u64 = 0x0800_0000_0000_0465;
 const CONNECTION: u32 = 77;
+/// Message de propriété, le premier de l'entrée en jeu.
+const OWNERSHIP: u32 = 20302;
 const SERVER_IN: [u8; 32] = [0x11; 32];
 const SERVER_OUT: [u8; 32] = [0x22; 32];
 
@@ -65,7 +68,17 @@ const LOBBY_SCHEMAS: &str = r#"{
 }"#;
 
 const GAME_SCHEMAS: &str = r#"{
-  "C77F6403": {"20300": [{"type":8,"off":1192,"count":0,"array":false}]}
+  "C77F6403": {
+    "20300": [{"type":8,"off":1192,"count":0,"array":false}],
+    "20302": [],
+    "20306": [{"type":6,"off":120,"count":0,"array":false},
+              {"type":8,"off":128,"count":-1,"array":true}]
+  },
+  "A7FBBD0C": {
+    "21602": [],
+    "21610": [{"type":6,"off":120,"count":0,"array":false},
+              {"type":8,"off":128,"count":-1,"array":true}]
+  }
 }"#;
 
 fn proof(first: &[u8], second: &[u8]) -> [u8; 32] {
@@ -234,7 +247,7 @@ fn fake_server(lobby: TcpListener, game: UdpSocket, log: mpsc::Sender<&'static s
         Fields::from([(0x78, Value::Bool(false)), (0x80, Value::Struct(ticket))]),
     );
 
-    // Lien UDP : SYN, SYN|ACK, ACK, frame de chargement, ACK, FIN.
+    // Lien UDP : SYN, SYN|ACK, ACK, frame de chargement.
     let cipher = LinkCipher::new(SERVER_IN, SERVER_OUT);
     game.set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
@@ -246,63 +259,125 @@ fn fake_server(lobby: TcpListener, game: UdpSocket, log: mpsc::Sender<&'static s
             from,
         )
     };
+    let mut window = ReceiveWindow::default();
+    let mut next = 0;
+    let mut send = |window: &ReceiveWindow, kind: u8, flags: u8, payload: Vec<u8>, to| {
+        let packet = Packet {
+            conn: CONNECTION,
+            kind,
+            seq: next,
+            ack: window.expected,
+            ack_bits: window.bits,
+            flags,
+            payload,
+        };
+        next += 1;
+        game.send_to(&cipher.seal(&packet).unwrap(), to).unwrap();
+    };
     let (syn, client) = receive();
     assert_eq!(
         (syn.conn, syn.flags, syn.kind),
         (CONNECTION, SYN, KIND_CONTROL)
     );
-    let mut reply = Packet {
-        conn: CONNECTION,
-        flags: SYN | ACK,
-        ack: syn.seq + 1,
-        ..Packet::default()
-    };
-    game.send_to(&cipher.seal(&reply).unwrap(), client).unwrap();
+    assert!(window.accept(syn.seq));
+    send(&window, KIND_CONTROL, SYN | ACK, Vec::new(), client);
     let (ack, _) = receive();
     assert_eq!(ack.flags, ACK);
     assert_eq!(ack.ack, 1, "le client accuse réception du SYN|ACK");
+    assert!(window.accept(ack.seq));
     log.send("lien udp").unwrap();
 
-    let mut message = BitWriter::new();
-    message.raw(&[0, 0]); // protocole ClientInInstance, message 20300
-    let (body, bits) = game_schemas
-        .encode_bits(
-            0xc77f_6403,
-            LOAD_MAP,
-            &Fields::from([(LOAD_MAP_FIELD, Value::Unsigned(PRACTICE_RANGE))]),
-        )
-        .unwrap();
-    message.raw_bits(&body, bits).unwrap();
-    let mut frame = BitWriter::new();
-    frame.var_a(42);
-    frame.bit(true);
-    frame.bits(1, 4).unwrap();
-    frame.bits(0, 4).unwrap();
-    frame.align();
-    frame.raw(&0u32.to_le_bytes());
-    frame
-        .raw_bits(message.as_bytes(), message.bit_len())
-        .unwrap();
-    frame.raw(b"monde non decode");
-    reply.seq = 1;
-    reply.kind = KIND_FRAME;
-    reply.flags = ACK;
-    reply.payload = frame.into_bytes();
-    game.send_to(&cipher.seal(&reply).unwrap(), client).unwrap();
+    let frame = |reliable: &[(u32, u32, Fields)]| {
+        let reliable: Vec<_> = reliable
+            .iter()
+            .map(|(sequence, id, fields)| (*sequence, encode(&game_schemas, *id, fields).unwrap()))
+            .collect();
+        let mut frame = BitWriter::new();
+        frame.var_a(42);
+        write_channel(&mut frame, &reliable, &[]).unwrap();
+        frame.raw(b"monde non decode");
+        frame.into_bytes()
+    };
+    let load = frame(&[(
+        0,
+        LOAD_MAP,
+        Fields::from([(LOAD_MAP_FIELD, Value::Unsigned(PRACTICE_RANGE))]),
+    )]);
+    send(&window, KIND_FRAME, ACK, load.clone(), client);
 
+    // Le client doit confirmer le chargement (21602, fiable, séquence 0). On
+    // « perd » la première confirmation : il doit la renvoyer.
+    let mut confirmations = 0;
+    let mut pinged = false;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut acknowledged = false;
+    while confirmations < 2 || !pinged {
+        assert!(
+            Instant::now() < deadline,
+            "pas de confirmation de chargement"
+        );
+        let (packet, _) = receive();
+        if packet.kind != KIND_FRAME {
+            window.accept(packet.seq);
+            continue;
+        }
+        let channel = read_channel(&mut BitReader::new(&packet.payload), &game_schemas).unwrap();
+        for message in &channel.reliable {
+            assert_eq!((message.sequence, message.message.id), (0, MAP_LOADED));
+        }
+        let confirms = !channel.reliable.is_empty();
+        if confirms {
+            confirmations += 1;
+            if confirmations == 1 {
+                continue; // paquet « perdu » : jamais acquitté
+            }
+        }
+        window.accept(packet.seq);
+        if let Some(ping) = channel.unreliable.iter().find(|m| m.id == PING)
+            && !pinged
+        {
+            pinged = true;
+            // Réponse : horodatages du client suivis de ceux du serveur.
+            let Value::Array(mut stamps) = ping.fields[&0x80].clone() else {
+                panic!("horodatages du ping");
+            };
+            stamps.extend([Value::Unsigned(1), Value::Unsigned(2)]);
+            let pong = Fields::from([
+                (0x78, ping.fields[&0x78].clone()),
+                (0x80, Value::Array(stamps)),
+            ]);
+            send(&window, KIND_FRAME, ACK, frame(&[(1, PONG, pong)]), client);
+        }
+        if confirms {
+            // Renvoi reçu et acquitté : le serveur commence l'entrée en jeu.
+            send(
+                &window,
+                KIND_FRAME,
+                ACK,
+                frame(&[(2, OWNERSHIP, Fields::new())]),
+                client,
+            );
+        }
+    }
+    log.send("map chargée").unwrap();
+
+    // Acquittée : plus de renvoi de 21602 (un seul, déjà parti, est toléré) ;
+    // le lien reste entretenu jusqu'au FIN.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut late = 0;
     loop {
         assert!(Instant::now() < deadline, "pas de FIN du client");
         let (packet, _) = receive();
-        if packet.ack >= 2 {
-            acknowledged = true;
+        window.accept(packet.seq);
+        if packet.kind == KIND_FRAME {
+            let channel =
+                read_channel(&mut BitReader::new(&packet.payload), &game_schemas).unwrap();
+            late += channel.reliable.len();
+            assert!(late <= 1, "21602 encore renvoyé alors qu'il était acquitté");
         }
         if packet.flags & FIN != 0 {
             break;
         }
     }
-    assert!(acknowledged, "la frame n'a jamais été acquittée");
     log.send("fin").unwrap();
 }
 
@@ -326,7 +401,10 @@ fn connects_to_practice_range_and_receives_the_map() {
     });
     let mut events = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !events.iter().any(|e| matches!(e, NetEvent::LoadMap { .. })) {
+    while !events
+        .iter()
+        .any(|e| matches!(e, NetEvent::FirstMessage { id: OWNERSHIP }))
+    {
         assert!(Instant::now() < deadline, "événements reçus : {events:?}");
         match handle.events.recv_timeout(Duration::from_millis(100)) {
             Ok(NetEvent::Ended { error }) => {
@@ -364,6 +442,9 @@ fn connects_to_practice_range_and_receives_the_map() {
             NetEvent::LoadMap {
                 map: PRACTICE_RANGE
             },
+            NetEvent::FirstMessage { id: LOAD_MAP },
+            NetEvent::FirstMessage { id: PONG },
+            NetEvent::FirstMessage { id: OWNERSHIP },
         ]
     );
     assert_eq!(
@@ -373,6 +454,7 @@ fn connects_to_practice_range_and_receives_the_map() {
             "connexion",
             "practice",
             "lien udp",
+            "map chargée",
             "fin"
         ]
     );

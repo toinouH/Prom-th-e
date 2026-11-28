@@ -48,10 +48,23 @@ pub enum NetEvent {
     Handoff { host: String, port: u16 },
     /// Lien UDP ouvert.
     GameLinked,
-    /// Le serveur demande de charger une map (GUID).
+    /// Le serveur demande de charger une map (GUID) ; le client confirme aussitôt.
     LoadMap { map: u64 },
-    /// Frames de monde reçues depuis le dernier rapport (toutes les 5 s).
-    Frames { count: u64, last: u32 },
+    /// Premier message de partie reçu avec cet identifiant (suivi de l'entrée en jeu).
+    FirstMessage { id: u32 },
+    /// Bilan depuis le dernier rapport (toutes les 5 s).
+    Frames {
+        count: u64,
+        last: u32,
+        /// Messages reçus par identifiant.
+        messages: Vec<(u32, u32)>,
+        /// Octets de monde reçus mais pas encore décodés (StateScript bouchonné).
+        world_bytes: u64,
+        /// Aller-retour mesuré par ping, en millisecondes.
+        rtt_ms: Option<u32>,
+        /// Messages fiables envoyés pas encore acquittés.
+        unacknowledged: Vec<u32>,
+    },
     /// Fin de session, avec la raison si c'est une erreur.
     Ended { error: Option<String> },
 }
@@ -142,10 +155,17 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
         GameLink::connect(&handoff, &lobby_host, game_schemas).map_err(|e| e.to_string())?;
     emit(NetEvent::GameLinked);
 
+    // Le lobby reste ouvert pendant la partie ; on ne doit plus bloquer dessus.
+    lobby
+        .set_read_timeout(std::time::Duration::from_millis(1))
+        .map_err(|e| e.to_string())?;
     let mut world = IgnoredWorld::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut counts = std::collections::BTreeMap::<u32, u32>::new();
     let mut reported = std::time::Instant::now();
     let mut count = 0;
     let mut last = 0;
+    let mut world_bytes = world.bytes;
     while !stop.load(Ordering::Relaxed) {
         for frame in link.poll(&mut world).map_err(|e| e.to_string())? {
             count += 1;
@@ -153,10 +173,26 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
             if let Some(map) = frame.load_map {
                 emit(NetEvent::LoadMap { map });
             }
+            for message in &frame.messages {
+                *counts.entry(message.id).or_default() += 1;
+                if seen.insert(message.id) {
+                    emit(NetEvent::FirstMessage { id: message.id });
+                }
+            }
         }
         lobby.keepalive().map_err(|e| e.to_string())?;
         if count > 0 && reported.elapsed().as_secs() >= 5 {
-            emit(NetEvent::Frames { count, last });
+            emit(NetEvent::Frames {
+                count,
+                last,
+                messages: std::mem::take(&mut counts).into_iter().collect(),
+                world_bytes: world.bytes - world_bytes,
+                rtt_ms: link
+                    .rtt
+                    .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+                unacknowledged: link.unacknowledged(),
+            });
+            world_bytes = world.bytes;
             count = 0;
             reported = std::time::Instant::now();
         }

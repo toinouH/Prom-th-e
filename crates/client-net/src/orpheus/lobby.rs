@@ -264,6 +264,13 @@ impl Lobby {
         }
     }
 
+    /// Durée maximale d'attente d'une lecture ([`Self::next_message`]).
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), LobbyError> {
+        self.stream
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))?;
+        Ok(())
+    }
+
     /// Garde la connexion ouverte : à appeler régulièrement une fois en partie.
     pub fn keepalive(&mut self) -> Result<(), LobbyError> {
         while self.next_message()?.is_some() {}

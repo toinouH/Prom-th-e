@@ -49,7 +49,7 @@ pub fn describe(event: &NetEvent) -> Option<String> {
         NetEvent::Handoff { host, port } => format!("partie sur {host}:{port}…"),
         NetEvent::GameLinked => "en partie".into(),
         NetEvent::LoadMap { map } => format!("en partie, map {map:016X}"),
-        NetEvent::Frames { .. } => return None,
+        NetEvent::Frames { .. } | NetEvent::FirstMessage { .. } => return None,
         NetEvent::Ended { error: None } => "déconnecté".into(),
         NetEvent::Ended { error: Some(error) } => format!("hors ligne : {error}"),
     })
@@ -62,8 +62,22 @@ fn receive_events(session: Res<Session>, mut status: ResMut<NetStatus>) {
     for event in handle.events.try_iter() {
         match &event {
             NetEvent::Ended { error: Some(error) } => error!("réseau : {error}"),
-            NetEvent::Frames { count, last } => {
-                info!("réseau : {count} frames de monde reçues (dernière n° {last})");
+            NetEvent::Frames {
+                count,
+                last,
+                messages,
+                world_bytes,
+                rtt_ms,
+                unacknowledged,
+            } => {
+                let messages: Vec<String> =
+                    messages.iter().map(|(id, n)| format!("{id}×{n}")).collect();
+                info!(
+                    "réseau : {count} frames (dernière n° {last}), messages [{}], \
+                     {world_bytes} octets de monde non décodés, ping {}, non acquittés {unacknowledged:?}",
+                    messages.join(" "),
+                    rtt_ms.map_or("?".to_owned(), |ms| format!("{ms} ms")),
+                );
             }
             other => info!("réseau : {other:?}"),
         }
@@ -99,7 +113,7 @@ mod tests {
             .unwrap(),
             "connecté : Joueur#1234"
         );
-        assert_eq!(describe(&NetEvent::Frames { count: 3, last: 9 }), None);
+        assert_eq!(describe(&NetEvent::FirstMessage { id: 20302 }), None);
         assert!(
             describe(&NetEvent::Ended {
                 error: Some("refus".into())
