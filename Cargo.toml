@@ -6,6 +6,7 @@ members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "tooling/promethee-import",
     "tooling/promethee-pack",
 ]
 default-members = [
@@ -14,6 +15,7 @@ default-members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "tooling/promethee-import",
     "tooling/promethee-pack",
 ]
 
@@ -35,6 +37,7 @@ naga = { version = "30.0.2", default-features = false }
 # Utilisé directement pour les tests de rendu hors écran ; même version que celle de Bevy.
 wgpu = { version = "30.0.2", features = ["spirv"] }
 pollster = "1"
+glam = "0.33"
 # Lecture des glTF par promethee-pack, sans décodage d'images.
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extras"] }
 serde = { version = "1", features = ["derive"] }
@@ -47,6 +50,7 @@ client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }
 client-render = { path = "crates/client-render" }
 client-shaders = { path = "crates/client-shaders" }
+promethee-pack = { path = "tooling/promethee-pack" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

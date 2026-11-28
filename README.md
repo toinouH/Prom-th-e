@@ -107,6 +107,7 @@ Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `
 | [`client-net`](crates/client-net) | Réseau en trois couches : transport, protocole ORPHEUS, jeu |
 | [`client-assets`](crates/client-assets) | Format neutre des paquets : manifeste adressé par SHA-256, vérifications, scan de `resources/` |
 | [`promethee-pack`](tooling/promethee-pack) | Outil : empaquette un modèle glTF en paquet pour `resources/` |
+| [`promethee-import`](tooling/promethee-import) | Outil : convertit les exports DataTool (`.owmdl`) en paquets, via `promethee-pack` |
 
 ### Chaîne de shaders
 

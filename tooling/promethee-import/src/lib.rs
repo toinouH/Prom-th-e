@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+//! Conversion des exports de DataTool (OWLib) en paquets Prométhée.
+//!
+//! Chaîne : CASC -> DataTool (chez le joueur) -> `promethee-import` ->
+//! `promethee-pack` -> `resources/`. L'outil ne lit que les fichiers que le
+//! joueur a lui-même exportés : il ne contient ni code CASC, ni
+//! déchiffrement, ni clés. Formats décrits dans `FORMATS.md`.
+
+pub mod owmdl;
+mod reader;
+pub mod to_gltf;
+
+pub use reader::ReadError;

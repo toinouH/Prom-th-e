@@ -5,7 +5,7 @@ Outils qui produisent les paquets d'assets de Prométhée (format neutre : glTF 
 | Dossier | Rôle | Licence | État |
 | --- | --- | --- | --- |
 | [`promethee-pack/`](promethee-pack/) | Empaquette un modèle glTF en paquet validé (manifeste SHA-256) dans `resources/` ; KTX2 et schémas maison à venir | MIT | v0 |
-| `promethee-import/` | Lit les exports DataTool (`owmdl`, `owmat`, `owentity`, `owanimclip`, `owmap`) et les passe à `promethee-pack` | MIT | à venir |
+| [`promethee-import/`](promethee-import/) | Convertit les exports DataTool en glTF et les passe à `promethee-pack` ; [formats](promethee-import/FORMATS.md) | MIT | v0 : `.owmdl` |
 | [`blender/`](blender/) | Scripts Blender (mannequin de test) ; add-on « Exporter vers Prométhée » à venir | GPL-3.0-or-later | scripts |
 
 Deux chemins mènent au même paquet, donc à une seule validation :
@@ -20,6 +20,17 @@ cargo run -p promethee-pack -- --kind hero --name mannequin --out resources asse
 ```
 
 Le modèle doit être un `.glb` autonome (aucun fichier ni URL externe) contenant au moins un maillage. Le paquet est écrit dans `resources/heroes/mannequin/` (`model.glb` + `manifest.json`).
+
+## promethee-import
+
+```sh
+# Modèle DataTool -> paquet dans resources/heroes/<nom>/
+cargo run -p promethee-import -- --kind hero --name <nom> --out resources <modèle.owmdl>
+# Ou seulement le glTF, pour l'ouvrir dans un visualiseur
+cargo run -p promethee-import -- --glb modele.glb <modèle.owmdl>
+```
+
+Version 0 : modèles `.owmdl` 2.0 (maillages, normales, tangentes, UV, squelette, 4 influences par sommet). Les matériaux sont provisoires (un par identifiant) en attendant `.owmat` ; animations (`.owanimclip`), entités (`.owentity`) et maps (`.owmap`) viendront ensuite. Le lecteur est strict : version, tailles et indices sont vérifiés, et un fichier incohérent est refusé avec l'offset fautif. Spécification des formats : [`promethee-import/FORMATS.md`](promethee-import/FORMATS.md), établie d'après le code d'écriture de DataTool ([OWLib](https://github.com/overtools/OWLib), MIT).
 
 ## Licences
 

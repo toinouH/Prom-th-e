@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: MIT
+//! Conversion d'un modèle `.owmdl` en glTF binaire (`.glb`).
+
+use std::collections::BTreeMap;
+
+use glam::{Mat4, Vec3};
+use serde_json::{Value, json};
+
+use crate::owmdl::Model;
+
+/// Influences d'os gardées par sommet (limite de Bevy et de la plupart des moteurs).
+pub const MAX_JOINTS_PER_VERTEX: usize = 4;
+
+/// Bilan de la conversion, pour le journal de l'outil.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Sommets qui avaient plus de 4 influences (réduites aux 4 plus fortes).
+    pub vertices_with_dropped_influences: usize,
+    /// Points d'attache lus mais pas encore exportés.
+    pub hardpoints_skipped: usize,
+    /// Maillages dont les couleurs de sommets ne sont pas encore exportées.
+    pub meshes_with_colors_skipped: usize,
+    pub materials: usize,
+}
+
+/// Tampon binaire du glTF, avec ses vues et accesseurs.
+#[derive(Default)]
+struct Builder {
+    bin: Vec<u8>,
+    views: Vec<Value>,
+    accessors: Vec<Value>,
+}
+
+impl Builder {
+    fn view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        let mut view =
+            json!({ "buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len() });
+        if let Some(target) = target {
+            view["target"] = json!(target);
+        }
+        self.bin.extend_from_slice(bytes);
+        self.views.push(view);
+        self.views.len() - 1
+    }
+
+    fn accessor(
+        &mut self,
+        view: usize,
+        component: u32,
+        count: usize,
+        kind: &str,
+        extra: Value,
+    ) -> usize {
+        let mut accessor =
+            json!({ "bufferView": view, "componentType": component, "count": count, "type": kind });
+        if let (Some(a), Value::Object(e)) = (accessor.as_object_mut(), extra) {
+            a.extend(e);
+        }
+        self.accessors.push(accessor);
+        self.accessors.len() - 1
+    }
+
+    fn floats(
+        &mut self,
+        values: impl IntoIterator<Item = f32>,
+        count: usize,
+        kind: &str,
+        extra: Value,
+    ) -> usize {
+        let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
+        let view = self.view(&bytes, Some(ARRAY_BUFFER));
+        self.accessor(view, FLOAT, count, kind, extra)
+    }
+}
+
+const ARRAY_BUFFER: u32 = 34962;
+const ELEMENT_ARRAY_BUFFER: u32 = 34963;
+const FLOAT: u32 = 5126;
+const UNSIGNED_SHORT: u32 = 5123;
+const UNSIGNED_INT: u32 = 5125;
+
+/// Convertit le modèle en `.glb` autonome.
+pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
+    let mut b = Builder::default();
+    let mut report = Report {
+        hardpoints_skipped: model.hardpoints.len(),
+        ..Report::default()
+    };
+    let has_skin = !model.bones.is_empty();
+
+    // Matériaux provisoires, un par identifiant, dans un ordre stable.
+    let material_ids: BTreeMap<u64, usize> = model
+        .meshes
+        .iter()
+        .map(|mesh| mesh.material)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
+    let materials: Vec<Value> = material_ids
+        .keys()
+        .map(|id| json!({ "name": format!("material_{id:016X}"), "pbrMetallicRoughness": { "metallicFactor": 0.0 } }))
+        .collect();
+    report.materials = materials.len();
+
+    let mut primitives = Vec::new();
+    for mesh in &model.meshes {
+        if mesh.positions.is_empty() || mesh.triangles.is_empty() {
+            continue;
+        }
+        let count = mesh.positions.len();
+        let (min, max) = mesh.positions.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(min, max), p| (min.min(*p), max.max(*p)),
+        );
+        let mut attributes = serde_json::Map::new();
+        attributes.insert(
+            "POSITION".into(),
+            json!(b.floats(
+                mesh.positions.iter().flat_map(|p| p.to_array()),
+                count,
+                "VEC3",
+                json!({ "min": min.to_array(), "max": max.to_array() })
+            )),
+        );
+        attributes.insert(
+            "NORMAL".into(),
+            json!(
+                b.floats(
+                    mesh.normals
+                        .iter()
+                        .flat_map(|n| n.normalize_or(Vec3::Y).to_array()),
+                    count,
+                    "VEC3",
+                    json!({})
+                )
+            ),
+        );
+        attributes.insert(
+            "TANGENT".into(),
+            json!(b.floats(
+                mesh.tangents.iter().flat_map(|t| {
+                    let xyz = t.truncate().normalize_or(Vec3::X);
+                    [xyz.x, xyz.y, xyz.z, if t.w < 0.0 { -1.0 } else { 1.0 }]
+                }),
+                count,
+                "VEC4",
+                json!({})
+            )),
+        );
+        for (set, uvs) in mesh.uvs.iter().take(2).enumerate() {
+            attributes.insert(
+                format!("TEXCOORD_{set}"),
+                json!(b.floats(
+                    uvs.iter().flat_map(|uv| uv.to_array()),
+                    count,
+                    "VEC2",
+                    json!({})
+                )),
+            );
+        }
+        if has_skin {
+            let mut joints = Vec::with_capacity(count * 4);
+            let mut weights = Vec::with_capacity(count * 4);
+            for list in &mesh.influences {
+                let mut sorted = list.clone();
+                sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+                if sorted.len() > MAX_JOINTS_PER_VERTEX {
+                    report.vertices_with_dropped_influences += 1;
+                    sorted.truncate(MAX_JOINTS_PER_VERTEX);
+                }
+                let total: f32 = sorted.iter().map(|(_, w)| w).sum();
+                for k in 0..MAX_JOINTS_PER_VERTEX {
+                    match sorted.get(k) {
+                        Some((joint, weight)) if total > 0.0 => {
+                            joints.push(*joint);
+                            weights.push(weight / total);
+                        }
+                        // Sommet sans influence : rattaché entièrement à l'os 0.
+                        _ if k == 0 && total <= 0.0 => {
+                            joints.push(0);
+                            weights.push(1.0);
+                        }
+                        _ => {
+                            joints.push(0);
+                            weights.push(0.0);
+                        }
+                    }
+                }
+            }
+            let joint_bytes: Vec<u8> = joints.iter().flat_map(|j| j.to_le_bytes()).collect();
+            let view = b.view(&joint_bytes, Some(ARRAY_BUFFER));
+            attributes.insert(
+                "JOINTS_0".into(),
+                json!(b.accessor(view, UNSIGNED_SHORT, count, "VEC4", json!({}))),
+            );
+            attributes.insert(
+                "WEIGHTS_0".into(),
+                json!(b.floats(weights, count, "VEC4", json!({}))),
+            );
+        }
+        if mesh.colors.iter().any(|set| !set.is_empty()) {
+            report.meshes_with_colors_skipped += 1;
+        }
+        let index_bytes: Vec<u8> = mesh
+            .triangles
+            .iter()
+            .flatten()
+            .flat_map(|i| i.to_le_bytes())
+            .collect();
+        let view = b.view(&index_bytes, Some(ELEMENT_ARRAY_BUFFER));
+        let indices = b.accessor(
+            view,
+            UNSIGNED_INT,
+            mesh.triangles.len() * 3,
+            "SCALAR",
+            json!({}),
+        );
+        primitives.push(json!({
+            "attributes": attributes,
+            "indices": indices,
+            "material": material_ids[&mesh.material],
+        }));
+    }
+
+    // Nœuds : 0 = racine, 1 = maillage, puis un nœud par os.
+    let bone_node = |index: usize| index + 2;
+    let mut nodes = vec![
+        json!({ "name": "root", "children": [1] }),
+        json!({ "name": if model.name.is_empty() { "model" } else { model.name.as_str() }, "mesh": 0 }),
+    ];
+    let mut root_children = vec![json!(1)];
+    if has_skin {
+        nodes[1]["skin"] = json!(0);
+        for (index, bone) in model.bones.iter().enumerate() {
+            let children: Vec<usize> = model
+                .bones
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.parent == Some(index))
+                .map(|(child, _)| bone_node(child))
+                .collect();
+            let mut node = json!({
+                "name": bone.name,
+                "translation": bone.translation.to_array(),
+                "rotation": bone.rotation.normalize().to_array(),
+                "scale": bone.scale.to_array(),
+            });
+            if !children.is_empty() {
+                node["children"] = json!(children);
+            }
+            nodes.push(node);
+            if bone.parent.is_none() {
+                root_children.push(json!(bone_node(index)));
+            }
+        }
+        nodes[0]["children"] = json!(root_children);
+    }
+
+    let mut skins = Vec::new();
+    if has_skin {
+        let world = bone_world_matrices(model);
+        let inverse: Vec<f32> = world
+            .iter()
+            .flat_map(|m| m.inverse().to_cols_array())
+            .collect();
+        let accessor = b.floats(inverse, model.bones.len(), "MAT4", json!({}));
+        let joints: Vec<usize> = (0..model.bones.len()).map(bone_node).collect();
+        skins.push(json!({ "inverseBindMatrices": accessor, "joints": joints, "skeleton": 0 }));
+    }
+
+    let mut document = json!({
+        "asset": { "version": "2.0", "generator": format!("promethee-import {}", env!("CARGO_PKG_VERSION")) },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": nodes,
+        "meshes": [{ "name": model.name, "primitives": primitives }],
+        "materials": materials,
+        "accessors": b.accessors,
+        "bufferViews": b.views,
+        "buffers": [{ "byteLength": b.bin.len() }],
+    });
+    if !skins.is_empty() {
+        document["skins"] = json!(skins);
+    }
+    (glb(&document, b.bin), report)
+}
+
+/// Matrices monde de la pose de référence, os par os.
+fn bone_world_matrices(model: &Model) -> Vec<Mat4> {
+    let mut world: Vec<Option<Mat4>> = vec![None; model.bones.len()];
+    fn resolve(model: &Model, index: usize, world: &mut Vec<Option<Mat4>>, depth: usize) -> Mat4 {
+        if let Some(matrix) = world[index] {
+            return matrix;
+        }
+        let bone = &model.bones[index];
+        let local = Mat4::from_scale_rotation_translation(
+            bone.scale,
+            bone.rotation.normalize(),
+            bone.translation,
+        );
+        let matrix = match bone.parent {
+            // Une hiérarchie en boucle est coupée au lieu de déborder la pile.
+            Some(parent) if depth < model.bones.len() => {
+                resolve(model, parent, world, depth + 1) * local
+            }
+            _ => local,
+        };
+        world[index] = Some(matrix);
+        matrix
+    }
+    (0..model.bones.len())
+        .map(|index| resolve(model, index, &mut world, 0))
+        .collect()
+}
+
+/// Assemble un `.glb` : en-tête, morceau JSON, morceau binaire.
+fn glb(document: &Value, mut bin: Vec<u8>) -> Vec<u8> {
+    let mut json = serde_json::to_vec(document).expect("JSON sérialisable");
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"BIN\0");
+    out.extend_from_slice(&bin);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::owmdl::{read, tests::sample_file};
+    use glam::Quat;
+
+    #[test]
+    fn converted_model_is_valid_gltf_with_skin_and_uvs() {
+        let model = read(&sample_file()).unwrap();
+        let (glb, report) = to_glb(&model);
+        assert_eq!(report.materials, 1);
+        assert_eq!(report.vertices_with_dropped_influences, 0);
+
+        let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
+        let blob = gltf.blob.as_deref().expect("morceau binaire");
+        let mesh = gltf.meshes().next().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        let reader = primitive.reader(|_| Some(blob));
+        let positions: Vec<[f32; 3]> = reader.read_positions().unwrap().collect();
+        assert_eq!(positions[2], [1.0, 2.0, 0.0]);
+        let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).unwrap().into_f32().collect();
+        assert_eq!(uvs[0], [0.0, 1.0]);
+        let joints: Vec<[u16; 4]> = reader.read_joints(0).unwrap().into_u16().collect();
+        let weights: Vec<[f32; 4]> = reader.read_weights(0).unwrap().into_f32().collect();
+        assert_eq!(joints[2], [1, 0, 0, 0]);
+        assert_eq!(weights[2], [0.75, 0.25, 0.0, 0.0]);
+        let indices: Vec<u32> = reader.read_indices().unwrap().into_u32().collect();
+        assert_eq!(indices, [0, 1, 2, 0, 2, 3]);
+
+        let skin = gltf.skins().next().expect("squelette");
+        assert_eq!(skin.joints().count(), 2);
+        let inverse: Vec<[[f32; 4]; 4]> = skin
+            .reader(|_| Some(blob))
+            .read_inverse_bind_matrices()
+            .unwrap()
+            .collect();
+        // L'enfant est à (0, 1, 0), tourné de 0,5 rad autour de Z : sa
+        // matrice de liaison inverse annule exactement cette pose.
+        let child = Mat4::from_rotation_translation(Quat::from_rotation_z(0.5), Vec3::Y);
+        let product = Mat4::from_cols_array_2d(&inverse[1]) * child;
+        assert!(product.abs_diff_eq(Mat4::IDENTITY, 1e-5), "{product:?}");
+
+        // Le paquet passe la validation de promethee-pack.
+        promethee_pack::inspect_glb(&glb).expect("accepté par promethee-pack");
+    }
+
+    #[test]
+    fn more_than_four_influences_keep_the_strongest() {
+        let mut mesh = crate::owmdl::tests::sample_mesh();
+        mesh.influences[0] = vec![(0, 0.1), (1, 0.4), (0, 0.05), (1, 0.2), (0, 0.25)];
+        let file = crate::owmdl::write::model(
+            &[
+                ("bone_0001", -1, Vec3::ZERO, Vec3::ZERO),
+                ("bone_0002", 0, Vec3::Y, Vec3::ZERO),
+            ],
+            &[mesh],
+        );
+        let model = read(&file).unwrap();
+        let (glb, report) = to_glb(&model);
+        assert_eq!(report.vertices_with_dropped_influences, 1);
+        let gltf = gltf::Gltf::from_slice(&glb).unwrap();
+        let blob = gltf.blob.as_deref().unwrap();
+        let primitive = gltf.meshes().next().unwrap().primitives().next().unwrap();
+        let weights: Vec<[f32; 4]> = primitive
+            .reader(|_| Some(blob))
+            .read_weights(0)
+            .unwrap()
+            .into_f32()
+            .collect();
+        let sum: f32 = weights[0].iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+        assert!((weights[0][0] - 0.4 / 0.95).abs() < 1e-6);
+    }
+}
