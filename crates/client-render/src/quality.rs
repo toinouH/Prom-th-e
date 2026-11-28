@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Niveaux de qualité du rendu.
 //!
 //! Un seul chemin de rendu (forward clusterisé) en trois niveaux. Le niveau

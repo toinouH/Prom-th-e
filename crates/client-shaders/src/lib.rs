@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Shaders Slang de Prométhée.
 //!
 //! Le `build.rs` compile chaque `shaders/*.slang` en SPIR-V, le fait valider et

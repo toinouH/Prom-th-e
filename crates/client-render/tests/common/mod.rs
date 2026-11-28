@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Outils partagés par les tests de rendu.
 #![allow(dead_code)]
 

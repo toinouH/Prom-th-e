@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Triangle de démonstration : il sert à valider toute la chaîne
 // Slang -> SPIR-V -> naga -> (WGSL, HLSL, MSL, GLSL) à chaque build.
 

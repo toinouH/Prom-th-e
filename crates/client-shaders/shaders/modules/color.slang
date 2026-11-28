@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Module importable (`import color;`) : il n'est jamais compilé seul.
 module color;
 

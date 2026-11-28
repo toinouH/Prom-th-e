@@ -1,4 +1,5 @@
 @echo off
+rem SPDX-License-Identifier: MIT
 rem Lance Prométhée avec le backend graphique choisi.
 rem À placer à côté de promethee.exe (dossier du snapshot Windows).
 rem Usage : double-clic pour le menu, ou  lancer-promethee.bat dx12|vulkan|gl|auto

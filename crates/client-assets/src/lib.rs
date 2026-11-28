@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Format neutre des paquets d'assets.
 //!
 //! Un paquet = un manifeste JSON + des fichiers adressés par leur SHA-256.

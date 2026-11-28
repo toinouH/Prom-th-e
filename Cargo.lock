@@ -2090,6 +2090,8 @@ dependencies = [
  "client-assets",
  "client-net",
  "client-render",
+ "serde",
+ "toml",
 ]
 
 [[package]]

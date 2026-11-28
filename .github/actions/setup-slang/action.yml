@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 name: Installer Slang
 description: >
   Installe slangc à la version figée dans crates/client-shaders/SLANG_VERSION,
@@ -24,7 +25,7 @@ runs:
 
     - name: Cache de Slang
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ steps.version.outputs.dir }}
         key: slang-${{ steps.version.outputs.version }}-${{ steps.version.outputs.platform }}

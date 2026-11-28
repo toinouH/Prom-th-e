@@ -24,6 +24,19 @@ Client cleanroom en Rust pour **Overwatch 1 (build 1.74.0.0.104319)**, construit
 
 Pour forcer un backend : `promethee --backend dx12|vulkan|metal|gl|webgpu` (ou la variable `WGPU_BACKEND`). Sous Windows, le snapshot contient aussi [`lancer-promethee.bat`](scripts/windows/lancer-promethee.bat), qui propose le choix dans un menu.
 
+## Configuration
+
+Le client lit `promethee.toml` à côté de l'exécutable (ou au chemin donné par la variable `PROMETHEE_CONFIG`). S'il est absent, il le recrée avec les valeurs par défaut ; s'il est invalide, le journal le signale et les valeurs par défaut s'appliquent.
+
+```toml
+[graphics]
+max_fps = 60      # images par seconde maximum ; 0 = pas de limite
+vsync = true      # synchronisation verticale
+backend = "auto"  # auto, dx12, vulkan, metal ou gl
+```
+
+Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier. Le fichier commenté est dans [`crates/client/promethee.toml`](crates/client/promethee.toml) et inclus dans les snapshots de bureau. Dans le navigateur, c'est le navigateur qui cadence les images.
+
 ## Prérequis
 
 - **Rust 1.97.1** ou plus récent (minimum de Bevy 0.20).
@@ -92,4 +105,11 @@ Le client embarque le SPIR-V (bureau) et le WGSL (navigateur). Les autres traduc
 
 ## Licence
 
-[MIT](LICENSE). Overwatch et ses assets appartiennent à leurs ayants droit ; ce projet n'est ni affilié à Blizzard Entertainment ni approuvé par elle.
+| Partie | Licence |
+| --- | --- |
+| Client, crates, outils Rust, scripts | [MIT](LICENSE) |
+| `tooling/blender/` (add-on Blender) | [GPL-3.0-or-later](tooling/blender/LICENSE), imposée par l'API de Blender |
+
+Chaque fichier source porte son identifiant SPDX (`SPDX-License-Identifier`). Le client ne dépend jamais du code GPL. Voir [`tooling/`](tooling/) pour la chaîne d'assets.
+
+Overwatch et ses assets appartiennent à leurs ayants droit ; ce projet n'est ni affilié à Blizzard Entertainment ni approuvé par elle.

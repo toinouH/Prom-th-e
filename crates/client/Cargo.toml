@@ -28,6 +28,8 @@ bevy = { workspace = true, features = [
 client-assets = { workspace = true }
 client-net = { workspace = true }
 client-render = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
 
 # Bureau : threads, fenêtres X11 / Wayland, et backend OpenGL natif de wgpu.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

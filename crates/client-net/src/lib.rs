@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Réseau du client, en trois couches :
 //!
 //! 1. **Transport** ([`Transport`]) : un canal non fiable (datagrammes) et un

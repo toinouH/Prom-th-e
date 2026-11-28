@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+//! Configuration du client : `promethee.toml`, à côté de l'exécutable.
+//!
+//! Un fichier absent est recréé avec les valeurs par défaut ; un fichier
+//! invalide est signalé et les valeurs par défaut s'appliquent : une faute de
+//! frappe ne doit jamais empêcher le jeu de démarrer.
+
+use std::path::{Path, PathBuf};
+
+use client_render::GraphicsBackend;
+use serde::Deserialize;
+
+/// Nom du fichier de configuration.
+pub const FILE_NAME: &str = "promethee.toml";
+
+/// Contenu du fichier par défaut, commenté pour le joueur.
+pub const DEFAULT_TOML: &str = include_str!("../promethee.toml");
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub graphics: Graphics,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Graphics {
+    /// Images par seconde maximum ; 0 = pas de limite.
+    pub max_fps: u32,
+    /// Synchronisation verticale.
+    pub vsync: bool,
+    /// `"auto"` ou un nom de backend (voir [`GraphicsBackend`]).
+    pub backend: String,
+}
+
+impl Default for Graphics {
+    fn default() -> Self {
+        Self {
+            max_fps: 60,
+            vsync: true,
+            backend: "auto".to_owned(),
+        }
+    }
+}
+
+impl Graphics {
+    /// Backend demandé, `None` pour `"auto"`.
+    pub fn backend(
+        &self,
+    ) -> Result<Option<GraphicsBackend>, client_render::backend::UnknownBackend> {
+        if self.backend.trim().eq_ignore_ascii_case("auto") {
+            Ok(None)
+        } else {
+            self.backend.parse().map(Some)
+        }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+}
+
+/// Emplacement du fichier : `PROMETHEE_CONFIG`, sinon à côté de l'exécutable.
+pub fn path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PROMETHEE_CONFIG") {
+        return Some(PathBuf::from(path));
+    }
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(FILE_NAME))
+}
+
+/// Charge la configuration. Les problèmes sont renvoyés sous forme de
+/// messages pour le journal, jamais d'erreur bloquante.
+pub fn load(path: Option<&Path>) -> (Config, Vec<String>) {
+    let mut notes = Vec::new();
+    let Some(path) = path else {
+        notes.push("emplacement de la configuration inconnu : valeurs par défaut".to_owned());
+        return (Config::default(), notes);
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => match Config::parse(&text) {
+            Ok(config) => {
+                notes.push(format!("configuration lue : {}", path.display()));
+                (config, notes)
+            }
+            Err(error) => {
+                notes.push(format!(
+                    "{} invalide, valeurs par défaut utilisées : {error}",
+                    path.display()
+                ));
+                (Config::default(), notes)
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::write(path, DEFAULT_TOML) {
+                Ok(()) => notes.push(format!("configuration créée : {}", path.display())),
+                Err(error) => notes.push(format!(
+                    "impossible de créer {} ({error}) : valeurs par défaut",
+                    path.display()
+                )),
+            }
+            (Config::default(), notes)
+        }
+        Err(error) => {
+            notes.push(format!(
+                "lecture de {} impossible ({error}) : valeurs par défaut",
+                path.display()
+            ));
+            (Config::default(), notes)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_file_matches_the_defaults() {
+        assert_eq!(Config::parse(DEFAULT_TOML).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn partial_files_keep_other_defaults() {
+        let config = Config::parse("[graphics]\nmax_fps = 144\n").unwrap();
+        assert_eq!(config.graphics.max_fps, 144);
+        assert!(config.graphics.vsync);
+        assert_eq!(config.graphics.backend().unwrap(), None);
+    }
+
+    #[test]
+    fn typos_and_unknown_backends_are_reported() {
+        assert!(Config::parse("[graphics]\nmax_fsp = 30\n").is_err());
+        let config = Config::parse("[graphics]\nbackend = \"dx11\"\n").unwrap();
+        assert!(config.graphics.backend().is_err());
+        let config = Config::parse("[graphics]\nbackend = \"GL\"\n").unwrap();
+        assert_eq!(
+            config.graphics.backend().unwrap(),
+            Some(GraphicsBackend::OpenGl)
+        );
+    }
+
+    #[test]
+    fn missing_file_is_created_with_defaults() {
+        let dir = std::env::temp_dir().join(format!("promethee-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let _ = std::fs::remove_file(&path);
+
+        let (config, _) = load(Some(&path));
+        assert_eq!(config, Config::default());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_TOML);
+
+        std::fs::write(&path, "pas du toml").unwrap();
+        let (config, notes) = load(Some(&path));
+        assert_eq!(config, Config::default());
+        assert!(notes[0].contains("invalide"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

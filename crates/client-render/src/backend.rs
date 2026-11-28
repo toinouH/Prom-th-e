@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Choix du backend graphique.
 //!
 //! Défauts par plateforme : DX12 sous Windows, Vulkan sous Linux, Metal sous

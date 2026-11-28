@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Compile chaque `shaders/*.slang` en SPIR-V avec `slangc`, puis valide et
 //! traduit le résultat avec naga vers toutes les cibles du client :
 //! WGSL (WebGPU), HLSL (DX12), MSL (Metal), GLSL de bureau et GLSL ES (OpenGL).

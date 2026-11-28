@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Liaisons Rust typées, générées depuis la réflexion JSON de Slang.
 //!
 //! Pour chaque shader, on produit un module `<shader>` avec :

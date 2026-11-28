@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Test de rendu hors écran : dessine le triangle Slang dans une texture et
 //! vérifie les pixels (forme, orientation, couleurs, uniform).
 //!

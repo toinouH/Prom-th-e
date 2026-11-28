@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Rendu de Prométhée.
 //!
 //! Bevy fournit l'ECS, les assets et la fenêtre ; tout le rendu du jeu est un

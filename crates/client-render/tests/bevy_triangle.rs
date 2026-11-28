@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Test de la passe Bevy du triangle, sans fenêtre : la caméra 2D rend dans
 //! une image, Bevy en fait une capture, et on vérifie les pixels.
 //!

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 name: CI
 
 on:
@@ -24,7 +25,7 @@ jobs:
     name: Format et clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -60,7 +61,7 @@ jobs:
             binary: promethee
             gpu_backends: metal
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/setup-slang
       - name: Dépendances système (fenêtre X11 / Wayland, GPU logiciels Mesa)
@@ -93,7 +94,7 @@ jobs:
 
       - name: Publier les images de rendu
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rendus-${{ matrix.name }}-${{ github.sha }}
           path: rendus/
@@ -109,12 +110,12 @@ jobs:
           short_sha="${GITHUB_SHA::8}"
           echo "SNAPSHOT_NAME=promethee-${{ matrix.name }}-${short_sha}" >> "$GITHUB_ENV"
           mkdir -p snapshot
-          cp "target/release/${{ matrix.binary }}" README.md LICENSE snapshot/
+          cp "target/release/${{ matrix.binary }}" crates/client/promethee.toml README.md LICENSE snapshot/
           if [ "$RUNNER_OS" = "Windows" ]; then cp scripts/windows/lancer-promethee.bat snapshot/; fi
 
       - name: Publier le snapshot
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.SNAPSHOT_NAME }}
           path: snapshot/
@@ -126,7 +127,7 @@ jobs:
     name: Build web-webgpu
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -161,7 +162,7 @@ jobs:
 
       - name: Publier le snapshot
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.SNAPSHOT_NAME }}
           path: web-dist/

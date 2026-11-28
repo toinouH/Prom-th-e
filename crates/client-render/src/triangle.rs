@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Première passe de rendu maison : le triangle Slang de démonstration.
 //!
 //! Elle s'insère dans le schedule `Core2d` de Bevy, juste après la passe

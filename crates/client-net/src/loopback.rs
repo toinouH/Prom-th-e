@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 //! Transport en mémoire, pour les tests des couches protocole et jeu.
 
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};

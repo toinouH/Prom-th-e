@@ -1,0 +1,18 @@
+# Configuration de Prométhée.
+# Ce fichier se place à côté de l'exécutable (promethee / promethee.exe).
+# S'il est absent, le client le recrée avec ces valeurs par défaut.
+# Un autre emplacement peut être choisi avec la variable PROMETHEE_CONFIG.
+
+[graphics]
+# Images par seconde maximum. 0 = pas de limite (déconseillé : le GPU tourne à fond).
+max_fps = 60
+
+# Synchronisation verticale : évite les déchirures d'image et limite aussi
+# les images par seconde à la fréquence de l'écran.
+vsync = true
+
+# Backend graphique : "auto", "dx12", "vulkan", "metal" ou "gl".
+# "auto" choisit le défaut de la plateforme (DX12 sous Windows, Vulkan sous
+# Linux, Metal sous macOS). L'option --backend de la ligne de commande et la
+# variable WGPU_BACKEND passent avant ce réglage.
+backend = "auto"
