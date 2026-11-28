@@ -9,7 +9,7 @@
 //! `rust/src/lobby_session.rs`) : annonce → connexion (21800) → accueil
 //! (20500) → demande de Practice Range (24000) → passation de partie (20600).
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +19,28 @@ use orpheus_wire::jam_codec::{Fields, Schemas, Value};
 use orpheus_wire::jam_framing::{self, FrameReader};
 
 use super::handshake::{self, Channel};
+
+/// Écriture sur une socket non bloquante : attend que le tampon d'envoi se
+/// libère au lieu d'échouer, pour ne jamais couper une trame chiffrée en deux.
+struct Patient<'a>(&'a TcpStream);
+
+impl Write for Patient<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        loop {
+            match (&mut &*self.0).write(data) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Messages du lobby reçus par le client.
 pub const IN_CONNECT: u32 = 0xf5ff_548a;
@@ -50,7 +72,8 @@ pub const GROUPS: [u32; 7] = [
 
 /// Délai maximum de chaque étape du lobby.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(30);
-const READ_SLICE: Duration = Duration::from_millis(200);
+/// Pause entre deux lectures vides quand on attend une réponse.
+const WAIT_SLICE: Duration = Duration::from_millis(5);
 
 /// Message décodé : groupe, identifiant, champs.
 pub type LobbyMessage = (u32, u32, Fields);
@@ -114,7 +137,11 @@ impl Lobby {
         channel: Channel,
         schemas: Arc<Schemas>,
     ) -> Result<Self, LobbyError> {
-        stream.set_read_timeout(Some(READ_SLICE))?;
+        // Ensuite, lectures non bloquantes : sous Windows, un délai de lecture
+        // (SO_RCVTIMEO) qui expire laisse la socket TCP dans un état indéterminé
+        // (erreur 997 observée), en plus d'être arrondi vers le haut.
+        stream.set_read_timeout(None)?;
+        stream.set_nonblocking(true)?;
         let address = stream.peer_addr()?;
         let sequence = channel.sequence();
         let mut lobby = Self {
@@ -136,7 +163,7 @@ impl Lobby {
     }
 
     fn send_raw(&mut self, payload: &[u8]) -> io::Result<()> {
-        jam_framing::send_frame(&mut self.stream, &mut self.outgoing, payload)
+        jam_framing::send_frame(&mut Patient(&self.stream), &mut self.outgoing, payload)
     }
 
     /// Envoie un message d'un groupe annoncé.
@@ -193,6 +220,7 @@ impl Lobby {
                 return Err(LobbyError::Timeout(STEP_TIMEOUT, step));
             }
             let Some(message) = self.next_message()? else {
+                std::thread::sleep(WAIT_SLICE);
                 continue;
             };
             let (crc, id, fields) = &message;
@@ -209,8 +237,8 @@ impl Lobby {
         }
     }
 
-    /// Prochain message décodé, ou `None` si rien n'est arrivé pendant un
-    /// court délai. Répond aux PING de contrôle au passage.
+    /// Prochain message décodé, ou `None` tout de suite si rien n'est arrivé.
+    /// Répond aux PING de contrôle au passage.
     pub fn next_message(&mut self) -> Result<Option<LobbyMessage>, LobbyError> {
         loop {
             if self.pending.is_empty() {
@@ -262,13 +290,6 @@ impl Lobby {
             Ok(fields) => Ok(Some((crc, id, fields))),
             Err(_) => Ok(None),
         }
-    }
-
-    /// Durée maximale d'attente d'une lecture ([`Self::next_message`]).
-    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<(), LobbyError> {
-        self.stream
-            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))?;
-        Ok(())
     }
 
     /// Garde la connexion ouverte : à appeler régulièrement une fois en partie.

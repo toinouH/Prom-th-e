@@ -33,39 +33,44 @@ fn client_reaches_the_game_and_measures_ping() {
     });
 
     let mut events = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    // Le bilan arrive après 5 s de frames : il prouve le ping et l'absence de
-    // messages fiables en souffrance.
-    let report = loop {
-        assert!(Instant::now() < deadline, "événements : {events:?}");
+    let mut reports = Vec::new();
+    // Trois bilans (15 s) : sous Windows, la régression de la socket du lobby
+    // (délais de lecture, erreur 997) n'apparaissait qu'au bout de 10 à 20 s.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while reports.len() < 3 {
+        assert!(
+            Instant::now() < deadline,
+            "événements : {events:?}, bilans : {reports:?}"
+        );
         match client.events.recv_timeout(Duration::from_millis(100)) {
             Ok(NetEvent::Ended { error }) => {
                 panic!("session terminée : {error:?} après {events:?}")
             }
-            Ok(report @ NetEvent::Frames { .. }) => break report,
+            Ok(report @ NetEvent::Frames { .. }) => reports.push(report),
             Ok(event) => events.push(event),
             Err(_) => {}
         }
-    };
-    let NetEvent::Frames {
-        count,
-        messages,
-        world_bytes,
-        rtt_ms,
-        unacknowledged,
-        ..
-    } = report
-    else {
+    }
+    for report in &reports {
+        let NetEvent::Frames {
+            count,
+            world_bytes,
+            rtt_ms,
+            unacknowledged,
+            ..
+        } = report
+        else {
+            unreachable!()
+        };
+        // 62,5 Hz pendant au moins 5 s (marge pour une machine de CI chargée).
+        assert!(*count > 150, "{count} frames seulement : {reports:?}");
+        assert!(*world_bytes > 0, "monde vide");
+        assert!(rtt_ms.is_some_and(|ms| ms < 250), "ping : {reports:?}");
+        assert!(unacknowledged.is_empty(), "non acquittés : {reports:?}");
+    }
+    let NetEvent::Frames { messages, .. } = &reports[0] else {
         unreachable!()
     };
-    // 62,5 Hz pendant au moins 5 s (marge pour une machine de CI chargée).
-    assert!(count > 150, "{count} frames seulement");
-    assert!(world_bytes > 0, "monde vide");
-    assert!(rtt_ms.is_some_and(|ms| ms < 1000), "ping : {rtt_ms:?}");
-    assert!(
-        unacknowledged.is_empty(),
-        "non acquittés : {unacknowledged:?}"
-    );
     assert!(
         messages.iter().any(|&(id, _)| id == 20306),
         "pas de pong : {messages:?}"

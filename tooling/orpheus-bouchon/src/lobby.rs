@@ -16,6 +16,28 @@ use sha2::Sha256;
 
 use crate::{Seat, Shared, Step};
 
+/// Écriture sur une socket non bloquante : attend que le tampon d'envoi se
+/// libère au lieu d'échouer, pour ne jamais couper une trame chiffrée en deux.
+struct Patient<'a>(&'a TcpStream);
+
+impl Write for Patient<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        loop {
+            match (&mut &*self.0).write(data) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 const HELLO_CLIENT: &[u8; 17] = b"HELLO PRO CLIENT\0";
 const HELLO_SERVER: &[u8; 17] = b"HELLO PRO SERVER\0";
 
@@ -128,12 +150,12 @@ impl Connection<'_> {
                 .encode(crc, id, fields)
                 .map_err(|e| invalid(&e.to_string()))?,
         );
-        jam_framing::send_frame(&mut self.stream, &mut self.outgoing, &frame)?;
+        jam_framing::send_frame(&mut Patient(&self.stream), &mut self.outgoing, &frame)?;
         Ok(true)
     }
 
     fn control(&mut self, payload: &[u8]) -> io::Result<()> {
-        jam_framing::send_frame(&mut self.stream, &mut self.outgoing, payload)
+        jam_framing::send_frame(&mut Patient(&self.stream), &mut self.outgoing, payload)
     }
 }
 
@@ -151,7 +173,10 @@ fn session(mut stream: TcpStream, peer: SocketAddr, shared: &Shared) -> io::Resu
     };
     let (outgoing, incoming) = handshake(&mut stream, connection)?;
     shared.step(Step::LobbyConnected { peer });
-    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    // Lectures non bloquantes avec une courte pause : sous Windows, un délai de
+    // lecture qui expire laisse la socket TCP dans un état indéterminé.
+    stream.set_read_timeout(None)?;
+    stream.set_nonblocking(true)?;
     let local = stream.local_addr()?.ip();
     let mut reader = FrameReader::new(incoming);
     let mut lobby = Connection {
@@ -178,8 +203,10 @@ fn session(mut stream: TcpStream, peer: SocketAddr, shared: &Shared) -> io::Resu
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
+                thread::sleep(Duration::from_millis(10));
                 continue;
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
         for frame in reader.feed(&data[..count]) {

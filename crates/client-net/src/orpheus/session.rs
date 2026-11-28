@@ -155,10 +155,7 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
         GameLink::connect(&handoff, &lobby_host, game_schemas).map_err(|e| e.to_string())?;
     emit(NetEvent::GameLinked);
 
-    // Le lobby reste ouvert pendant la partie ; on ne doit plus bloquer dessus.
-    lobby
-        .set_read_timeout(std::time::Duration::from_millis(1))
-        .map_err(|e| e.to_string())?;
+    // Le lobby reste ouvert pendant la partie (lectures non bloquantes).
     let mut world = IgnoredWorld::default();
     let mut seen = std::collections::BTreeSet::new();
     let mut counts = std::collections::BTreeMap::<u32, u32>::new();
