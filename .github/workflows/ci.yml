@@ -7,9 +7,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Sur une PR, un nouveau push annule le run précédent. Sur main, chaque run va
+# au bout : un run annulé n'enregistre pas le cache Rust, et des annulations
+# successives forçaient des compilations complètes (~25 min sous Windows).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -41,6 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: lint
+          cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -79,6 +83,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
+          cache-on-failure: true
 
       # Les tests valident aussi tous les shaders pour toutes les cibles (build.rs).
       - run: cargo test --workspace --locked
@@ -97,7 +102,7 @@ jobs:
             # Depuis le workspace, comme `cargo test --workspace` : mêmes
             # fonctionnalités de Bevy, donc aucune recompilation.
             WGPU_BACKEND="$backend" cargo test --locked --workspace \
-              --test triangle_render --test bevy_triangle -- --nocapture
+              --test triangle_render --test bevy_triangle --test bevy_model -- --nocapture
             echo "::endgroup::"
           done
 
@@ -154,6 +159,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: web
+          cache-on-failure: true
 
       - run: cargo build --release --locked --target wasm32-unknown-unknown --bin promethee
 

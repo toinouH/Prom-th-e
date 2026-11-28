@@ -10,6 +10,7 @@
 //! tailles et hash sont vérifiés avant tout usage.
 
 pub mod library;
+pub mod model;
 
 use std::collections::HashSet;
 use std::fmt;

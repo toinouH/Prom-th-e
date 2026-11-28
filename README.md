@@ -37,17 +37,20 @@ backend = "auto"  # auto, dx12, vulkan, metal ou gl
 [assets]
 dir = "resources" # contenu installé, relatif à l'exécutable
 
+[preview]
+hero = "mannequin" # héros affiché au démarrage ; "" = triangle de démonstration
+
 [debug]
 log_fps = false   # images/s réelles dans le journal (ou l'option --fps)
 ```
 
-Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier. Le fichier commenté est dans [`crates/client/promethee.toml`](crates/client/promethee.toml) et inclus dans les snapshots de bureau. Dans le navigateur, c'est le navigateur qui cadence les images.
+Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier ; pour le héros, `--hero <nom>` (ou `--no-hero`) passe avant `[preview]`. `promethee --help` liste les options. Le fichier commenté est dans [`crates/client/promethee.toml`](crates/client/promethee.toml) et inclus dans les snapshots de bureau. Dans le navigateur, c'est le navigateur qui cadence les images.
 
 ## Contenu : le dossier `resources/`
 
 Les héros et les maps se rangent à côté de l'exécutable, dans `resources/heroes/<nom>/` et `resources/maps/<nom>/`. Chaque paquet a un `manifest.json` (tailles, empreintes SHA-256) ; au démarrage, le client vérifie tout et ignore les paquets invalides en le signalant dans le journal. Les paquets se créent avec [`promethee-pack`](tooling/) ; les snapshots de bureau contiennent déjà le mannequin de test (`heroes/mannequin`, CC0, voir [`assets/test/`](assets/test/)).
 
-Le client ne fait pour l'instant que lister et valider ce contenu : l'affichage des modèles est la prochaine étape.
+Au démarrage, le client affiche le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) dans sa pose de référence, avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang). Le modèle tourne lentement ; clic gauche maintenu pour tourner autour, molette pour zoomer. Pas encore de textures ni d'animations : chaque partie prend la couleur de base de son matériau (blanc pour les imports DataTool, en attendant la lecture des `.owmat`). Un héros absent ou illisible est signalé dans le journal, et le triangle de démonstration s'affiche à sa place.
 
 ## Prérequis
 

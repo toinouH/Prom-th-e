@@ -22,6 +22,8 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use client_shaders::{Stage, TRIANGLE, triangle};
 
+use crate::model::ShownModel;
+
 // Le pipeline n'a qu'un groupe de liaisons : il doit être le groupe 0 de Slang.
 const _: () = assert!(triangle::frame::GROUP == 0);
 
@@ -54,7 +56,10 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
         .insert_resource(TriangleShader(shader))
         .allow_ambiguous_resource::<SpecializedRenderPipelines<TrianglePipeline>>()
         .init_gpu_resource::<SpecializedRenderPipelines<TrianglePipeline>>()
-        .add_systems(RenderStartup, init_triangle_pipeline)
+        .add_systems(
+            RenderStartup,
+            (init_triangle_pipeline, forget_triangle_views),
+        )
         .add_systems(
             Render,
             prepare_triangle
@@ -74,6 +79,7 @@ struct TrianglePipeline {
     layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
     uniform: Buffer,
+    bind_group: Option<BindGroup>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,7 +123,16 @@ fn init_triangle_pipeline(
         layout,
         shader: shader.0.clone(),
         uniform,
+        bind_group: None,
     });
+}
+
+/// Les identifiants de pipeline des vues ne valent que pour un périphérique :
+/// après une reprise du rendu, chaque vue se re-spécialise.
+fn forget_triangle_views(mut commands: Commands, views: Query<Entity, With<TriangleView>>) {
+    for entity in &views {
+        commands.entity(entity).remove::<TriangleView>();
+    }
 }
 
 impl SpecializedRenderPipeline for TrianglePipeline {
@@ -157,15 +172,27 @@ impl SpecializedRenderPipeline for TrianglePipeline {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "système de préparation Bevy")]
 fn prepare_triangle(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<TrianglePipeline>>,
-    pipeline: Res<TrianglePipeline>,
+    mut pipeline: ResMut<TrianglePipeline>,
     tint: Res<TriangleTint>,
+    device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&TriangleView>)>,
 ) {
+    if pipeline.bind_group.is_none() {
+        pipeline.bind_group = Some(device.create_bind_group(
+            "triangle_frame",
+            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+            &[BindGroupEntry {
+                binding: triangle::frame::BINDING,
+                resource: pipeline.uniform.as_entire_binding(),
+            }],
+        ));
+    }
     let params = triangle::FrameParams { tint: tint.0 };
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 
@@ -175,7 +202,7 @@ fn prepare_triangle(
             samples: msaa.samples(),
         };
         if current.is_none_or(|view| view.key != key) {
-            let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
+            let id = pipelines.specialize(&pipeline_cache, &*pipeline, key);
             commands
                 .entity(entity)
                 .insert(TriangleView { pipeline: id, key });
@@ -187,24 +214,21 @@ fn draw_triangle(
     view: ViewQuery<(&ViewTarget, &TriangleView)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<TrianglePipeline>,
-    mut bind_group: Local<Option<BindGroup>>,
+    shown: Res<ShownModel>,
     mut ctx: RenderContext,
 ) {
+    // Le triangle de démonstration laisse la place à un modèle affiché.
+    if shown.0.is_some() {
+        return;
+    }
     let (target, triangle_view) = view.into_inner();
+    let Some(bind_group) = &pipeline.bind_group else {
+        return;
+    };
     let Some(render_pipeline) = pipeline_cache.get_render_pipeline(triangle_view.pipeline) else {
         // Pipeline encore en compilation : on dessine à la frame suivante.
         return;
     };
-    let bind_group = bind_group.get_or_insert_with(|| {
-        ctx.render_device().create_bind_group(
-            "triangle_frame",
-            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-            &[BindGroupEntry {
-                binding: triangle::frame::BINDING,
-                resource: pipeline.uniform.as_entire_binding(),
-            }],
-        )
-    });
 
     let color_attachments = [Some(target.get_color_attachment())];
     let mut pass = ctx
@@ -218,6 +242,6 @@ fn draw_triangle(
             multiview_mask: None,
         });
     pass.set_pipeline(render_pipeline);
-    pass.set_bind_group(triangle::frame::GROUP, &**bind_group, &[]);
+    pass.set_bind_group(triangle::frame::GROUP, bind_group, &[]);
     pass.draw(0..3, 0..1);
 }

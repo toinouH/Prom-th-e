@@ -7,7 +7,9 @@
 //! enregistrement des shaders compilés et premières passes de rendu.
 
 pub mod backend;
+pub mod model;
 pub mod quality;
+pub mod recovery;
 pub mod triangle;
 
 use std::collections::HashMap;
@@ -15,9 +17,10 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapter;
 use bevy::shader::Shader;
-use client_shaders::TRIANGLE;
+use client_shaders::{MODEL, TRIANGLE};
 
 pub use backend::GraphicsBackend;
+pub use model::{ModelCamera, ShownModel};
 pub use quality::{GpuCapabilities, QualityTier};
 pub use triangle::TriangleTint;
 
@@ -56,9 +59,9 @@ impl Plugin for PrometheeRenderPlugin {
             warn!("pas d'assets Shader (rendu désactivé ?) : passes Slang non installées");
             return;
         };
-        if let Some(handle) = shaders.handles.get(TRIANGLE.name) {
-            triangle::build(app, handle.clone());
-        }
+        // Le modèle d'abord : le triangle s'efface quand un modèle est affiché.
+        model::build(app, shaders.handles[MODEL.name].clone());
+        triangle::build(app, shaders.handles[TRIANGLE.name].clone());
         app.insert_resource(shaders);
     }
 }

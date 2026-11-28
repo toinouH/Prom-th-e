@@ -23,6 +23,12 @@ backend = "auto"
 # manifest.json ; les paquets invalides sont ignorés et signalés au démarrage.
 dir = "resources"
 
+[preview]
+# Héros affiché au démarrage : nom d'un dossier de resources/heroes/.
+# L'option --hero <nom> passe avant ce réglage. Vide : triangle de démonstration.
+# Clic gauche maintenu pour tourner autour, molette pour zoomer.
+hero = "mannequin"
+
 [debug]
 # Écrit chaque seconde dans le journal le nombre d'images réellement
 # produites et la frame la plus longue. Utile pour vérifier max_fps.

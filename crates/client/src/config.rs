@@ -21,7 +21,23 @@ pub const DEFAULT_TOML: &str = include_str!("../promethee.toml");
 pub struct Config {
     pub graphics: Graphics,
     pub assets: Assets,
+    pub preview: Preview,
     pub debug: Debug,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preview {
+    /// Héros installé à afficher au démarrage ; vide = triangle de démonstration.
+    pub hero: String,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self {
+            hero: "mannequin".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -180,6 +196,15 @@ mod tests {
             absolute.assets.resolve(Some(Path::new("/jeu"))),
             Path::new("/data/promethee")
         );
+    }
+
+    #[test]
+    fn preview_hero_can_be_chosen_or_disabled() {
+        assert_eq!(Config::default().preview.hero, "mannequin");
+        let config = Config::parse("[preview]\nhero = \"soldier-76\"\n").unwrap();
+        assert_eq!(config.preview.hero, "soldier-76");
+        let config = Config::parse("[preview]\nhero = \"\"\n").unwrap();
+        assert!(config.preview.hero.is_empty());
     }
 
     #[test]

@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+glam = { workspace = true }
+gltf = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

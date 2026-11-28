@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+//! Options de la ligne de commande.
+
+use client_render::GraphicsBackend;
+use client_render::backend::{self, UnknownBackend};
+
+pub const USAGE: &str = "\
+usage : promethee [options]
+
+options :
+  --backend <nom>  backend graphique : dx12, vulkan, metal, gl ou webgpu
+                   (passe avant WGPU_BACKEND et promethee.toml)
+  --hero <nom>     héros de resources/heroes/ à afficher (passe avant [preview])
+  --no-hero        affiche le triangle de démonstration au lieu d'un héros
+  --fps            écrit les images par seconde dans le journal
+  -h, --help       affiche cette aide
+
+Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
+Dans la fenêtre : clic gauche maintenu pour tourner autour du héros, molette pour zoomer.";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub backend: Option<GraphicsBackend>,
+    /// `Some("")` : aucun héros (`--no-hero`).
+    pub hero: Option<String>,
+    pub fps: bool,
+    pub help: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CliError {
+    Backend(UnknownBackend),
+    MissingValue(&'static str),
+    Unknown(String),
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Backend(error) => write!(f, "{error}"),
+            Self::MissingValue(flag) => write!(f, "{flag} attend une valeur"),
+            Self::Unknown(arg) => write!(f, "option inconnue : {arg}"),
+        }
+    }
+}
+
+pub fn parse<I, S>(args: I) -> Result<Options, CliError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+    let mut options = Options {
+        backend: backend::from_args(&args).map_err(CliError::Backend)?,
+        ..Options::default()
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => options.help = true,
+            "--fps" => options.fps = true,
+            "--no-hero" => options.hero = Some(String::new()),
+            "--hero" => {
+                let name = iter.next().ok_or(CliError::MissingValue("--hero"))?;
+                options.hero = Some(name.clone());
+            }
+            // Déjà lu par `backend::from_args`.
+            "--backend" => {
+                iter.next();
+            }
+            other if other.starts_with("--backend=") => {}
+            other if let Some(name) = other.strip_prefix("--hero=") => {
+                options.hero = Some(name.to_owned());
+            }
+            other => return Err(CliError::Unknown(other.to_owned())),
+        }
+    }
+    Ok(options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_option() {
+        let options = parse(["--backend", "gl", "--hero", "soldier-76", "--fps"]).unwrap();
+        assert_eq!(options.backend, Some(GraphicsBackend::OpenGl));
+        assert_eq!(options.hero.as_deref(), Some("soldier-76"));
+        assert!(options.fps && !options.help);
+        assert_eq!(
+            parse(["--hero=mannequin"]).unwrap().hero.as_deref(),
+            Some("mannequin")
+        );
+        assert_eq!(parse(["--no-hero"]).unwrap().hero.as_deref(), Some(""));
+        assert!(parse(["-h"]).unwrap().help);
+        assert_eq!(parse::<[&str; 0], &str>([]).unwrap(), Options::default());
+    }
+
+    #[test]
+    fn rejects_unknown_or_incomplete_options() {
+        assert_eq!(parse(["--vsync"]), Err(CliError::Unknown("--vsync".into())));
+        assert_eq!(parse(["--hero"]), Err(CliError::MissingValue("--hero")));
+        assert!(matches!(
+            parse(["--backend", "dx11"]),
+            Err(CliError::Backend(_))
+        ));
+    }
+}

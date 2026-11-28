@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: MIT
 //! Point d'entrée du client Prométhée.
 //!
-//! Usage : `promethee [--backend dx12|vulkan|metal|gl|webgpu]`
+//! Usage : `promethee [--backend <nom>] [--hero <nom> | --no-hero] [--fps]`
+//! (`promethee --help` pour le détail, voir [`cli`]).
 //!
 //! Les réglages viennent de `promethee.toml`, à côté de l'exécutable (voir
 //! [`config`]). Pour le backend, l'ordre de priorité est : `--backend`, puis
 //! la variable `WGPU_BACKEND`, puis le fichier, puis le défaut de la
 //! plateforme (voir `client_render::backend`).
 
+mod cli;
 mod config;
 mod diagnostics;
 mod frame_limit;
+mod viewer;
+
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, WgpuSettings};
 use bevy::window::PresentMode;
 use client_assets::library::{self, Category, Library};
-use client_render::{PrometheeRenderPlugin, backend};
+use client_assets::model::{self, ModelMesh};
+use client_render::{PrometheeRenderPlugin, backend, recovery};
 
 use config::Config;
 use frame_limit::FrameLimitPlugin;
@@ -32,6 +38,17 @@ struct StartupNotes(Vec<String>);
 pub struct ContentLibrary(pub Library);
 
 fn main() {
+    let options = match cli::parse(std::env::args().skip(1)) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("promethee : {error}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+    if options.help {
+        println!("{}", cli::USAGE);
+        return;
+    }
     let (config, mut notes) = if cfg!(target_arch = "wasm32") {
         (Config::default(), Vec::new())
     } else {
@@ -54,7 +71,9 @@ fn main() {
         notes.extend(library.problems.iter().cloned());
         library
     };
-    let backends = match choose_backends(&config) {
+    let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
+    let shown = load_hero(&library, hero, &mut notes);
+    let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
         Err(error) => {
             eprintln!("promethee : {error}");
@@ -65,6 +84,11 @@ fn main() {
         PresentMode::AutoVsync
     } else {
         PresentMode::AutoNoVsync
+    };
+
+    let wgpu_settings = WgpuSettings {
+        backends: Some(backends),
+        ..default()
     };
 
     let mut app = App::new();
@@ -82,11 +106,7 @@ fn main() {
                 ..default()
             })
             .set(RenderPlugin {
-                render_creation: WgpuSettings {
-                    backends: Some(backends),
-                    ..default()
-                }
-                .into(),
+                render_creation: wgpu_settings.clone().into(),
                 ..default()
             }),
     )
@@ -97,15 +117,22 @@ fn main() {
     .insert_resource(StartupNotes(notes))
     .insert_resource(ContentLibrary(library))
     .add_systems(Startup, (log_startup_notes, spawn_camera));
-    if config.debug.log_fps || std::env::args().any(|arg| arg == "--fps") {
+    recovery::install(&mut app, wgpu_settings);
+    if let Some(mesh) = shown {
+        app.add_plugins(viewer::ViewerPlugin { mesh });
+    }
+    if config.debug.log_fps || options.fps {
         app.add_plugins(diagnostics::FpsLogPlugin);
     }
     app.run();
 }
 
 /// `--backend`, puis `WGPU_BACKEND`, puis le fichier, puis le défaut.
-fn choose_backends(config: &Config) -> Result<Backends, backend::UnknownBackend> {
-    if let Some(choice) = backend::from_args(std::env::args().skip(1))? {
+fn choose_backends(
+    options: &cli::Options,
+    config: &Config,
+) -> Result<Backends, backend::UnknownBackend> {
+    if let Some(choice) = options.backend {
         return Ok(choice.backends());
     }
     if let Some(backends) = Backends::from_env() {
@@ -117,13 +144,46 @@ fn choose_backends(config: &Config) -> Result<Backends, backend::UnknownBackend>
     })
 }
 
+/// Charge le modèle du héros `name` (vide : aucun). Un héros absent ou
+/// illisible est signalé ; le jeu affiche alors le triangle de démonstration.
+fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<Arc<ModelMesh>> {
+    if name.is_empty() {
+        return None;
+    }
+    let Some(package) = library.of(Category::Hero).find(|p| p.name == name) else {
+        notes.push(format!(
+            "héros « {name} » introuvable dans resources/heroes/ : triangle de démonstration"
+        ));
+        return None;
+    };
+    let path = package.file(model::MODEL_FILE);
+    let loaded = std::fs::read(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| model::load_glb(&bytes).map_err(|error| error.to_string()));
+    match loaded {
+        Ok(mesh) => {
+            notes.push(format!(
+                "héros affiché : {name} ({} sommets, {} triangles)",
+                mesh.vertices.len(),
+                mesh.indices.len() / 3
+            ));
+            Some(Arc::new(mesh))
+        }
+        Err(error) => {
+            notes.push(format!("{} illisible : {error}", path.display()));
+            None
+        }
+    }
+}
+
 fn log_startup_notes(notes: Res<StartupNotes>) {
     for note in &notes.0 {
         info!("{note}");
     }
 }
 
-/// Caméra 2D : elle porte la vue dans laquelle la passe du triangle dessine.
+/// Caméra 2D : elle porte la vue dans laquelle dessinent nos passes Slang
+/// (triangle ou modèle) ; la projection du modèle est calculée par sa passe.
 fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }

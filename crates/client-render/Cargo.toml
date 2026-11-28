@@ -22,6 +22,8 @@ bevy = { workspace = true, features = [
     "shader_format_spirv",
 ] }
 client-shaders = { workspace = true }
+client-assets = { workspace = true }
+glam = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
