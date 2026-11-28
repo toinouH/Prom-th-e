@@ -21,6 +21,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Durée de vie des snapshots : assez pour tester, sans encombrer le stockage.
   SNAPSHOT_RETENTION_DAYS: 7
+  # En plus, seuls les artefacts des N derniers runs réussis de main (et des
+  # runs plus récents, même échoués) sont gardés : voir le job « cleanup ».
+  SNAPSHOT_KEEP_SUCCESSFUL_RUNS: 3
 
 jobs:
   # Formatage et lints : une seule plateforme suffit.
@@ -183,3 +186,23 @@ jobs:
           path: web-dist/
           retention-days: ${{ env.SNAPSHOT_RETENTION_DAYS }}
           if-no-files-found: error
+
+  # Supprime les artefacts des runs plus anciens que les
+  # SNAPSHOT_KEEP_SUCCESSFUL_RUNS derniers runs réussis (celui-ci compris).
+  cleanup:
+    needs: [lint, build, web]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+      - name: Nettoyer les anciens artefacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CURRENT_RUN: ${{ github.run_id }}
+          KEEP: ${{ env.SNAPSHOT_KEEP_SUCCESSFUL_RUNS }}
+        run: .github/scripts/prune-artifacts.sh

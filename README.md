@@ -95,7 +95,7 @@ Sans GPU, ces tests sont ignorés, sauf si `PROMETHEE_GPU_TESTS=1` : ils échoue
 
 À chaque push sur `main` (et sur les pull requests), GitHub Actions vérifie le formatage et clippy, puis compile et teste le client sous Linux, Windows et macOS, et compile le client navigateur (wasm32 + WebGPU), avec `slangc` installé à la version de `SLANG_VERSION`.
 
-Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `promethee` avec `promethee.toml`, `resources/` et les outils `tools/promethee-pack` et `tools/promethee-import` ; ou paquet web), téléchargeable depuis la page du run dans l'onglet [Actions](https://github.com/toinouH/Prom-th-e/actions). Les snapshots **expirent au bout de 7 jours** (`SNAPSHOT_RETENTION_DAYS` dans `.github/workflows/ci.yml`) pour ne pas encombrer le stockage. On peut aussi en produire un à la demande avec « Run workflow ».
+Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `promethee` avec `promethee.toml`, `resources/` et les outils `tools/promethee-pack` et `tools/promethee-import` ; ou paquet web), téléchargeable depuis la page du run dans l'onglet [Actions](https://github.com/toinouH/Prom-th-e/actions). Les snapshots **expirent au bout de 7 jours** (`SNAPSHOT_RETENTION_DAYS` dans `.github/workflows/ci.yml`) pour ne pas encombrer le stockage ; de plus, seuls les artefacts des **3 derniers runs réussis** de `main` (et des runs plus récents, même échoués) sont conservés (`SNAPSHOT_KEEP_SUCCESSFUL_RUNS`). On peut aussi en produire un à la demande avec « Run workflow ».
 
 ## Organisation
 
