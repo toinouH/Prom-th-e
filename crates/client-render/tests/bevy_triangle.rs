@@ -10,6 +10,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
@@ -23,8 +24,12 @@ use common::{SIZE, assert_upright_triangle, dump_ppm, require_gpu};
 
 /// Frames rendues avant la capture, le temps que tout soit prêt.
 const WARMUP_FRAMES: u32 = 5;
-/// Frames maximum à attendre la capture.
-const MAX_FRAMES: u32 = 120;
+/// Délai maximum pour obtenir la capture. La relecture GPU est asynchrone :
+/// sur un GPU lent ou virtuel, elle peut prendre bien plus d'une frame.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Pause entre deux frames une fois la capture demandée, pour laisser le GPU
+/// terminer la copie au lieu d'enchaîner les frames à vide.
+const CAPTURE_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Resource)]
 struct Target(Handle<Image>);
@@ -74,12 +79,16 @@ fn bevy_pass_draws_the_slang_triangle() {
     app.finish();
     app.cleanup();
 
+    let started = Instant::now();
     let mut frame = 0;
     while captured.0.lock().expect("verrou").is_none() {
         assert!(
-            frame < MAX_FRAMES,
-            "aucune capture après {MAX_FRAMES} frames"
+            started.elapsed() < CAPTURE_TIMEOUT,
+            "aucune capture après {CAPTURE_TIMEOUT:?} ({frame} frames)"
         );
+        if frame > WARMUP_FRAMES {
+            std::thread::sleep(CAPTURE_POLL);
+        }
         if frame == WARMUP_FRAMES {
             let handle = app.world().resource::<Target>().0.clone();
             let sink = captured.clone();
