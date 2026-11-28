@@ -2,20 +2,23 @@
 //!
 //! Bevy fournit l'ECS, les assets et la fenêtre ; tout le rendu du jeu est un
 //! graphe maison dont les shaders sont écrits en Slang (`client-shaders`).
-//! Ce crate en est pour l'instant le socle : choix du backend, niveau de
-//! qualité et enregistrement des shaders compilés.
+//! Ce crate en est le socle : choix du backend, niveau de qualité,
+//! enregistrement des shaders compilés et premières passes de rendu.
 
 pub mod backend;
 pub mod quality;
+pub mod triangle;
 
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapter;
 use bevy::shader::Shader;
+use client_shaders::TRIANGLE;
 
 pub use backend::GraphicsBackend;
 pub use quality::{GpuCapabilities, QualityTier};
+pub use triangle::TriangleTint;
 
 /// Niveau de qualité choisi par le joueur (avant plafonnement par le GPU).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,7 +32,7 @@ pub struct ActiveQuality {
 }
 
 /// Shaders Slang enregistrés comme assets Bevy, par nom de fichier.
-#[derive(Resource, Default)]
+#[derive(Resource, Clone, Default)]
 pub struct SlangShaders {
     pub handles: HashMap<&'static str, Handle<Shader>>,
 }
@@ -39,13 +42,32 @@ pub struct PrometheeRenderPlugin;
 
 impl Plugin for PrometheeRenderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RequestedQuality>()
-            .init_resource::<SlangShaders>()
-            .add_systems(Startup, (register_slang_shaders, select_quality));
+        // L'adaptateur graphique n'existe pas forcément au `Startup` (création
+        // asynchrone) : on choisit le niveau dès qu'il apparaît, une seule fois.
+        app.init_resource::<RequestedQuality>().add_systems(
+            Update,
+            select_quality
+                .run_if(resource_exists::<RenderAdapter>)
+                .run_if(not(resource_exists::<ActiveQuality>)),
+        );
+
+        let Some(shaders) = register_slang_shaders(app) else {
+            warn!("pas d'assets Shader (rendu désactivé ?) : passes Slang non installées");
+            return;
+        };
+        if let Some(handle) = shaders.handles.get(TRIANGLE.name) {
+            triangle::build(app, handle.clone());
+        }
+        app.insert_resource(shaders);
     }
 }
 
-fn register_slang_shaders(mut shaders: ResMut<Assets<Shader>>, mut registry: ResMut<SlangShaders>) {
+/// Enregistre chaque shader compilé comme asset : SPIR-V sur le bureau,
+/// WGSL dans le navigateur. Fait au `build` du plugin pour que le monde de
+/// rendu connaisse les handles dès son démarrage.
+fn register_slang_shaders(app: &mut App) -> Option<SlangShaders> {
+    let mut assets = app.world_mut().get_resource_mut::<Assets<Shader>>()?;
+    let mut registry = SlangShaders::default();
     for compiled in client_shaders::ALL {
         let path = format!("slang://{}.slang", compiled.name);
         let shader = if cfg!(target_arch = "wasm32") {
@@ -53,29 +75,32 @@ fn register_slang_shaders(mut shaders: ResMut<Assets<Shader>>, mut registry: Res
         } else {
             Shader::from_spirv(compiled.spirv, path)
         };
-        registry.handles.insert(compiled.name, shaders.add(shader));
+        registry.handles.insert(compiled.name, assets.add(shader));
     }
     info!("{} shader(s) Slang enregistré(s)", registry.handles.len());
+    Some(registry)
 }
 
 fn select_quality(
     mut commands: Commands,
     requested: Res<RequestedQuality>,
-    adapter: Option<Res<RenderAdapter>>,
+    adapter: Res<RenderAdapter>,
 ) {
-    let Some(adapter) = adapter else {
-        warn!("aucun adaptateur graphique : niveau de qualité non déterminé");
-        return;
-    };
     let capabilities = GpuCapabilities::from_wgpu(
         adapter.get_downlevel_capabilities().flags,
         &adapter.limits(),
     );
     let tier = capabilities.effective_tier(requested.0);
     let info = adapter.get_info();
+    // Les navigateurs cachent le nom du GPU (protection contre le pistage).
+    let name = if info.name.is_empty() {
+        "inconnu"
+    } else {
+        info.name.as_str()
+    };
     info!(
-        "GPU : {} ({:?}) — qualité demandée {:?}, utilisée {:?}",
-        info.name, info.backend, requested.0, tier
+        "GPU : {name} ({:?}) — qualité demandée {:?}, utilisée {:?}",
+        info.backend, requested.0, tier
     );
     commands.insert_resource(ActiveQuality { tier, capabilities });
 }

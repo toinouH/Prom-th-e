@@ -42,5 +42,11 @@ fn main() {
                 }),
         )
         .add_plugins(PrometheeRenderPlugin)
+        .add_systems(Startup, spawn_camera)
         .run();
+}
+
+/// Caméra 2D : elle porte la vue dans laquelle la passe du triangle dessine.
+fn spawn_camera(mut commands: Commands) {
+    commands.spawn(Camera2d);
 }

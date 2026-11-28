@@ -48,25 +48,58 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-latest
             binary: promethee
+            # Vulkan via lavapipe, OpenGL via llvmpipe (rendus logiciels de Mesa).
+            gpu_backends: vulkan gl
           - name: windows-x86_64
             os: windows-latest
             binary: promethee.exe
+            # DX12 via WARP, le rendu logiciel de Windows.
+            gpu_backends: dx12
           - name: macos-aarch64
             os: macos-latest
             binary: promethee
+            gpu_backends: metal
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/setup-slang
-      - name: Dépendances système (fenêtre X11 / Wayland)
+      - name: Dépendances système (fenêtre X11 / Wayland, GPU logiciels Mesa)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev \
+            mesa-vulkan-drivers libegl1 libgl1-mesa-dri
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}
 
       # Les tests valident aussi tous les shaders pour toutes les cibles (build.rs).
       - run: cargo test --workspace --locked
+
+      # Dessine le triangle Slang hors écran (wgpu seul, puis passe Bevy) sur chaque
+      # backend et vérifie les pixels.
+      - name: Tests de rendu (${{ matrix.gpu_backends }})
+        shell: bash
+        env:
+          PROMETHEE_GPU_TESTS: "1"
+          PROMETHEE_RENDER_DUMP: ${{ github.workspace }}/rendus
+        run: |
+          mkdir -p rendus
+          for backend in ${{ matrix.gpu_backends }}; do
+            echo "::group::Rendu sur ${backend}"
+            WGPU_BACKEND="$backend" cargo test --locked -p client-render --tests -- --nocapture
+            echo "::endgroup::"
+          done
+
+      - name: Publier les images de rendu
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendus-${{ matrix.name }}-${{ github.sha }}
+          path: rendus/
+          retention-days: ${{ env.SNAPSHOT_RETENTION_DAYS }}
+          if-no-files-found: ignore
+
       - run: cargo build --release --locked --bin promethee
 
       - name: Préparer le snapshot

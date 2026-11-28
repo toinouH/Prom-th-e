@@ -2115,7 +2115,9 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "client-shaders",
+ "pollster",
  "thiserror 2.0.21",
+ "wgpu",
 ]
 
 [[package]]
@@ -4239,6 +4241,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pollster"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5494,6 +5502,7 @@ dependencies = [
  "js-sys",
  "log",
  "naga",
+ "parking_lot",
  "portable-atomic",
  "profiling",
  "raw-window-handle",

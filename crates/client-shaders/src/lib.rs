@@ -83,4 +83,20 @@ mod tests {
         assert!(TRIANGLE.wgsl.contains("fn vertexMain"));
         assert!(TRIANGLE.wgsl.contains("@fragment"));
     }
+
+    #[test]
+    fn triangle_bindings_follow_slang_layout() {
+        assert_eq!(triangle::frame::GROUP, 0);
+        assert_eq!(triangle::frame::BINDING, 0);
+        assert_eq!(triangle::FrameParams::SIZE, 16);
+
+        let params = triangle::FrameParams {
+            tint: [1.0, 0.5, 0.25, 2.0],
+        };
+        let bytes = params.to_bytes();
+        assert_eq!(bytes[0..4], 1.0f32.to_le_bytes());
+        assert_eq!(bytes[4..8], 0.5f32.to_le_bytes());
+        assert_eq!(bytes[8..12], 0.25f32.to_le_bytes());
+        assert_eq!(bytes[12..16], 2.0f32.to_le_bytes());
+    }
 }

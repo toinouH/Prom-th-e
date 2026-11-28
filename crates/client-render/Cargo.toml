@@ -17,8 +17,15 @@ bevy = { workspace = true, features = [
     "bevy_asset",
     "bevy_log",
     "bevy_render",
+    "bevy_core_pipeline",
     "bevy_shader",
     "shader_format_spirv",
 ] }
 client-shaders = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# Le test Bevy désactive explicitement le fenêtrage : il lui faut le type WinitPlugin.
+bevy = { workspace = true, features = ["bevy_winit", "x11"] }
+pollster = { workspace = true }
+wgpu = { workspace = true }

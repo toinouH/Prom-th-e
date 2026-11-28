@@ -24,6 +24,9 @@ use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use naga::{Module, ShaderStage};
 use serde::Deserialize;
 
+#[path = "build/bindings.rs"]
+mod bindings;
+
 type BuildResult<T> = Result<T, String>;
 
 /// Versions GLSL visées : 3.30 core (OpenGL de bureau) et 3.00 ES (GLES / WebGL2).
@@ -168,6 +171,8 @@ struct CompiledShader {
     spirv_path: PathBuf,
     wgsl_path: PathBuf,
     entry_points: Vec<(String, ShaderStage)>,
+    /// Module Rust de liaisons typées (voir `build/bindings.rs`).
+    bindings: String,
 }
 
 #[derive(Deserialize)]
@@ -239,8 +244,11 @@ fn compile_shader(
 
     let reflection_text = fs::read_to_string(&reflection_path)
         .map_err(|error| format!("lecture de {} : {error}", reflection_path.display()))?;
-    let reflection: Reflection = serde_json::from_str(&reflection_text)
+    let reflection_json: serde_json::Value = serde_json::from_str(&reflection_text)
         .map_err(|error| format!("réflexion illisible pour {name} : {error}"))?;
+    let reflection: Reflection = serde_json::from_value(reflection_json.clone())
+        .map_err(|error| format!("réflexion illisible pour {name} : {error}"))?;
+    let bindings = bindings::generate(&name, &reflection_json)?;
     let entry_points = reflection
         .entry_points
         .iter()
@@ -255,7 +263,15 @@ fn compile_shader(
     // 2. naga lit et valide le SPIR-V.
     let spirv = fs::read(&spirv_path)
         .map_err(|error| format!("lecture de {} : {error}", spirv_path.display()))?;
-    let module = naga::front::spv::parse_u8_slice(&spirv, &naga::front::spv::Options::default())
+    // Mêmes options que wgpu quand il lit du SPIR-V : surtout pas de
+    // retournement de l'axe Y, sinon le WGSL du navigateur serait à l'envers
+    // par rapport au SPIR-V du bureau (vérifié par le test de rendu).
+    let spv_options = naga::front::spv::Options {
+        adjust_coordinate_space: false,
+        strict_capabilities: true,
+        block_ctx_dump_prefix: None,
+    };
+    let module = naga::front::spv::parse_u8_slice(&spirv, &spv_options)
         .map_err(|error| format!("naga ne sait pas lire le SPIR-V de {name} : {error}"))?;
     let info = Validator::new(ValidationFlags::all(), Capabilities::default())
         .validate(&module)
@@ -295,6 +311,7 @@ fn compile_shader(
         spirv_path,
         wgsl_path,
         entry_points,
+        bindings,
     })
 }
 
@@ -452,6 +469,7 @@ fn write_registry(out_dir: &Path, shaders: &[CompiledShader]) -> BuildResult<()>
         }
         let _ = writeln!(code, "    ],");
         let _ = writeln!(code, "}};\n");
+        code.push_str(&shader.bindings);
     }
 
     let _ = writeln!(

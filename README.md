@@ -4,7 +4,7 @@
 
 Client cleanroom en Rust pour **Overwatch 1 (build 1.74.0.0.104319)**, construit sur [Bevy](https://bevyengine.org) avec un rendu entièrement écrit en [Slang](https://shader-slang.org). Il se connecte au serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS), qui sert de référence pour le protocole et le comportement.
 
-> **État : squelette.** Le workspace, la chaîne de shaders et les premiers modules sont en place ; le client ouvre une fenêtre mais n'affiche ni ne se connecte encore à rien.
+> **État : premiers pas.** La chaîne de shaders, la première passe de rendu Slang (un triangle de démonstration) et les tests de rendu par backend sont en place ; le client ne charge encore aucun asset et ne se connecte pas encore au serveur.
 
 ## Principes
 
@@ -56,6 +56,16 @@ python3 -m http.server -d web-dist 8080   # puis http://localhost:8080
 
 La version de `wasm-bindgen-cli` doit être exactement celle de la crate `wasm-bindgen` dans `Cargo.lock`. La page doit être servie en HTTP (pas en `file://`), dans un navigateur avec WebGPU.
 
+### Tests de rendu
+
+`crates/client-render/tests/` dessine le triangle de démonstration hors écran et vérifie les pixels (couleurs, orientation, teinte de l'uniform) : une fois avec wgpu seul, en SPIR-V et en WGSL, et une fois avec la vraie passe Bevy. Le backend se choisit avec `WGPU_BACKEND` :
+
+```sh
+WGPU_BACKEND=gl cargo test -p client-render --tests
+```
+
+Sans GPU, ces tests sont ignorés, sauf si `PROMETHEE_GPU_TESTS=1` : ils échouent alors. Avec `PROMETHEE_RENDER_DUMP=<dossier>`, les images rendues y sont enregistrées en PPM.
+
 ## Intégration continue et snapshots
 
 À chaque push sur `main` (et sur les pull requests), GitHub Actions vérifie le formatage et clippy, puis compile et teste le client sous Linux, Windows et macOS, et compile le client navigateur (wasm32 + WebGPU), avec `slangc` installé à la version de `SLANG_VERSION`.
@@ -75,6 +85,8 @@ Les pushes sur `main` publient en plus un **snapshot** par plateforme (binaire `
 ### Chaîne de shaders
 
 Chaque `crates/client-shaders/shaders/*.slang` est compilé par `slangc` en SPIR-V (avec sa réflexion JSON), puis naga le valide et le traduit vers WGSL, HLSL, MSL, GLSL 3.30 et GLSL ES 3.00. **Si une seule cible échoue, le build échoue.** Le GLSL généré est aussi vérifié contre les identifiants réservés (`__`) que les pilotes OpenGL stricts refusent.
+
+Le `build.rs` génère aussi, depuis la réflexion de Slang, des **liaisons Rust typées** par shader : groupe et liaison de chaque paramètre, et une struct par constant buffer avec `to_bytes()` aux offsets calculés par Slang (ex. `client_shaders::triangle::FrameParams`). Si un shader change, le code Rust qui l'utilise ne compile plus.
 
 Le client embarque le SPIR-V (bureau) et le WGSL (navigateur). Les autres traductions restent dans le dossier de build pour inspection. Les modules importables (`import color;`) vont dans `shaders/modules/` et ne sont pas compilés seuls.
 
