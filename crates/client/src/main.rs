@@ -9,6 +9,7 @@
 //! plateforme (voir `client_render::backend`).
 
 mod config;
+mod diagnostics;
 mod frame_limit;
 
 use bevy::prelude::*;
@@ -66,37 +67,40 @@ fn main() {
         PresentMode::AutoNoVsync
     };
 
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "Prométhée".into(),
-                        // Navigateur : dessine dans le <canvas id="promethee"> de web/index.html.
-                        canvas: cfg!(target_arch = "wasm32").then(|| "#promethee".into()),
-                        fit_canvas_to_parent: true,
-                        present_mode,
-                        ..default()
-                    }),
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    render_creation: WgpuSettings {
-                        backends: Some(backends),
-                        ..default()
-                    }
-                    .into(),
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Prométhée".into(),
+                    // Navigateur : dessine dans le <canvas id="promethee"> de web/index.html.
+                    canvas: cfg!(target_arch = "wasm32").then(|| "#promethee".into()),
+                    fit_canvas_to_parent: true,
+                    present_mode,
                     ..default()
                 }),
-        )
-        .add_plugins(PrometheeRenderPlugin)
-        .add_plugins(FrameLimitPlugin {
-            max_fps: config.graphics.max_fps,
-        })
-        .insert_resource(StartupNotes(notes))
-        .insert_resource(ContentLibrary(library))
-        .add_systems(Startup, (log_startup_notes, spawn_camera))
-        .run();
+                ..default()
+            })
+            .set(RenderPlugin {
+                render_creation: WgpuSettings {
+                    backends: Some(backends),
+                    ..default()
+                }
+                .into(),
+                ..default()
+            }),
+    )
+    .add_plugins(PrometheeRenderPlugin)
+    .add_plugins(FrameLimitPlugin {
+        max_fps: config.graphics.max_fps,
+    })
+    .insert_resource(StartupNotes(notes))
+    .insert_resource(ContentLibrary(library))
+    .add_systems(Startup, (log_startup_notes, spawn_camera));
+    if config.debug.log_fps || std::env::args().any(|arg| arg == "--fps") {
+        app.add_plugins(diagnostics::FpsLogPlugin);
+    }
+    app.run();
 }
 
 /// `--backend`, puis `WGPU_BACKEND`, puis le fichier, puis le défaut.

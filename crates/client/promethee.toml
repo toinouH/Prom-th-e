@@ -22,3 +22,8 @@ backend = "auto"
 # Chaque paquet y est rangé dans heroes/<nom>/ ou maps/<nom>/, avec son
 # manifest.json ; les paquets invalides sont ignorés et signalés au démarrage.
 dir = "resources"
+
+[debug]
+# Écrit chaque seconde dans le journal le nombre d'images réellement
+# produites et la frame la plus longue. Utile pour vérifier max_fps.
+log_fps = false

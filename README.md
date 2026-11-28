@@ -36,6 +36,9 @@ backend = "auto"  # auto, dx12, vulkan, metal ou gl
 
 [assets]
 dir = "resources" # contenu installé, relatif à l'exécutable
+
+[debug]
+log_fps = false   # images/s réelles dans le journal (ou l'option --fps)
 ```
 
 Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier. Le fichier commenté est dans [`crates/client/promethee.toml`](crates/client/promethee.toml) et inclus dans les snapshots de bureau. Dans le navigateur, c'est le navigateur qui cadence les images.

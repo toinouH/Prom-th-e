@@ -21,6 +21,14 @@ pub const DEFAULT_TOML: &str = include_str!("../promethee.toml");
 pub struct Config {
     pub graphics: Graphics,
     pub assets: Assets,
+    pub debug: Debug,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Debug {
+    /// Images par seconde dans le journal, chaque seconde.
+    pub log_fps: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
