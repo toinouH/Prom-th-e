@@ -86,6 +86,43 @@ fn client_reaches_the_game_and_measures_ping() {
         "{events:?}"
     );
 
+    // Modèle interne : pas de simulation, map, bot apparu puis déplacé sur son cercle.
+    let game: Vec<&GameEvent> = events
+        .iter()
+        .filter_map(|event| match event {
+            NetEvent::Game(game) => Some(game),
+            _ => None,
+        })
+        .collect();
+    assert!(game.contains(&&GameEvent::SimulationRate { tick: FRAME }));
+    assert!(game.contains(&&GameEvent::MapLoad { map: DEFAULT_MAP }));
+    assert!(game.contains(&&GameEvent::EntitySpawned {
+        id: 1,
+        appearance: Appearance {
+            hero: "mannequin".into(),
+            skin: None
+        }
+    }));
+    let moves: Vec<(u32, [f32; 3])> = game
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::EntityMoved { id: 1, tick, state } => Some((*tick, state.position)),
+            _ => None,
+        })
+        .collect();
+    assert!(moves.len() > 100, "{} déplacements", moves.len());
+    assert!(
+        moves.windows(2).all(|w| w[1].0 > w[0].0),
+        "ticks croissants"
+    );
+    for (_, [x, y, z]) in &moves {
+        let radius = (x * x + z * z).sqrt();
+        assert!(
+            (radius - BOT_RADIUS).abs() < 1e-3 && *y == 0.0,
+            "hors du cercle : {x} {y} {z}"
+        );
+    }
+
     client.stop();
     let mut steps = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);

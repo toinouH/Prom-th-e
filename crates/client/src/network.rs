@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use client_net::game::GameEvent;
 use client_net::orpheus::session::{self, NetEvent, SessionConfig, SessionHandle};
 
 pub struct NetworkPlugin {
@@ -49,7 +50,7 @@ pub fn describe(event: &NetEvent) -> Option<String> {
         NetEvent::Handoff { host, port } => format!("partie sur {host}:{port}…"),
         NetEvent::GameLinked => "en partie".into(),
         NetEvent::LoadMap { map } => format!("en partie, map {map:016X}"),
-        NetEvent::Frames { .. } | NetEvent::FirstMessage { .. } => return None,
+        NetEvent::Frames { .. } | NetEvent::FirstMessage { .. } | NetEvent::Game(_) => return None,
         NetEvent::Ended { error: None } => "déconnecté".into(),
         NetEvent::Ended { error: Some(error) } => format!("hors ligne : {error}"),
     })
@@ -79,6 +80,8 @@ fn receive_events(session: Res<Session>, mut status: ResMut<NetStatus>) {
                     rtt_ms.map_or("?".to_owned(), |ms| format!("{ms} ms")),
                 );
             }
+            // Déplacements : bien trop fréquents pour le journal.
+            NetEvent::Game(GameEvent::EntityMoved { .. }) => {}
             other => info!("réseau : {other:?}"),
         }
         if let Some(text) = describe(&event) {
