@@ -16,6 +16,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Binaires de test bien plus légers (le disque des runners est limité) et
+  # éditions de liens plus rapides ; les backtraces gardent les numéros de ligne.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Durée de vie des snapshots : assez pour tester, sans encombrer le stockage.
   SNAPSHOT_RETENTION_DAYS: 7
 
@@ -88,7 +91,10 @@ jobs:
           mkdir -p rendus
           for backend in ${{ matrix.gpu_backends }}; do
             echo "::group::Rendu sur ${backend}"
-            WGPU_BACKEND="$backend" cargo test --locked -p client-render --tests -- --nocapture
+            # Depuis le workspace, comme `cargo test --workspace` : mêmes
+            # fonctionnalités de Bevy, donc aucune recompilation.
+            WGPU_BACKEND="$backend" cargo test --locked --workspace \
+              --test triangle_render --test bevy_triangle -- --nocapture
             echo "::endgroup::"
           done
 
