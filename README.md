@@ -22,7 +22,7 @@ Client cleanroom en Rust pour **Overwatch 1 (build 1.74.0.0.104319)**, construit
 | macOS | Metal | — |
 | Navigateur | WebGPU | — |
 
-Pour forcer un backend : `promethee --backend dx12|vulkan|metal|gl|webgpu` (ou la variable `WGPU_BACKEND`).
+Pour forcer un backend : `promethee --backend dx12|vulkan|metal|gl|webgpu` (ou la variable `WGPU_BACKEND`). Sous Windows, le snapshot contient aussi [`lancer-promethee.bat`](scripts/windows/lancer-promethee.bat), qui propose le choix dans un menu.
 
 ## Prérequis
 
