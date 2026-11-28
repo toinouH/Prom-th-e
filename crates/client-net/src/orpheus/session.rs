@@ -14,8 +14,10 @@ use std::thread::{self, JoinHandle};
 
 use orpheus_wire::jam_codec::{Schemas, Value};
 
-use super::game::{GameLink, IgnoredWorld};
+use super::game::GameLink;
 use super::lobby::Lobby;
+use super::world::WorldDecoder;
+use crate::game::{GameEvent, LEGACY_TICK};
 
 /// Schémas des messages du lobby dans un runtime ORPHEUS.
 pub const LOBBY_SCHEMAS: &str = "data/schemas_174.json";
@@ -48,6 +50,8 @@ pub enum NetEvent {
     Handoff { host: String, port: u16 },
     /// Lien UDP ouvert.
     GameLinked,
+    /// Événement de jeu (modèle interne, indépendant du protocole).
+    Game(GameEvent),
     /// Le serveur demande de charger une map (GUID) ; le client confirme aussitôt.
     LoadMap { map: u64 },
     /// Premier message de partie reçu avec cet identifiant (suivi de l'entrée en jeu).
@@ -154,21 +158,26 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
     let mut link =
         GameLink::connect(&handoff, &lobby_host, game_schemas).map_err(|e| e.to_string())?;
     emit(NetEvent::GameLinked);
+    // La 1.74 simule à 62,5 Hz ; un monde synthétique peut annoncer un autre pas.
+    emit(NetEvent::Game(GameEvent::SimulationRate {
+        tick: LEGACY_TICK,
+    }));
 
     // Le lobby reste ouvert pendant la partie (lectures non bloquantes).
-    let mut world = IgnoredWorld::default();
+    let mut world = WorldDecoder::default();
     let mut seen = std::collections::BTreeSet::new();
     let mut counts = std::collections::BTreeMap::<u32, u32>::new();
     let mut reported = std::time::Instant::now();
     let mut count = 0;
     let mut last = 0;
-    let mut world_bytes = world.bytes;
+    let mut world_bytes = world.ignored_bytes;
     while !stop.load(Ordering::Relaxed) {
         for frame in link.poll(&mut world).map_err(|e| e.to_string())? {
             count += 1;
             last = frame.frame;
             if let Some(map) = frame.load_map {
                 emit(NetEvent::LoadMap { map });
+                emit(NetEvent::Game(GameEvent::MapLoad { map }));
             }
             for message in &frame.messages {
                 *counts.entry(message.id).or_default() += 1;
@@ -177,19 +186,22 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
                 }
             }
         }
+        for event in world.events.drain(..) {
+            emit(NetEvent::Game(event));
+        }
         lobby.keepalive().map_err(|e| e.to_string())?;
         if count > 0 && reported.elapsed().as_secs() >= 5 {
             emit(NetEvent::Frames {
                 count,
                 last,
                 messages: std::mem::take(&mut counts).into_iter().collect(),
-                world_bytes: world.bytes - world_bytes,
+                world_bytes: world.ignored_bytes - world_bytes,
                 rtt_ms: link
                     .rtt
                     .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
                 unacknowledged: link.unacknowledged(),
             });
-            world_bytes = world.bytes;
+            world_bytes = world.ignored_bytes;
             count = 0;
             reported = std::time::Instant::now();
         }

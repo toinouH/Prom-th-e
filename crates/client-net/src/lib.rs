@@ -6,8 +6,9 @@
 //!    WebTransport, sans toucher aux couches du dessus.
 //! 2. **Protocole** : [`orpheus`], le protocole 1.74 du serveur ORPHEUS, basé
 //!    sur la crate `orpheus-wire` (bureau uniquement pour l'instant).
-//! 3. **Jeu** : ne voit que des événements et des snapshots décodés.
+//! 3. **Jeu** : ne voit que des événements ([`game`]), jamais le protocole.
 
+pub mod game;
 pub mod loopback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod orpheus;

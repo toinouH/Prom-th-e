@@ -6,8 +6,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use client_net::game::{Appearance, GameEvent};
 use client_net::orpheus::session::{self, NetEvent, SessionConfig};
-use orpheus_bouchon::{Bouchon, Config, DEFAULT_MAP, Step};
+use orpheus_bouchon::{BOT_RADIUS, Bouchon, Config, DEFAULT_MAP, FRAME, Step};
 
 fn runtime() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime")
@@ -64,7 +65,7 @@ fn client_reaches_the_game_and_measures_ping() {
         };
         // 62,5 Hz pendant au moins 5 s (marge pour une machine de CI chargée).
         assert!(*count > 150, "{count} frames seulement : {reports:?}");
-        assert!(*world_bytes > 0, "monde vide");
+        assert_eq!(*world_bytes, 0, "monde synthétique non reconnu");
         assert!(rtt_ms.is_some_and(|ms| ms < 250), "ping : {reports:?}");
         assert!(unacknowledged.is_empty(), "non acquittés : {reports:?}");
     }
@@ -155,5 +156,48 @@ fn two_clients_play_side_by_side() {
     for client in &mut clients {
         client.stop();
     }
+    bouchon.stop();
+}
+
+#[test]
+fn faster_tick_rate_is_announced_and_followed() {
+    let mut bouchon = Bouchon::start(Config {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        lobby_port: 0,
+        game_port: 0,
+        tick: Duration::from_millis(8),
+        bots: 3,
+        ..Config::default()
+    })
+    .expect("bouchon");
+    let mut client = session::spawn(SessionConfig {
+        lobby: bouchon.lobby.to_string(),
+        name: "Rapide".into(),
+        runtime: runtime(),
+    });
+    let mut announced = Vec::new();
+    let mut spawned = std::collections::BTreeSet::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let frames = loop {
+        assert!(
+            Instant::now() < deadline,
+            "rythmes annoncés : {announced:?}"
+        );
+        match client.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(NetEvent::Game(GameEvent::SimulationRate { tick })) => announced.push(tick),
+            Ok(NetEvent::Game(GameEvent::EntitySpawned { id, .. })) => {
+                spawned.insert(id);
+            }
+            Ok(NetEvent::Frames { count, .. }) => break count,
+            Ok(NetEvent::Ended { error }) => panic!("session terminée : {error:?}"),
+            _ => {}
+        }
+    };
+    // D'abord le pas de la 1.74, puis celui que le monde synthétique annonce.
+    assert_eq!(announced, [FRAME, Duration::from_millis(8)]);
+    assert_eq!(spawned.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+    // 125 Hz pendant au moins 5 s ; large marge pour les minuteries de Windows.
+    assert!(frames > 350, "{frames} frames en 5 s à 125 Hz");
+    client.stop();
     bouchon.stop();
 }

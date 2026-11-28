@@ -6,15 +6,17 @@
 //!   nom, demande de Practice Range, billet de passation. Le comportement
 //!   suit celui d'ORPHEUS (`jam_handshake.rs`, `lobby_session.rs`,
 //!   `match_handoff.rs`), réécrit ici ; les codecs viennent d'`orpheus-wire`.
-//! - **Partie** (UDP) : ouverture SYN/ACK, frames à 62,5 Hz, chargement de
+//! - **Partie** (UDP) : ouverture SYN/ACK, frames au pas choisi (62,5 Hz
+//!   par défaut), chargement de
 //!   map (20300) renvoyé jusqu'à acquittement, puis, à la confirmation du
 //!   client (21602), le premier message d'entrée en jeu (20302) ; réponse aux
 //!   pings (20306) ; coupure après 10 s de silence ; FIN.
 //!
 //! Les schémas des messages sont **synthétiques** ([`LOBBY_SCHEMAS`],
 //! [`GAME_SCHEMAS`]) : écrits pour ce projet, ils ne viennent pas du jeu et ne
-//! valent que face à ce bouchon. Aucune entité n'est simulée : le « monde »
-//! des frames est un remplissage fixe.
+//! valent que face à ce bouchon. Le « monde » des frames est au format
+//! synthétique `PBW1` (`client_net::orpheus::world`) : des bots qui tournent
+//! en cercle, pour tester la réplication et l'interpolation du client.
 
 mod game;
 mod lobby;
@@ -36,8 +38,12 @@ pub const GAME_SCHEMAS: &str = include_str!("../runtime/data/game_schemas_174.js
 
 /// Map annoncée par défaut : un GUID de type map (0x08…) choisi pour le bouchon.
 pub const DEFAULT_MAP: u64 = 0x0800_0000_0000_0001;
-/// Pas d'une frame de partie (62,5 Hz).
+/// Pas d'une frame de partie par défaut (62,5 Hz, celui de la 1.74).
 pub const FRAME: Duration = Duration::from_millis(16);
+/// Rayon du cercle parcouru par les bots, en mètres.
+pub const BOT_RADIUS: f32 = 3.0;
+/// Durée d'un tour de cercle.
+pub const BOT_LAP: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -49,6 +55,11 @@ pub struct Config {
     /// locale par laquelle le client a joint le lobby.
     pub public_host: Option<String>,
     pub map: u64,
+    /// Pas de simulation annoncé et rythme des frames.
+    pub tick: Duration,
+    /// Bots qui tournent en cercle autour de l'origine (héros `bot_hero`).
+    pub bots: u16,
+    pub bot_hero: String,
 }
 
 impl Default for Config {
@@ -59,6 +70,9 @@ impl Default for Config {
             game_port: 3730,
             public_host: None,
             map: DEFAULT_MAP,
+            tick: FRAME,
+            bots: 1,
+            bot_hero: "mannequin".to_owned(),
         }
     }
 }
@@ -192,4 +206,29 @@ impl Drop for Bouchon {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Bots du monde synthétique au tick `frame`.
+pub fn bots(config: &Config, frame: u32) -> Vec<client_net::orpheus::world::SyntheticEntity> {
+    use client_net::game::{Appearance, EntityState};
+    let time = frame as f32 * config.tick.as_secs_f32();
+    let speed = std::f32::consts::TAU / BOT_LAP.as_secs_f32();
+    (0..config.bots)
+        .map(|index| {
+            let phase = std::f32::consts::TAU * f32::from(index) / f32::from(config.bots.max(1));
+            let angle = phase + speed * time;
+            client_net::orpheus::world::SyntheticEntity {
+                id: u32::from(index) + 1,
+                appearance: Appearance {
+                    hero: config.bot_hero.clone(),
+                    skin: None,
+                },
+                state: EntityState {
+                    position: [BOT_RADIUS * angle.cos(), 0.0, BOT_RADIUS * angle.sin()],
+                    // Direction de marche (-sin, 0, cos) = rotation de +Z de `-angle` autour de Y.
+                    yaw: (-angle.sin()).atan2(angle.cos()),
+                },
+            }
+        })
+        .collect()
 }

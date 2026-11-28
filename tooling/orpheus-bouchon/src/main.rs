@@ -27,6 +27,9 @@ options :
   --public-host <hôte>  adresse de partie donnée aux clients (défaut : celle
                         par laquelle ils ont joint le lobby)
   --map <guid>          map annoncée, en hexadécimal (défaut 0800000000000001)
+  --tick-hz <hz>        pas de simulation annoncé (défaut 62.5, comme la 1.74)
+  --bots <n>            bots qui tournent en cercle (défaut 1, 0 = aucun)
+  --bot-hero <nom>      héros des bots (défaut mannequin)
   -h, --help            affiche cette aide";
 
 fn parse() -> Result<Option<Config>, String> {
@@ -57,6 +60,21 @@ fn parse() -> Result<Option<Config>, String> {
                 config.map = u64::from_str_radix(text.trim_start_matches("0x"), 16)
                     .map_err(|e| format!("--map : {e}"))?;
             }
+            "--tick-hz" => {
+                let hz: f64 = value("--tick-hz")?
+                    .parse()
+                    .map_err(|e| format!("--tick-hz : {e}"))?;
+                if !(10.0..=1000.0).contains(&hz) {
+                    return Err("--tick-hz : entre 10 et 1000".into());
+                }
+                config.tick = Duration::from_secs_f64(1.0 / hz);
+            }
+            "--bots" => {
+                config.bots = value("--bots")?
+                    .parse()
+                    .map_err(|e| format!("--bots : {e}"))?;
+            }
+            "--bot-hero" => config.bot_hero = value("--bot-hero")?,
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -102,6 +120,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let (tick, bots, bot_hero) = (config.tick, config.bots, config.bot_hero.clone());
     let bouchon = match Bouchon::start(config) {
         Ok(bouchon) => bouchon,
         Err(error) => {
@@ -112,6 +131,13 @@ fn main() -> ExitCode {
     println!(
         "orpheus-bouchon : lobby sur {} (TCP), partie sur {} (UDP). Ctrl+C pour arrêter.",
         bouchon.lobby, bouchon.game
+    );
+    println!(
+        "orpheus-bouchon : pas de {:.1} ms ({:.1} Hz), {} bot(s) « {} »",
+        tick.as_secs_f64() * 1000.0,
+        1.0 / tick.as_secs_f64(),
+        bots,
+        bot_hero
     );
     loop {
         match bouchon.steps.recv_timeout(Duration::from_secs(1)) {

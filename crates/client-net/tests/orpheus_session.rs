@@ -16,6 +16,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use client_net::game::{GameEvent, LEGACY_TICK};
 use client_net::orpheus::channel::{encode, read_channel, write_channel};
 use client_net::orpheus::game::{LOAD_MAP, LOAD_MAP_FIELD, MAP_LOADED, PING, PONG};
 use client_net::orpheus::handshake::{HELLO_CLIENT, HELLO_SERVER};
@@ -439,9 +440,13 @@ fn connects_to_practice_range_and_receives_the_map() {
                     .unwrap(),
             },
             NetEvent::GameLinked,
+            NetEvent::Game(GameEvent::SimulationRate { tick: LEGACY_TICK }),
             NetEvent::LoadMap {
                 map: PRACTICE_RANGE
             },
+            NetEvent::Game(GameEvent::MapLoad {
+                map: PRACTICE_RANGE
+            }),
             NetEvent::FirstMessage { id: LOAD_MAP },
             NetEvent::FirstMessage { id: PONG },
             NetEvent::FirstMessage { id: OWNERSHIP },

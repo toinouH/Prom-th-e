@@ -6,8 +6,8 @@
 //!
 //! - **serveur → client** : des frames de monde (`KIND_FRAME`) qui commencent
 //!   par un numéro (var_a) et un canal de messages JAM ([`super::channel`]) ;
-//!   le reste (réplication, StateScript) va à un [`WorldSink`], pour
-//!   l'instant un bouchon. Les messages fiables sont remis dans l'ordre de
+//!   le reste (réplication, StateScript) va à un [`WorldSink`]
+//!   ([`super::world::WorldDecoder`]). Les messages fiables sont remis dans l'ordre de
 //!   leur séquence, une seule fois.
 //! - **client → serveur** : un canal de messages, sans numéro de frame ni
 //!   commandes de déplacement pour l'instant. Les messages fiables sont
@@ -65,20 +65,6 @@ const PING_STAMPS: u32 = 0x80;
 pub trait WorldSink: Send {
     /// `frame` : numéro de frame ; `data` : toute la frame ; `bit` : position du monde.
     fn world(&mut self, frame: u32, data: &[u8], bit: usize);
-}
-
-/// Bouchon : compte les frames et les octets ignorés.
-#[derive(Debug, Default)]
-pub struct IgnoredWorld {
-    pub frames: u64,
-    pub bytes: u64,
-}
-
-impl WorldSink for IgnoredWorld {
-    fn world(&mut self, _frame: u32, data: &[u8], bit: usize) {
-        self.frames += 1;
-        self.bytes += (data.len() - (bit / 8).min(data.len())) as u64;
-    }
 }
 
 /// Ce qu'une frame reçue a apporté, messages fiables remis dans l'ordre.

@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use client_net::orpheus::channel::{self, EncodedMessage, MAX_PER_KIND};
+use client_net::orpheus::world;
 use orpheus_wire::bits::{BitReader, BitWriter};
 use orpheus_wire::game_link::{
     ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
@@ -20,7 +21,7 @@ use orpheus_wire::game_link::{
 };
 use orpheus_wire::jam_codec::{Fields, Value};
 
-use crate::{FRAME, Seat, Shared, Step};
+use crate::{Seat, Shared, Step};
 
 const LOAD_MAP: u32 = 20300;
 const OWNERSHIP: u32 = 20302;
@@ -29,8 +30,6 @@ const MAP_LOADED: u32 = 21602;
 const PING: u32 = 21610;
 const SILENCE: Duration = Duration::from_secs(10);
 const RESEND: Duration = Duration::from_millis(250);
-/// Remplissage du « monde » de chaque frame (aucune entité simulée).
-const WORLD: &[u8] = b"bouchon : pas de monde";
 
 struct Outgoing {
     sequence: u32,
@@ -84,8 +83,8 @@ impl Peer {
         }
     }
 
-    /// Frame de monde : numéro, messages fiables dus, remplissage.
-    fn frame(&mut self) -> Option<Vec<u8>> {
+    /// Frame de monde : numéro, messages fiables dus, monde synthétique.
+    fn frame(&mut self, shared: &Shared) -> Option<Vec<u8>> {
         let now = Instant::now();
         let due: Vec<usize> = self
             .outbox
@@ -101,9 +100,11 @@ impl Peer {
             .collect();
         let mut payload = BitWriter::new();
         payload.var_a(self.frame);
-        self.frame = self.frame.wrapping_add(1);
         channel::write_channel(&mut payload, &reliable, &[]).ok()?;
-        payload.raw(WORLD);
+        payload.align();
+        let bots = crate::bots(&shared.config, self.frame);
+        payload.raw(&world::encode(shared.config.tick, &bots));
+        self.frame = self.frame.wrapping_add(1);
         let (sequence, datagram) = self.packet(KIND_FRAME, ACK, payload.into_bytes())?;
         for index in due {
             self.outbox[index].packets.push(sequence);
@@ -134,10 +135,11 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
                 ) => {}
             Err(_) => {}
         }
+        let tick = shared.config.tick;
         if Instant::now() >= next_tick {
-            next_tick += FRAME;
+            next_tick += tick;
             if next_tick < Instant::now() {
-                next_tick = Instant::now() + FRAME; // retard : on ne rattrape pas
+                next_tick = Instant::now() + tick; // retard : on ne rattrape pas
             }
             peers.retain(|&connection, peer| {
                 if peer.heard.elapsed() > SILENCE {
@@ -148,7 +150,7 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
                     return false;
                 }
                 if peer.open
-                    && let Some(datagram) = peer.frame()
+                    && let Some(datagram) = peer.frame(shared)
                 {
                     let _ = socket.send_to(&datagram, peer.address);
                 }

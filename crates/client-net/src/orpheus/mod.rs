@@ -9,7 +9,9 @@
 //!
 //! - [`handshake`] : poignée de main du lobby ;
 //! - [`lobby`] : trames chiffrées, connexion, Practice Range, passation ;
-//! - [`game`] : lien UDP de partie ; le monde (StateScript) est bouchonné ;
+//! - [`game`] : lien UDP de partie ;
+//! - [`world`] : partie « monde » des frames : synthétique (bouchon) ou
+//!   ignorée (réplication et StateScript de la 1.74, pas encore décodés) ;
 //! - [`session`] : tout l'enchaînement sur un thread, avec des événements.
 
 pub mod channel;
@@ -17,5 +19,6 @@ pub mod game;
 pub mod handshake;
 pub mod lobby;
 pub mod session;
+pub mod world;
 
 pub use orpheus_wire;
