@@ -12,6 +12,8 @@ options :
                    (passe avant WGPU_BACKEND et promethee.toml)
   --hero <nom>     héros de resources/heroes/ à afficher (passe avant [preview])
   --no-hero        affiche le triangle de démonstration au lieu d'un héros
+  --connect <adr>  rejoint le serveur ORPHEUS (hôte ou hôte:port, passe avant [server])
+  --name <nom>     nom du joueur sur le serveur
   --fps            écrit les images par seconde dans le journal
   -h, --help       affiche cette aide
 
@@ -23,6 +25,8 @@ pub struct Options {
     pub backend: Option<GraphicsBackend>,
     /// `Some("")` : aucun héros (`--no-hero`).
     pub hero: Option<String>,
+    pub connect: Option<String>,
+    pub name: Option<String>,
     pub fps: bool,
     pub help: bool,
 }
@@ -64,6 +68,14 @@ where
                 let name = iter.next().ok_or(CliError::MissingValue("--hero"))?;
                 options.hero = Some(name.clone());
             }
+            "--connect" => {
+                let address = iter.next().ok_or(CliError::MissingValue("--connect"))?;
+                options.connect = Some(address.clone());
+            }
+            "--name" => {
+                let name = iter.next().ok_or(CliError::MissingValue("--name"))?;
+                options.name = Some(name.clone());
+            }
             // Déjà lu par `backend::from_args`.
             "--backend" => {
                 iter.next();
@@ -94,6 +106,9 @@ mod tests {
         );
         assert_eq!(parse(["--no-hero"]).unwrap().hero.as_deref(), Some(""));
         assert!(parse(["-h"]).unwrap().help);
+        let options = parse(["--connect", "127.0.0.1", "--name", "Joueur"]).unwrap();
+        assert_eq!(options.connect.as_deref(), Some("127.0.0.1"));
+        assert_eq!(options.name.as_deref(), Some("Joueur"));
         assert_eq!(parse::<[&str; 0], &str>([]).unwrap(), Options::default());
     }
 

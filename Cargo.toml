@@ -43,6 +43,11 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+hmac = "0.12"
+getrandom = "0.3"
+# Codecs du protocole Overwatch 1.74 (MIT), ceux du serveur ORPHEUS : figés à un
+# commit de la branche `rust` pour que client et serveur parlent la même langue.
+orpheus-wire = { git = "https://github.com/leafall903/ORPHEUS", rev = "d8b8281f5b9668a0a62f87c45c3de39d087cea06" }
 thiserror = "2"
 toml = "1"
 

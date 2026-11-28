@@ -4,11 +4,13 @@
 //! 1. **Transport** ([`Transport`]) : un canal non fiable (datagrammes) et un
 //!    canal fiable. Phase 1 : l'UDP chiffré d'ORPHEUS. Plus tard : QUIC et
 //!    WebTransport, sans toucher aux couches du dessus.
-//! 2. **Protocole** : encodage des messages, basé sur la crate `orpheus-wire`
-//!    (à brancher).
+//! 2. **Protocole** : [`orpheus`], le protocole 1.74 du serveur ORPHEUS, basé
+//!    sur la crate `orpheus-wire` (bureau uniquement pour l'instant).
 //! 3. **Jeu** : ne voit que des événements et des snapshots décodés.
 
 pub mod loopback;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod orpheus;
 
 /// Canal d'un message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

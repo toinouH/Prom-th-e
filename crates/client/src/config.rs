@@ -22,7 +22,40 @@ pub struct Config {
     pub graphics: Graphics,
     pub assets: Assets,
     pub preview: Preview,
+    pub server: Server,
     pub debug: Debug,
+}
+
+/// Serveur ORPHEUS à rejoindre au démarrage.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Server {
+    /// Lobby, `hôte` ou `hôte:port` ; vide = hors ligne.
+    pub address: String,
+    /// Nom du joueur ; vide = compte local par défaut (serveur sur la même machine).
+    pub name: String,
+    /// Runtime ORPHEUS (schémas des messages) ; vide = variable `ORPHEUS_RUNTIME_DIR`.
+    pub runtime: PathBuf,
+}
+
+/// Port du lobby d'ORPHEUS.
+pub const DEFAULT_LOBBY_PORT: u16 = 3724;
+
+/// Ajoute le port par défaut du lobby si l'adresse n'en a pas.
+pub fn with_default_port(address: &str) -> String {
+    let address = address.trim();
+    let has_port = match address.rsplit_once(':') {
+        // `[::1]:3724` ou `hôte:3724` ; une IPv6 nue a plusieurs « : ».
+        Some((host, port)) => {
+            port.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']'))
+        }
+        None => false,
+    };
+    if has_port {
+        address.to_owned()
+    } else {
+        format!("{address}:{DEFAULT_LOBBY_PORT}")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -196,6 +229,20 @@ mod tests {
             absolute.assets.resolve(Some(Path::new("/jeu"))),
             Path::new("/data/promethee")
         );
+    }
+
+    #[test]
+    fn server_defaults_to_offline_and_lobby_port() {
+        assert!(Config::default().server.address.is_empty());
+        let config =
+            Config::parse("[server]\naddress = \"127.0.0.1\"\nname = \"Joueur\"\n").unwrap();
+        assert_eq!(config.server.name, "Joueur");
+        assert_eq!(with_default_port(&config.server.address), "127.0.0.1:3724");
+        assert_eq!(
+            with_default_port("orpheus.example:4000"),
+            "orpheus.example:4000"
+        );
+        assert_eq!(with_default_port("[::1]:3724"), "[::1]:3724");
     }
 
     #[test]

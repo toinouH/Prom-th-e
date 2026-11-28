@@ -29,6 +29,18 @@ dir = "resources"
 # Clic gauche maintenu pour tourner autour, molette pour zoomer.
 hero = "mannequin"
 
+[server]
+# Serveur ORPHEUS à rejoindre au démarrage (Practice Range). Vide : hors ligne.
+# "127.0.0.1" pour un serveur sur la même machine ; port par défaut 3724.
+# L'option --connect <adresse> passe avant ce réglage.
+address = ""
+# Nom du joueur (option --name). Vide : compte local par défaut du serveur,
+# accepté seulement quand le serveur tourne sur la même machine.
+name = ""
+# Runtime ORPHEUS généré depuis ton jeu (scripts/runtime.py build) : le client y
+# lit les schémas des messages. Vide : variable d'environnement ORPHEUS_RUNTIME_DIR.
+runtime = ""
+
 [debug]
 # Écrit chaque seconde dans le journal le nombre d'images réellement
 # produites et la frame la plus longue. Utile pour vérifier max_fps.

@@ -52,6 +52,25 @@ Les héros et les maps se rangent à côté de l'exécutable, dans `resources/he
 
 Au démarrage, le client affiche le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) dans sa pose de référence, avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang). Le modèle tourne lentement ; clic gauche maintenu pour tourner autour, molette pour zoomer. Pas encore de textures ni d'animations : chaque partie prend la couleur de base de son matériau (blanc pour les imports DataTool, en attendant la lecture des `.owmat`). Un héros absent ou illisible est signalé dans le journal, et le triangle de démonstration s'affiche à sa place.
 
+## Rejoindre un serveur ORPHEUS
+
+Le client sait rejoindre la Practice Range d'un serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS) (branche `rust`). Il se connecte directement au lobby (TCP 3724) : pas de Battle.net, ni de clé côté client. Il lit les schémas des messages dans le **runtime ORPHEUS** que tu as généré depuis ton jeu (`python scripts/runtime.py build`, dans le dépôt d'ORPHEUS) ; ces fichiers ne sont jamais dans ce dépôt.
+
+```sh
+promethee --connect 127.0.0.1 --name Joueur
+```
+
+ou, dans `promethee.toml` :
+
+```toml
+[server]
+address = "127.0.0.1"                 # lobby ORPHEUS ; port 3724 par défaut
+name = "Joueur"                       # vide : compte local par défaut (même machine)
+runtime = 'C:\chemin\runtime-104319'  # vide : variable ORPHEUS_RUNTIME_DIR
+```
+
+Étapes, visibles dans le journal et le titre de la fenêtre : lobby joint, connexion, Practice Range demandée, passation de partie, lien UDP ouvert, map à charger. Ensuite le lien est entretenu (ACK) tant que le jeu tourne. Le contenu du monde (entités, StateScript) est reçu mais **pas encore décodé** : le client affiche toujours le héros choisi, pas la map. Pas encore dans le navigateur, qui ne peut ouvrir ni TCP ni UDP (il faudra une passerelle WebSocket/WebTransport).
+
 ## Prérequis
 
 - **Rust 1.97.1** ou plus récent (minimum de Bevy 0.20).
@@ -127,6 +146,8 @@ Le client embarque le SPIR-V (bureau) et le WGSL (navigateur). Les autres traduc
 | Client, crates, outils Rust, scripts | [MIT](LICENSE) |
 | `tooling/blender/` (add-on Blender) | [GPL-3.0-or-later](tooling/blender/LICENSE), imposée par l'API de Blender |
 
-Chaque fichier source porte son identifiant SPDX (`SPDX-License-Identifier`). Le client ne dépend jamais du code GPL. Voir [`tooling/`](tooling/) pour la chaîne d'assets.
+Chaque fichier source porte son identifiant SPDX (`SPDX-License-Identifier`). Le client ne dépend jamais du code GPL.
+
+Le protocole réseau s'appuie sur la crate `orpheus-wire` d'[ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT, © 2026 Arlecchino, © 2026 leafall903 et les contributeurs d'ORPHEUS), figée à un commit dans `Cargo.toml` ; la lecture du canal de messages de partie (`crates/client-net/src/orpheus/channel.rs`) en est portée. Voir [`tooling/`](tooling/) pour la chaîne d'assets.
 
 Overwatch et ses assets appartiennent à leurs ayants droit ; ce projet n'est ni affilié à Blizzard Entertainment ni approuvé par elle.

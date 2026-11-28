@@ -13,6 +13,8 @@ mod cli;
 mod config;
 mod diagnostics;
 mod frame_limit;
+#[cfg(not(target_arch = "wasm32"))]
+mod network;
 mod viewer;
 
 use std::sync::Arc;
@@ -118,6 +120,10 @@ fn main() {
     .insert_resource(ContentLibrary(library))
     .add_systems(Startup, (log_startup_notes, spawn_camera));
     recovery::install(&mut app, wgpu_settings);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(session) = session_config(&options, &config) {
+        app.add_plugins(network::NetworkPlugin { config: session });
+    }
     if let Some(mesh) = shown {
         app.add_plugins(viewer::ViewerPlugin { mesh });
     }
@@ -141,6 +147,42 @@ fn choose_backends(
     Ok(match config.graphics.backend()? {
         Some(choice) => choice.backends(),
         None => backend::platform_default(),
+    })
+}
+
+/// Réglages de connexion, ou `None` hors ligne. Problèmes signalés sur la console
+/// (le journal n'existe pas encore).
+#[cfg(not(target_arch = "wasm32"))]
+fn session_config(
+    options: &cli::Options,
+    config: &Config,
+) -> Option<client_net::orpheus::session::SessionConfig> {
+    let address = options.connect.as_deref().unwrap_or(&config.server.address);
+    if address.trim().is_empty() {
+        return None;
+    }
+    let runtime = if config.server.runtime.as_os_str().is_empty() {
+        std::env::var_os("ORPHEUS_RUNTIME_DIR").map(std::path::PathBuf::from)
+    } else {
+        Some(match config::exe_dir() {
+            Some(base) if config.server.runtime.is_relative() => base.join(&config.server.runtime),
+            _ => config.server.runtime.clone(),
+        })
+    };
+    let Some(runtime) = runtime else {
+        eprintln!(
+            "promethee : connexion à {address} impossible sans runtime ORPHEUS \
+             ([server] runtime dans promethee.toml, ou ORPHEUS_RUNTIME_DIR)"
+        );
+        return None;
+    };
+    Some(client_net::orpheus::session::SessionConfig {
+        lobby: config::with_default_port(address),
+        name: options
+            .name
+            .clone()
+            .unwrap_or_else(|| config.server.name.clone()),
+        runtime,
     })
 }
 
