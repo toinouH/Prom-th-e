@@ -30,6 +30,8 @@ const MAP_LOADED: u32 = 21602;
 const PING: u32 = 21610;
 const SILENCE: Duration = Duration::from_secs(10);
 const RESEND: Duration = Duration::from_millis(250);
+/// Frames envoyées au plus d'un coup pour rattraper un retard.
+const MAX_BURST: u32 = 8;
 
 struct Outgoing {
     sequence: u32,
@@ -135,12 +137,13 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
                 ) => {}
             Err(_) => {}
         }
+        // Frames dues : on rattrape les ticks en retard (les minuteries de
+        // Windows sont grossières, ~15 ms), au plus MAX_BURST d'un coup.
         let tick = shared.config.tick;
-        if Instant::now() >= next_tick {
+        let mut burst = 0;
+        while Instant::now() >= next_tick && burst < MAX_BURST {
             next_tick += tick;
-            if next_tick < Instant::now() {
-                next_tick = Instant::now() + tick; // retard : on ne rattrape pas
-            }
+            burst += 1;
             peers.retain(|&connection, peer| {
                 if peer.heard.elapsed() > SILENCE {
                     shared.step(Step::GameClosed {
@@ -157,6 +160,12 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
                 true
             });
         }
+        if Instant::now() >= next_tick {
+            next_tick = Instant::now() + tick; // trop en retard : on repart d'ici
+        }
+        // Attente des paquets jusqu'à la prochaine frame, pas au-delà.
+        let wait = next_tick.saturating_duration_since(Instant::now());
+        let _ = socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
     }
 }
 
