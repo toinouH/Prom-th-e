@@ -112,9 +112,14 @@ jobs:
           mkdir -p snapshot
           cp "target/release/${{ matrix.binary }}" crates/client/promethee.toml README.md LICENSE snapshot/
           if [ "$RUNNER_OS" = "Windows" ]; then cp scripts/windows/lancer-promethee.bat snapshot/; fi
+          # Outils de contenu, livrés avec le jeu pour convertir ses propres exports.
+          ext=""; if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
+          cargo build --release --locked -p promethee-pack -p promethee-import
+          mkdir -p snapshot/tools
+          cp "target/release/promethee-pack${ext}" "target/release/promethee-import${ext}" snapshot/tools/
           # Dossier de contenu, avec le mannequin de test empaqueté par promethee-pack.
           cp -r crates/client/resources snapshot/resources
-          cargo run --release --locked -p promethee-pack -- \
+          "snapshot/tools/promethee-pack${ext}" \
             --kind hero --name mannequin --out snapshot/resources assets/test/mannequin/mannequin.glb
 
       - name: Publier le snapshot

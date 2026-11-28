@@ -8,11 +8,17 @@ resources/
   maps/<nom>/manifest.json, ...
 ```
 
-Les paquets se créent avec `promethee-pack` :
+Les paquets se créent avec les outils du dossier `tools/`, lancés depuis le dossier du jeu :
 
 ```sh
-promethee-pack --kind hero --name <nom> --out resources <modèle.glb>
+# Un modèle glTF (.glb), par exemple créé dans Blender
+tools/promethee-pack --kind hero --name <nom> --out resources <modèle.glb>
+
+# Un modèle exporté par DataTool (.owmdl) depuis ta propre installation
+tools/promethee-import --kind hero --name <nom> --out resources <modèle.owmdl>
 ```
+
+Sous Windows : `tools\promethee-import.exe ...`. Avec `--glb <sortie.glb>` au lieu de `--kind/--name/--out`, `promethee-import` écrit seulement le glTF, pour l'ouvrir dans un visualiseur.
 
 Au démarrage, le client vérifie chaque paquet et ignore ceux qui sont invalides en le signalant dans le journal. L'emplacement de ce dossier se règle dans `promethee.toml` (`[assets] dir`).
 
