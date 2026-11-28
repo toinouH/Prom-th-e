@@ -138,6 +138,9 @@ impl Connection<'_> {
 }
 
 fn session(mut stream: TcpStream, peer: SocketAddr, shared: &Shared) -> io::Result<()> {
+    // Sous Windows et macOS, la connexion acceptée hérite du mode non bloquant
+    // de la socket d'écoute ; la session utilise des lectures bloquantes avec délai.
+    stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let connection = {
