@@ -10,7 +10,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseSc
 use bevy::math::Vec3;
 use bevy::prelude::*;
 use client_assets::model::ModelMesh;
-use client_render::{ModelCamera, ShownModel};
+use client_render::ModelCamera;
 
 /// Vitesse de la rotation automatique, en radians par seconde.
 const AUTO_SPIN: f32 = 0.35;
@@ -26,11 +26,16 @@ pub struct ViewerPlugin {
 impl Plugin for ViewerPlugin {
     fn build(&self, app: &mut App) {
         let (center, radius) = self.mesh.bounding_sphere();
-        app.insert_resource(ShownModel(Some(self.mesh.clone())))
+        app.insert_resource(PreviewHero(self.mesh.clone()))
             .insert_resource(Orbit::new(Vec3::from(center), radius))
             .add_systems(Update, orbit);
     }
 }
+
+/// Héros de la visionneuse, affiché à l'origine (la scène est construite par
+/// la simulation, avec les entités répliquées).
+#[derive(Resource, Clone)]
+pub struct PreviewHero(pub Arc<ModelMesh>);
 
 /// Position de la caméra autour du modèle.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]

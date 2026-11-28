@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Passe d'affichage d'un modèle (héros ou map) avec le shader `model.slang`.
 //!
-//! Le jeu choisit le modèle ([`ShownModel`]) et le point de vue
-//! ([`ModelCamera`]) ; la passe téléverse le maillage quand il change,
-//! calcule la projection selon la taille de chaque vue et dessine avec un
-//! tampon de profondeur à elle. Comme le triangle, elle s'insère dans
+//! Le jeu décrit la scène ([`ModelScene`] : des instances, chacune un
+//! maillage et une matrice) et le point de vue ([`ModelCamera`]). La passe
+//! téléverse chaque maillage une fois (gardé tant qu'une instance l'utilise),
+//! regroupe les instances par maillage, calcule la projection selon la taille
+//! de chaque vue et dessine avec un tampon de profondeur à elle. Comme le triangle, elle s'insère dans
 //! `Core2d` après la passe principale, sans aucun pipeline de matériaux Bevy.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::core_pipeline::{Core2d, Core2dSystems};
@@ -37,11 +39,33 @@ const _: () = assert!(model::frame::GROUP == 0);
 /// Format du tampon de profondeur de la passe.
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
-/// Modèle à afficher. `None` : la passe ne dessine rien (et le triangle de
+/// Un modèle placé dans la scène.
+#[derive(Clone, Debug)]
+pub struct ModelInstance {
+    pub mesh: Arc<ModelMesh>,
+    /// Repère du modèle → repère du monde (rotation et translation).
+    pub transform: Mat4,
+}
+
+/// Scène à afficher. Vide : la passe ne dessine rien (et le triangle de
 /// démonstration reprend sa place).
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
-pub struct ShownModel(pub Option<Arc<ModelMesh>>);
+pub struct ModelScene {
+    pub instances: Vec<ModelInstance>,
+}
+
+impl ModelScene {
+    /// Un seul modèle, à l'origine.
+    pub fn single(mesh: Arc<ModelMesh>) -> Self {
+        Self {
+            instances: vec![ModelInstance {
+                mesh,
+                transform: Mat4::IDENTITY,
+            }],
+        }
+    }
+}
 
 /// Point de vue sur le modèle, dans le repère du modèle (Y vers le haut).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, ExtractResource)]
@@ -93,10 +117,10 @@ impl ModelCamera {
 struct ModelShader(Handle<Shader>);
 
 pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
-    app.init_resource::<ShownModel>()
+    app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
         .add_plugins((
-            ExtractResourcePlugin::<ShownModel>::default(),
+            ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
         ));
 
@@ -130,15 +154,23 @@ struct ModelPipeline {
     shader: Handle<Shader>,
     uniform: Buffer,
     bind_group: Option<BindGroup>,
-    mesh: Option<GpuMesh>,
+    /// Maillages téléversés, par adresse de leur `Arc`.
+    meshes: HashMap<usize, GpuMesh>,
+    instances: Option<Buffer>,
+    /// Lots de la frame : maillage et plage d'instances.
+    batches: Vec<(usize, std::ops::Range<u32>)>,
 }
 
 struct GpuMesh {
-    source: Arc<ModelMesh>,
+    /// Garde l'`Arc` vivant : son adresse sert de clé.
+    _source: Arc<ModelMesh>,
     vertices: Buffer,
     indices: Buffer,
     index_count: u32,
 }
+
+/// Taille d'une instance : une matrice 4×4 de `f32`.
+const INSTANCE_SIZE: u64 = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ModelKey {
@@ -184,7 +216,9 @@ fn init_model_pipeline(
         shader: shader.0.clone(),
         uniform,
         bind_group: None,
-        mesh: None,
+        meshes: HashMap::new(),
+        instances: None,
+        batches: Vec::new(),
     });
 }
 
@@ -216,11 +250,24 @@ impl SpecializedRenderPipeline for ModelPipeline {
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some(vertex.name.into()),
-                buffers: vec![VertexBufferLayout {
-                    array_stride: Vertex::SIZE as u64,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: vec![attribute(0, 0), attribute(1, 12), attribute(2, 24)],
-                }],
+                buffers: vec![
+                    VertexBufferLayout {
+                        array_stride: Vertex::SIZE as u64,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: vec![attribute(0, 0), attribute(1, 12), attribute(2, 24)],
+                    },
+                    VertexBufferLayout {
+                        array_stride: INSTANCE_SIZE,
+                        step_mode: VertexStepMode::Instance,
+                        attributes: (0..4)
+                            .map(|column| VertexAttribute {
+                                format: VertexFormat::Float32x4,
+                                offset: u64::from(column) * 16,
+                                shader_location: 3 + column,
+                            })
+                            .collect(),
+                    },
+                ],
                 ..default()
             },
             fragment: Some(FragmentState {
@@ -254,41 +301,86 @@ impl SpecializedRenderPipeline for ModelPipeline {
     }
 }
 
+/// Téléverse les maillages nouveaux, libère ceux qui ne servent plus, écrit
+/// les instances regroupées par maillage.
+fn upload_scene(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    pipeline: &mut ModelPipeline,
+    scene: &ModelScene,
+) {
+    let key = |mesh: &Arc<ModelMesh>| Arc::as_ptr(mesh) as usize;
+    pipeline
+        .meshes
+        .retain(|address, _| scene.instances.iter().any(|i| key(&i.mesh) == *address));
+    for instance in &scene.instances {
+        let mesh = &instance.mesh;
+        pipeline.meshes.entry(key(mesh)).or_insert_with(|| GpuMesh {
+            _source: mesh.clone(),
+            vertices: device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("model_vertices"),
+                contents: &mesh.vertex_bytes(),
+                usage: BufferUsages::VERTEX,
+            }),
+            indices: device.create_buffer_with_data(&BufferInitDescriptor {
+                label: Some("model_indices"),
+                contents: &mesh.index_bytes(),
+                usage: BufferUsages::INDEX,
+            }),
+            index_count: mesh.indices.len() as u32,
+        });
+    }
+
+    // Instances triées par maillage : un appel de dessin par maillage.
+    let mut sorted: Vec<&ModelInstance> = scene.instances.iter().collect();
+    sorted.sort_by_key(|instance| key(&instance.mesh));
+    pipeline.batches.clear();
+    let mut bytes = Vec::with_capacity(sorted.len() * INSTANCE_SIZE as usize);
+    for (index, instance) in sorted.iter().enumerate() {
+        let index = index as u32;
+        let address = key(&instance.mesh);
+        match pipeline.batches.last_mut() {
+            Some((last, range)) if *last == address => range.end = index + 1,
+            _ => pipeline.batches.push((address, index..index + 1)),
+        }
+        for value in instance.transform.to_cols_array() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    if bytes.is_empty() {
+        return;
+    }
+    let needed = bytes.len() as u64;
+    if pipeline
+        .instances
+        .as_ref()
+        .is_none_or(|buffer| buffer.size() < needed)
+    {
+        pipeline.instances = Some(device.create_buffer(&BufferDescriptor {
+            label: Some("model_instances"),
+            size: needed.next_power_of_two().max(INSTANCE_SIZE * 16),
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+    }
+    if let Some(buffer) = &pipeline.instances {
+        queue.write_buffer(buffer, 0, &bytes);
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "système de préparation Bevy")]
 fn prepare_model(
     mut commands: Commands,
     device: Res<RenderDevice>,
     pipeline_cache: Res<PipelineCache>,
     mut pipelines: ResMut<SpecializedRenderPipelines<ModelPipeline>>,
     mut pipeline: ResMut<ModelPipeline>,
-    shown: Res<ShownModel>,
+    queue: Res<RenderQueue>,
+    scene: Res<ModelScene>,
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
-    // Maillage : téléversé quand le jeu en change, libéré quand il n'y en a plus.
-    match &shown.0 {
-        None => pipeline.mesh = None,
-        Some(mesh)
-            if pipeline
-                .mesh
-                .as_ref()
-                .is_some_and(|gpu| Arc::ptr_eq(&gpu.source, mesh)) => {}
-        Some(mesh) => {
-            pipeline.mesh = Some(GpuMesh {
-                source: mesh.clone(),
-                vertices: device.create_buffer_with_data(&BufferInitDescriptor {
-                    label: Some("model_vertices"),
-                    contents: &mesh.vertex_bytes(),
-                    usage: BufferUsages::VERTEX,
-                }),
-                indices: device.create_buffer_with_data(&BufferInitDescriptor {
-                    label: Some("model_indices"),
-                    contents: &mesh.index_bytes(),
-                    usage: BufferUsages::INDEX,
-                }),
-                index_count: mesh.indices.len() as u32,
-            });
-        }
-    }
-    if pipeline.mesh.is_none() {
+    upload_scene(&device, &queue, &mut pipeline, &scene);
+    if pipeline.batches.is_empty() {
         return;
     }
     if pipeline.bind_group.is_none() {
@@ -342,9 +434,12 @@ fn draw_model(
     mut ctx: RenderContext,
 ) {
     let (target, model_view) = view.into_inner();
-    let (Some(mesh), Some(bind_group)) = (&pipeline.mesh, &pipeline.bind_group) else {
+    let (Some(instances), Some(bind_group)) = (&pipeline.instances, &pipeline.bind_group) else {
         return;
     };
+    if pipeline.batches.is_empty() {
+        return;
+    }
     let Some(render_pipeline) = pipeline_cache.get_render_pipeline(model_view.pipeline) else {
         return; // pipeline encore en compilation
     };
@@ -384,7 +479,13 @@ fn draw_model(
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-    pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
-    pass.set_index_buffer((*mesh.indices).slice(..), IndexFormat::Uint32);
-    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+    pass.set_vertex_buffer(1, (**instances).slice(..));
+    for (address, range) in &pipeline.batches {
+        let Some(mesh) = pipeline.meshes.get(address) else {
+            continue;
+        };
+        pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
+        pass.set_index_buffer((*mesh.indices).slice(..), IndexFormat::Uint32);
+        pass.draw_indexed(0..mesh.index_count, 0, range.clone());
+    }
 }

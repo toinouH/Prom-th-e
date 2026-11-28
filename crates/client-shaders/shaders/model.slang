@@ -23,6 +23,11 @@ struct VertexInput
     [[vk::location(0)]] float3 position : POSITION;
     [[vk::location(1)]] float3 normal : NORMAL;
     [[vk::location(2)]] float3 color : COLOR;
+    // Par instance : matrice modèle en colonnes (sans échelle non uniforme).
+    [[vk::location(3)]] float4 modelCol0 : MODEL0;
+    [[vk::location(4)]] float4 modelCol1 : MODEL1;
+    [[vk::location(5)]] float4 modelCol2 : MODEL2;
+    [[vk::location(6)]] float4 modelCol3 : MODEL3;
 };
 
 struct VertexOutput
@@ -36,11 +41,17 @@ struct VertexOutput
 VertexOutput vertexMain(VertexInput input)
 {
     VertexOutput output;
-    output.position = frame.viewProjCol0 * input.position.x
-        + frame.viewProjCol1 * input.position.y
-        + frame.viewProjCol2 * input.position.z
-        + frame.viewProjCol3;
-    output.normal = input.normal;
+    float4 world = input.modelCol0 * input.position.x
+        + input.modelCol1 * input.position.y
+        + input.modelCol2 * input.position.z
+        + input.modelCol3;
+    output.position = frame.viewProjCol0 * world.x
+        + frame.viewProjCol1 * world.y
+        + frame.viewProjCol2 * world.z
+        + frame.viewProjCol3 * world.w;
+    output.normal = input.modelCol0.xyz * input.normal.x
+        + input.modelCol1.xyz * input.normal.y
+        + input.modelCol2.xyz * input.normal.z;
     output.color = input.color;
     return output;
 }

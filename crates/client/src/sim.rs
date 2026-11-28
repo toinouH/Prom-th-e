@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: MIT
+//! Simulation à pas fixe et entités répliquées.
+//!
+//! - Les événements de jeu du réseau ([`GameEvent`]) attendent dans
+//!   [`GameInbox`] ; la simulation les applique dans `FixedUpdate`, au pas
+//!   annoncé par le serveur (62,5 Hz avec ORPHEUS).
+//! - Rattrapage plafonné : après un gel (fenêtre déplacée, PC à la peine), on
+//!   ne rejoue pas plus de [`MAX_CATCH_UP`] pas d'un coup ; on sacrifie des
+//!   images, pas la stabilité de la simulation.
+//! - Le rendu (`Update`) interpole chaque entité entre ses états reçus, un peu
+//!   dans le passé ([`INTERPOLATION_DELAY`] pas), à n'importe quel rythme
+//!   d'affichage.
+//! - La scène affichée ([`ModelScene`]) réunit le héros de la visionneuse et
+//!   les entités, avec le modèle de leur héros (skin de base).
+//!
+//! Pas encore de prédiction du joueur local ni de dilatation du temps : elles
+//! viendront avec l'envoi des commandes (voir l'issue n° 2).
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bevy::math::{Mat4, Quat, Vec3};
+use bevy::prelude::*;
+use client_assets::library::Category;
+use client_assets::model::{self, ModelMesh};
+use client_net::game::{Appearance, EntityId, EntityState, GameEvent, LEGACY_TICK};
+use client_render::{ModelInstance, ModelScene};
+
+use crate::ContentLibrary;
+use crate::viewer::{Orbit, PreviewHero};
+
+/// Pas rejoués au plus en une image.
+pub const MAX_CATCH_UP: u32 = 4;
+/// Retard de l'interpolation, en pas : de quoi absorber un paquet perdu.
+pub const INTERPOLATION_DELAY: f64 = 2.0;
+/// États gardés par entité.
+pub const HISTORY: usize = 64;
+/// Au-delà du dernier état reçu, on prolonge au plus d'un pas, puis on attend.
+pub const MAX_EXTRAPOLATION: f64 = 1.0;
+
+/// Événements de jeu reçus, pas encore appliqués par la simulation.
+#[derive(Resource, Default)]
+pub struct GameInbox(pub Vec<GameEvent>);
+
+/// Entité répliquée depuis le serveur.
+#[derive(Component, Debug)]
+pub struct NetEntity {
+    pub id: EntityId,
+    pub appearance: Appearance,
+    /// États reçus, par tick croissant.
+    pub history: VecDeque<(u32, EntityState)>,
+}
+
+impl NetEntity {
+    fn record(&mut self, tick: u32, state: EntityState) {
+        // Paquets dans le désordre : on insère à sa place, sans doublon.
+        let at = self.history.partition_point(|(t, _)| *t < tick);
+        if self.history.get(at).is_some_and(|(t, _)| *t == tick) {
+            return;
+        }
+        self.history.insert(at, (tick, state));
+        while self.history.len() > HISTORY {
+            self.history.pop_front();
+        }
+    }
+}
+
+/// Correspondance entre l'horloge locale et les ticks du serveur.
+///
+/// On retient le plus petit décalage observé (temps local − tick × pas) :
+/// c'est celui des paquets arrivés le plus vite, donc le moins bruité. Il se
+/// relâche lentement pour suivre une latence qui augmente.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub struct ServerClock {
+    pub tick: Duration,
+    offset: Option<f64>,
+    last_sample: f64,
+}
+
+impl Default for ServerClock {
+    fn default() -> Self {
+        Self {
+            tick: LEGACY_TICK,
+            offset: None,
+            last_sample: 0.0,
+        }
+    }
+}
+
+/// Relâchement du décalage, en secondes par seconde.
+const OFFSET_RELAX: f64 = 0.002;
+
+impl ServerClock {
+    /// Un état du tick `tick` arrive à l'instant local `now` (secondes).
+    pub fn observe(&mut self, tick: u32, now: f64) {
+        let sample = now - f64::from(tick) * self.tick.as_secs_f64();
+        let relaxed = self
+            .offset
+            .map(|offset| offset + (now - self.last_sample).max(0.0) * OFFSET_RELAX);
+        self.offset = Some(relaxed.map_or(sample, |relaxed| relaxed.min(sample)));
+        self.last_sample = now;
+    }
+
+    /// Tick (fractionnaire) du serveur à l'instant local `now`.
+    pub fn server_tick(&self, now: f64) -> Option<f64> {
+        Some((now - self.offset?) / self.tick.as_secs_f64())
+    }
+
+    /// Change de pas ; l'ancien décalage ne vaut plus.
+    pub fn set_tick(&mut self, tick: Duration) {
+        if tick != self.tick {
+            self.tick = tick;
+            self.offset = None;
+        }
+    }
+}
+
+/// État interpolé au tick `at` ; maintient le dernier état au-delà de
+/// [`MAX_EXTRAPOLATION`] pas.
+pub fn interpolate(history: &VecDeque<(u32, EntityState)>, at: f64) -> Option<EntityState> {
+    let (first_tick, first) = *history.front()?;
+    if at <= f64::from(first_tick) {
+        return Some(first);
+    }
+    let after = history.partition_point(|(t, _)| f64::from(*t) <= at);
+    if after == history.len() {
+        // Plus récent que tout : on prolonge le dernier mouvement, un peu.
+        let (last_tick, last) = history[history.len() - 1];
+        let Some(&(previous_tick, previous)) = history.get(history.len().wrapping_sub(2)) else {
+            return Some(last);
+        };
+        let ahead = (at - f64::from(last_tick)).min(MAX_EXTRAPOLATION);
+        let span = f64::from(last_tick - previous_tick);
+        return Some(blend(previous, last, (1.0 + ahead / span) as f32));
+    }
+    let (before_tick, before) = history[after - 1];
+    let (next_tick, next) = history[after];
+    let t = (at - f64::from(before_tick)) / f64::from(next_tick - before_tick);
+    Some(blend(before, next, t as f32))
+}
+
+fn blend(from: EntityState, to: EntityState, t: f32) -> EntityState {
+    let a = Vec3::from(from.position);
+    let b = Vec3::from(to.position);
+    // Lacet par le plus court chemin.
+    let mut turn = (to.yaw - from.yaw) % std::f32::consts::TAU;
+    if turn > std::f32::consts::PI {
+        turn -= std::f32::consts::TAU;
+    } else if turn < -std::f32::consts::PI {
+        turn += std::f32::consts::TAU;
+    }
+    EntityState {
+        position: a.lerp(b, t).into(),
+        yaw: from.yaw + turn * t,
+    }
+}
+
+/// Matrice d'affichage d'un état.
+pub fn transform(state: &EntityState) -> Mat4 {
+    Mat4::from_rotation_translation(Quat::from_rotation_y(state.yaw), state.position.into())
+}
+
+/// Maillages des héros, chargés à la demande depuis `resources/heroes/`.
+#[derive(Resource, Default)]
+struct HeroMeshes(HashMap<String, Option<Arc<ModelMesh>>>);
+
+pub struct SimulationPlugin;
+
+impl Plugin for SimulationPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GameInbox>()
+            .init_resource::<ModelScene>()
+            .init_resource::<ServerClock>()
+            .init_resource::<HeroMeshes>()
+            .insert_resource(Time::<Fixed>::from_duration(LEGACY_TICK))
+            .add_systems(Startup, cap_catch_up)
+            .add_systems(FixedUpdate, apply_game_events)
+            .add_systems(Update, (interpolate_entities, build_scene).chain());
+    }
+}
+
+fn cap_catch_up(mut time: ResMut<Time<Virtual>>, fixed: Res<Time<Fixed>>) {
+    time.set_max_delta(fixed.timestep() * MAX_CATCH_UP);
+}
+
+#[expect(clippy::too_many_arguments, reason = "système Bevy")]
+fn apply_game_events(
+    mut commands: Commands,
+    mut inbox: ResMut<GameInbox>,
+    mut clock: ResMut<ServerClock>,
+    mut fixed: ResMut<Time<Fixed>>,
+    mut virtual_time: ResMut<Time<Virtual>>,
+    real: Res<Time<Real>>,
+    mut entities: Query<(Entity, &mut NetEntity)>,
+    mut index: Local<HashMap<EntityId, Entity>>,
+) {
+    let now = real.elapsed_secs_f64();
+    // Entités apparues dans ce lot : créées à la fin, pour que leurs premiers
+    // déplacements (dans le même lot) ne soient pas perdus.
+    let mut fresh: HashMap<EntityId, NetEntity> = HashMap::new();
+    for event in inbox.0.drain(..) {
+        match event {
+            GameEvent::SimulationRate { tick } => {
+                if fixed.timestep() != tick {
+                    info!(
+                        "simulation : pas de {:.2} ms ({:.1} Hz)",
+                        tick.as_secs_f64() * 1000.0,
+                        1.0 / tick.as_secs_f64()
+                    );
+                    fixed.set_timestep(tick);
+                    virtual_time.set_max_delta(tick * MAX_CATCH_UP);
+                }
+                clock.set_tick(tick);
+            }
+            GameEvent::MapLoad { map } => info!("simulation : map {map:016X}"),
+            GameEvent::EntitySpawned { id, appearance } => {
+                if let Some(net) = fresh.get_mut(&id) {
+                    net.appearance = appearance;
+                } else if let Some(&entity) = index.get(&id) {
+                    if let Ok((_, mut net)) = entities.get_mut(entity) {
+                        net.appearance = appearance;
+                    }
+                } else {
+                    fresh.insert(
+                        id,
+                        NetEntity {
+                            id,
+                            appearance,
+                            history: VecDeque::new(),
+                        },
+                    );
+                }
+            }
+            GameEvent::EntityMoved { id, tick, state } => {
+                clock.observe(tick, now);
+                if let Some(net) = fresh.get_mut(&id) {
+                    net.record(tick, state);
+                } else if let Some(&entity) = index.get(&id)
+                    && let Ok((_, mut net)) = entities.get_mut(entity)
+                {
+                    net.record(tick, state);
+                }
+            }
+            GameEvent::EntityDespawned { id } => {
+                if fresh.remove(&id).is_none()
+                    && let Some(entity) = index.remove(&id)
+                {
+                    commands.entity(entity).despawn();
+                }
+            }
+        }
+    }
+    for (id, net) in fresh {
+        info!(
+            "simulation : entité {} apparue (héros « {} », skin {:?})",
+            net.id, net.appearance.hero, net.appearance.skin
+        );
+        index.insert(id, commands.spawn(net).id());
+    }
+}
+
+/// Position affichée de chaque entité.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct Shown(pub EntityState);
+
+fn interpolate_entities(
+    mut commands: Commands,
+    clock: Res<ServerClock>,
+    real: Res<Time<Real>>,
+    entities: Query<(Entity, &NetEntity)>,
+) {
+    let Some(now) = clock.server_tick(real.elapsed_secs_f64()) else {
+        return;
+    };
+    let at = now - INTERPOLATION_DELAY;
+    for (entity, net) in &entities {
+        if let Some(state) = interpolate(&net.history, at) {
+            commands.entity(entity).insert(Shown(state));
+        }
+    }
+}
+
+fn build_scene(
+    library: Option<Res<ContentLibrary>>,
+    preview: Option<Res<PreviewHero>>,
+    mut meshes: ResMut<HeroMeshes>,
+    mut scene: ResMut<ModelScene>,
+    mut orbit: Option<ResMut<Orbit>>,
+    entities: Query<(&NetEntity, &Shown)>,
+) {
+    let mut instances = Vec::new();
+    if let Some(preview) = &preview {
+        instances.push(ModelInstance {
+            mesh: preview.0.clone(),
+            transform: Mat4::IDENTITY,
+        });
+    }
+    let mut reach: f32 = 0.0;
+    for (net, shown) in &entities {
+        let hero = &net.appearance.hero;
+        let mesh = meshes
+            .0
+            .entry(hero.clone())
+            .or_insert_with(|| load_hero(library.as_deref(), hero))
+            .clone()
+            .or_else(|| preview.as_ref().map(|p| p.0.clone()));
+        let Some(mesh) = mesh else {
+            continue;
+        };
+        reach = reach.max(Vec3::from(shown.0.position).length() + mesh.bounding_sphere().1);
+        instances.push(ModelInstance {
+            mesh,
+            transform: transform(&shown.0),
+        });
+    }
+    // La caméra recule pour garder les entités dans le cadre.
+    if let Some(orbit) = orbit.as_mut()
+        && reach > orbit.radius
+    {
+        orbit.radius = reach;
+    }
+    if scene.instances.len() != instances.len()
+        || scene
+            .instances
+            .iter()
+            .zip(&instances)
+            .any(|(a, b)| a.transform != b.transform || !Arc::ptr_eq(&a.mesh, &b.mesh))
+    {
+        scene.instances = instances;
+    }
+}
+
+fn load_hero(library: Option<&ContentLibrary>, name: &str) -> Option<Arc<ModelMesh>> {
+    let package = library?.0.of(Category::Hero).find(|p| p.name == name)?;
+    let path = package.file(model::MODEL_FILE);
+    match std::fs::read(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| model::load_glb(&bytes).map_err(|e| e.to_string()))
+    {
+        Ok(mesh) => {
+            info!("simulation : modèle du héros « {name} » chargé");
+            Some(Arc::new(mesh))
+        }
+        Err(error) => {
+            warn!("simulation : {} illisible : {error}", path.display());
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f32, yaw: f32) -> EntityState {
+        EntityState {
+            position: [x, 0.0, 0.0],
+            yaw,
+        }
+    }
+
+    #[test]
+    fn interpolates_between_ticks_and_extrapolates_one_tick_at_most() {
+        let history: VecDeque<_> = [(10, at(0.0, 0.0)), (12, at(2.0, 0.0))].into();
+        assert_eq!(interpolate(&history, 5.0), Some(at(0.0, 0.0)));
+        assert_eq!(interpolate(&history, 11.0), Some(at(1.0, 0.0)));
+        assert_eq!(interpolate(&history, 12.5).unwrap().position[0], 2.5);
+        // Au-delà d'un pas, on n'invente plus rien.
+        assert_eq!(interpolate(&history, 20.0).unwrap().position[0], 3.0);
+        assert_eq!(interpolate(&VecDeque::new(), 1.0), None);
+    }
+
+    #[test]
+    fn yaw_takes_the_short_way_round() {
+        let history: VecDeque<_> = [(0, at(0.0, 3.0)), (2, at(0.0, -3.0))].into();
+        let middle = interpolate(&history, 1.0).unwrap().yaw;
+        // 3 → −3 rad : par π, pas par 0.
+        assert!((middle.rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs() < 0.01);
+    }
+
+    #[test]
+    fn history_is_ordered_deduplicated_and_bounded() {
+        let mut entity = NetEntity {
+            id: 1,
+            appearance: Appearance {
+                hero: "mannequin".into(),
+                skin: None,
+            },
+            history: VecDeque::new(),
+        };
+        for tick in [3, 1, 2, 2, 5] {
+            entity.record(tick, at(tick as f32, 0.0));
+        }
+        let ticks: Vec<u32> = entity.history.iter().map(|(t, _)| *t).collect();
+        assert_eq!(ticks, [1, 2, 3, 5]);
+        for tick in 10..200 {
+            entity.record(tick, at(0.0, 0.0));
+        }
+        assert_eq!(entity.history.len(), HISTORY);
+    }
+
+    #[test]
+    fn clock_follows_the_fastest_packets_and_relaxes() {
+        let mut clock = ServerClock::default();
+        assert_eq!(clock.server_tick(1.0), None);
+        // Tick 100 à 2,0 s, puis un paquet en retard de 30 ms.
+        clock.observe(100, 2.0);
+        clock.observe(101, 2.016 + 0.030);
+        let tick = clock.server_tick(2.032).unwrap();
+        // Le paquet en retard est ignoré ; seul le relâchement (2 ms/s) décale un peu.
+        assert!((tick - 102.0).abs() < 0.01, "{tick}");
+        // Changer de pas remet l'horloge à zéro.
+        clock.set_tick(Duration::from_millis(8));
+        assert_eq!(clock.server_tick(3.0), None);
+    }
+
+    /// Bout en bout dans Bevy (sans rendu) : événements → entité → scène interpolée.
+    #[test]
+    fn replicated_entity_reaches_the_scene() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(SimulationPlugin)
+            .insert_resource(PreviewHero(Arc::new(ModelMesh::default())));
+        let mut events = vec![
+            GameEvent::SimulationRate {
+                tick: Duration::from_millis(8),
+            },
+            GameEvent::EntitySpawned {
+                id: 7,
+                appearance: Appearance {
+                    hero: "inconnu".into(),
+                    skin: Some(3),
+                },
+            },
+        ];
+        events.extend((0..=10).map(|tick| GameEvent::EntityMoved {
+            id: 7,
+            tick,
+            state: at(tick as f32 * 0.1, 0.0),
+        }));
+        app.world_mut().resource_mut::<GameInbox>().0 = events;
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(20));
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Time<Fixed>>().timestep(),
+            Duration::from_millis(8),
+            "pas annoncé appliqué"
+        );
+        let scene = app.world().resource::<ModelScene>();
+        assert_eq!(scene.instances.len(), 2, "héros de la visionneuse + entité");
+        // Héros inconnu : modèle de la visionneuse à la place ; position
+        // interpolée dans le passé, entre les états reçus.
+        let x = scene.instances[1].transform.w_axis.x;
+        assert!((0.0..=1.1).contains(&x), "x = {x}");
+        let net = app
+            .world_mut()
+            .query::<&NetEntity>()
+            .single(app.world())
+            .expect("une entité");
+        assert_eq!(net.appearance.skin, Some(3), "skin conservé");
+        assert_eq!(net.history.len(), 11);
+    }
+
+    #[test]
+    fn transform_turns_and_places() {
+        let matrix = transform(&EntityState {
+            position: [1.0, 0.0, 2.0],
+            yaw: std::f32::consts::FRAC_PI_2,
+        });
+        let front = matrix.transform_vector3(Vec3::Z);
+        assert!((front - Vec3::X).length() < 1e-6, "{front}");
+        assert_eq!(
+            matrix.transform_point3(Vec3::ZERO),
+            Vec3::new(1.0, 0.0, 2.0)
+        );
+    }
+}

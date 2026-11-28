@@ -20,7 +20,7 @@ use bevy::shader::Shader;
 use client_shaders::{MODEL, TRIANGLE};
 
 pub use backend::GraphicsBackend;
-pub use model::{ModelCamera, ShownModel};
+pub use model::{ModelCamera, ModelInstance, ModelScene};
 pub use quality::{GpuCapabilities, QualityTier};
 pub use triangle::TriangleTint;
 

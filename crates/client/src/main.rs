@@ -15,6 +15,7 @@ mod diagnostics;
 mod frame_limit;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
+mod sim;
 mod viewer;
 
 use std::sync::Arc;
@@ -124,6 +125,7 @@ fn main() {
     if let Some(session) = session_config(&options, &config) {
         app.add_plugins(network::NetworkPlugin { config: session });
     }
+    app.add_plugins(sim::SimulationPlugin);
     if let Some(mesh) = shown {
         app.add_plugins(viewer::ViewerPlugin { mesh });
     }

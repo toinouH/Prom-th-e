@@ -73,7 +73,7 @@ runtime = 'C:\chemin\runtime-104319'  # vide : variable ORPHEUS_RUNTIME_DIR
 
 ### Sans le jeu : le serveur bouchon
 
-[`tooling/orpheus-bouchon`](tooling/orpheus-bouchon/) est un serveur cleanroom qui parle juste assez du protocole 1.74 pour tout le parcours de connexion (lobby, Practice Range, lien UDP à 62,5 Hz, ping, entrée en jeu), avec des **schémas synthétiques** écrits pour le projet. Aucune entité n'est simulée. Il sert aux tests (`cargo test -p orpheus-bouchon` y connecte le vrai client) et aux essais sans Overwatch :
+[`tooling/orpheus-bouchon`](tooling/orpheus-bouchon/) est un serveur cleanroom qui parle juste assez du protocole 1.74 pour tout le parcours de connexion (lobby, Practice Range, lien UDP à 62,5 Hz, ping, entrée en jeu), avec des **schémas synthétiques** écrits pour le projet. Aucune entité n'est simulée. Son « monde » est au format synthétique `PBW1` : des bots qui tournent en cercle (`--bots`, `--bot-hero`), au pas de simulation choisi (`--tick-hz`, 62,5 Hz par défaut). Il sert aux tests (`cargo test -p orpheus-bouchon` y connecte le vrai client) et aux essais sans Overwatch :
 
 ```sh
 orpheus-bouchon --bind 127.0.0.1
@@ -81,6 +81,10 @@ promethee --connect 127.0.0.1 --runtime runtime-bouchon
 ```
 
 Les snapshots de bureau contiennent `tools/orpheus-bouchon` et `runtime-bouchon/` ; sous Windows, `essai-bouchon.bat` lance les deux et écrit le journal du client dans `journal-bouchon.txt`. Ses schémas ne valent que face au bouchon : un vrai ORPHEUS demande le runtime généré depuis le jeu.
+
+### Simulation et entités
+
+Le jeu ne voit pas le protocole : chaque adaptateur (ORPHEUS aujourd'hui, protocole natif plus tard) produit des événements neutres (`client_net::game`) : pas de simulation annoncé par le serveur, map, entités avec leur apparence (héros, skin conservé mais seul le skin de base est affiché), déplacements datés au tick du serveur. Le client les applique dans une simulation à pas fixe (`FixedUpdate`, au pas annoncé ; rattrapage plafonné à 4 pas après un gel) et interpole chaque entité deux pas dans le passé pour l'affichage, quel que soit le nombre d'images par seconde. Les entités sont dessinées par instances, avec le modèle de leur héros pris dans `resources/heroes/`. Prédiction du joueur local, dilatation du temps et réglages de latence viendront ensuite ([issue n° 2](https://github.com/toinouH/Prom-th-e/issues/2)).
 
 ## Prérequis
 

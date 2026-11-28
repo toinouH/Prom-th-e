@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use client_net::game::GameEvent;
+
+use crate::sim::GameInbox;
 use client_net::orpheus::session::{self, NetEvent, SessionConfig, SessionHandle};
 
 pub struct NetworkPlugin {
@@ -56,11 +58,18 @@ pub fn describe(event: &NetEvent) -> Option<String> {
     })
 }
 
-fn receive_events(session: Res<Session>, mut status: ResMut<NetStatus>) {
+fn receive_events(
+    session: Res<Session>,
+    mut status: ResMut<NetStatus>,
+    mut inbox: ResMut<GameInbox>,
+) {
     let Ok(handle) = session.0.lock() else {
         return;
     };
     for event in handle.events.try_iter() {
+        if let NetEvent::Game(game) = &event {
+            inbox.0.push(game.clone());
+        }
         match &event {
             NetEvent::Ended { error: Some(error) } => error!("réseau : {error}"),
             NetEvent::Frames {

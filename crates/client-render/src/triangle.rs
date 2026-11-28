@@ -22,7 +22,7 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use client_shaders::{Stage, TRIANGLE, triangle};
 
-use crate::model::ShownModel;
+use crate::model::ModelScene;
 
 // Le pipeline n'a qu'un groupe de liaisons : il doit être le groupe 0 de Slang.
 const _: () = assert!(triangle::frame::GROUP == 0);
@@ -214,11 +214,11 @@ fn draw_triangle(
     view: ViewQuery<(&ViewTarget, &TriangleView)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<TrianglePipeline>,
-    shown: Res<ShownModel>,
+    scene: Res<ModelScene>,
     mut ctx: RenderContext,
 ) {
     // Le triangle de démonstration laisse la place à un modèle affiché.
-    if shown.0.is_some() {
+    if !scene.instances.is_empty() {
         return;
     }
     let (target, triangle_view) = view.into_inner();
