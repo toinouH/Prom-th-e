@@ -20,4 +20,5 @@ client-net = { workspace = true }
 getrandom = { workspace = true }
 hmac = { workspace = true }
 orpheus-wire = { workspace = true }
+promethee-sim = { workspace = true }
 sha2 = { workspace = true }

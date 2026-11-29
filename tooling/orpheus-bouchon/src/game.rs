@@ -12,8 +12,9 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use client_net::game::{Appearance, EntityId, EntityState, PlayerState};
 use client_net::orpheus::channel::{self, EncodedMessage, MAX_PER_KIND};
-use client_net::orpheus::world;
+use client_net::orpheus::world::{self, SyntheticEntity, SyntheticLocal};
 use orpheus_wire::bits::{BitReader, BitWriter};
 use orpheus_wire::game_link::{
     ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
@@ -54,7 +55,19 @@ struct Peer {
     next_reliable_in: u32,
     parked: BTreeMap<u32, channel::Message>,
     loaded: bool,
+    /// Joueur simulé par le bouchon (autoritaire), piloté par les commandes.
+    player: PlayerState,
+    hero: String,
+    last_command: Option<u32>,
 }
+
+/// Identifiant d'entité du joueur d'une connexion.
+pub(crate) fn player_id(connection: u32) -> EntityId {
+    PLAYER_IDS + connection
+}
+
+/// Les joueurs ont leurs identifiants à partir de là (les bots en dessous).
+const PLAYER_IDS: EntityId = 1000;
 
 impl Peer {
     fn packet(&mut self, kind: u8, flags: u8, payload: Vec<u8>) -> Option<(u32, Vec<u8>)> {
@@ -86,7 +99,7 @@ impl Peer {
     }
 
     /// Frame de monde : numéro, messages fiables dus, monde synthétique.
-    fn frame(&mut self, shared: &Shared) -> Option<Vec<u8>> {
+    fn frame(&mut self, shared: &Shared, players: &[SyntheticEntity]) -> Option<Vec<u8>> {
         let now = Instant::now();
         let due: Vec<usize> = self
             .outbox
@@ -104,8 +117,14 @@ impl Peer {
         payload.var_a(self.frame);
         channel::write_channel(&mut payload, &reliable, &[]).ok()?;
         payload.align();
-        let bots = crate::bots(&shared.config, self.frame);
-        payload.raw(&world::encode(shared.config.tick, &bots));
+        let mut entities = crate::bots(&shared.config, self.frame);
+        entities.extend_from_slice(players);
+        let local = SyntheticLocal {
+            id: player_id(self.seat.connection),
+            acknowledged: self.last_command.unwrap_or(0),
+            state: self.player,
+        };
+        payload.raw(&world::encode(shared.config.tick, Some(&local), &entities));
         self.frame = self.frame.wrapping_add(1);
         let (sequence, datagram) = self.packet(KIND_FRAME, ACK, payload.into_bytes())?;
         for index in due {
@@ -144,6 +163,22 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
         while Instant::now() >= next_tick && burst < MAX_BURST {
             next_tick += tick;
             burst += 1;
+            // Tous les joueurs, vus par chacun (chacun reconnaît le sien).
+            let players: Vec<SyntheticEntity> = peers
+                .values()
+                .filter(|peer| peer.open)
+                .map(|peer| SyntheticEntity {
+                    id: player_id(peer.seat.connection),
+                    appearance: Appearance {
+                        hero: peer.hero.clone(),
+                        skin: None,
+                    },
+                    state: EntityState {
+                        position: peer.player.position,
+                        yaw: peer.player.yaw,
+                    },
+                })
+                .collect();
             peers.retain(|&connection, peer| {
                 if peer.heard.elapsed() > SILENCE {
                     shared.step(Step::GameClosed {
@@ -153,7 +188,7 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
                     return false;
                 }
                 if peer.open
-                    && let Some(datagram) = peer.frame(shared)
+                    && let Some(datagram) = peer.frame(shared, &players)
                 {
                     let _ = socket.send_to(&datagram, peer.address);
                 }
@@ -211,6 +246,9 @@ fn receive(
                 next_reliable_in: 0,
                 parked: BTreeMap::new(),
                 loaded: false,
+                player: spawn_point(connection),
+                hero: shared.config.bot_hero.clone(),
+                last_command: None,
             };
             peer.window.accept(packet.seq);
             if let Some((_, reply)) = peer.packet(KIND_CONTROL, SYN | ACK, Vec::new()) {
@@ -268,11 +306,15 @@ fn receive(
     if packet.kind != KIND_FRAME {
         return;
     }
-    let Ok(channel) =
-        channel::read_channel(&mut BitReader::new(&packet.payload), &shared.game_schemas)
-    else {
+    let mut bits = BitReader::new(&packet.payload);
+    let Ok(channel) = channel::read_channel(&mut bits, &shared.game_schemas) else {
         return;
     };
+    // Après le canal, aligné : les commandes du joueur (format PBC1).
+    let start = bits.position().div_ceil(8).min(packet.payload.len());
+    if let Some(block) = world::decode_commands(&packet.payload[start..]) {
+        apply_commands(peer, shared, block);
+    }
     for message in channel.reliable {
         if message.sequence >= peer.next_reliable_in {
             peer.parked.insert(message.sequence, message.message);
@@ -313,4 +355,37 @@ fn receive(
             _ => {}
         }
     }
+}
+
+/// Point d'apparition d'un joueur : devant l'origine, un peu décalé par connexion.
+fn spawn_point(connection: u32) -> PlayerState {
+    let offset = (connection % 8) as f32 - 3.5;
+    PlayerState::at([offset, 0.0, -5.0])
+}
+
+/// Applique, dans l'ordre et une seule fois, les commandes nouvelles.
+fn apply_commands(peer: &mut Peer, shared: &Shared, block: world::CommandBlock) {
+    if valid_hero(&block.hero) {
+        peer.hero = block.hero;
+    }
+    let dt = shared.config.tick.as_secs_f32();
+    for command in block.commands {
+        if peer
+            .last_command
+            .is_some_and(|last| command.sequence <= last)
+        {
+            continue;
+        }
+        peer.player = promethee_sim::step(&peer.player, &command, dt);
+        peer.last_command = Some(command.sequence);
+    }
+}
+
+/// Même règle que les noms de paquets : minuscules ASCII, chiffres, `_`, `-`.
+fn valid_hero(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }

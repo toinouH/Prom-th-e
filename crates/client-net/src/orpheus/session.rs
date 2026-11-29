@@ -16,8 +16,9 @@ use orpheus_wire::jam_codec::{Schemas, Value};
 
 use super::game::GameLink;
 use super::lobby::Lobby;
+use super::world;
 use super::world::WorldDecoder;
-use crate::game::{GameEvent, LEGACY_TICK};
+use crate::game::{Command, GameEvent, LEGACY_TICK};
 
 /// Schémas des messages du lobby dans un runtime ORPHEUS.
 pub const LOBBY_SCHEMAS: &str = "data/schemas_174.json";
@@ -33,6 +34,8 @@ pub struct SessionConfig {
     pub name: String,
     /// Dossier du runtime ORPHEUS du joueur (schémas extraits de son jeu).
     pub runtime: PathBuf,
+    /// Héros joué (envoyé au bouchon avec les commandes).
+    pub hero: String,
 }
 
 /// Étapes et nouvelles de la session, dans l'ordre où elles arrivent.
@@ -76,6 +79,8 @@ pub enum NetEvent {
 /// Session lancée : événements à lire, arrêt à la demande.
 pub struct SessionHandle {
     pub events: Receiver<NetEvent>,
+    /// Commandes du joueur, une par pas de simulation.
+    pub commands: Sender<Command>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -110,25 +115,37 @@ pub fn load_schemas(runtime: &Path) -> Result<(Arc<Schemas>, Arc<Schemas>), Stri
 /// Lance la session sur son propre thread.
 pub fn spawn(config: SessionConfig) -> SessionHandle {
     let (sender, events) = mpsc::channel();
+    let (commands, command_inbox) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let thread = {
         let stop = stop.clone();
         thread::Builder::new()
             .name("promethee-net".into())
             .spawn(move || {
-                let error = run(&config, &sender, &stop).err();
+                let error = run(&config, &sender, &command_inbox, &stop).err();
                 let _ = sender.send(NetEvent::Ended { error });
             })
             .expect("création du thread réseau")
     };
     SessionHandle {
         events,
+        commands,
         stop,
         thread: Some(thread),
     }
 }
 
-fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> Result<(), String> {
+/// Renvoi des commandes non acquittées.
+const COMMAND_RESEND: std::time::Duration = std::time::Duration::from_millis(50);
+/// Commandes gardées au plus en attente d'acquittement.
+const MAX_UNACKNOWLEDGED: usize = 64;
+
+fn run(
+    config: &SessionConfig,
+    events: &Sender<NetEvent>,
+    command_inbox: &Receiver<Command>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let emit = |event| {
         let _ = events.send(event);
     };
@@ -171,8 +188,29 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
     let mut count = 0;
     let mut last = 0;
     let mut world_bytes = world.ignored_bytes;
+    let mut unacknowledged: Vec<Command> = Vec::new();
+    let mut last_commands_sent = std::time::Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        for frame in link.poll(&mut world).map_err(|e| e.to_string())? {
+        // Commandes du joueur : envoyées seulement au bouchon (monde synthétique),
+        // jamais à un vrai ORPHEUS, qui attend le format de la 1.74.
+        let mut fresh = false;
+        for command in command_inbox.try_iter() {
+            unacknowledged.push(command);
+            fresh = true;
+        }
+        if unacknowledged.len() > MAX_UNACKNOWLEDGED {
+            unacknowledged.drain(..unacknowledged.len() - MAX_UNACKNOWLEDGED);
+        }
+        // Nouvelles commandes, ou renvoi des non acquittées toutes les 50 ms.
+        let due = fresh || last_commands_sent.elapsed() >= COMMAND_RESEND;
+        let tail = (due && !unacknowledged.is_empty() && world.synthetic_server()).then(|| {
+            last_commands_sent = std::time::Instant::now();
+            world::encode_commands(&config.hero, &unacknowledged)
+        });
+        for frame in link
+            .poll(&mut world, tail.as_deref())
+            .map_err(|e| e.to_string())?
+        {
             count += 1;
             last = frame.frame;
             if let Some(map) = frame.load_map {
@@ -187,6 +225,9 @@ fn run(config: &SessionConfig, events: &Sender<NetEvent>, stop: &AtomicBool) -> 
             }
         }
         for event in world.events.drain(..) {
+            if let GameEvent::LocalPlayer { acknowledged, .. } = &event {
+                unacknowledged.retain(|command| command.sequence > *acknowledged);
+            }
             emit(NetEvent::Game(event));
         }
         lobby.keepalive().map_err(|e| e.to_string())?;

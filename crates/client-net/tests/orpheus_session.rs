@@ -399,6 +399,7 @@ fn connects_to_practice_range_and_receives_the_map() {
         lobby: address.to_string(),
         name: "Joueur".into(),
         runtime: PathBuf::from(&runtime),
+        hero: "mannequin".into(),
     });
     let mut events = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -476,6 +477,7 @@ fn missing_runtime_is_reported() {
         lobby: "127.0.0.1:1".into(),
         name: String::new(),
         runtime: PathBuf::from("/nulle/part"),
+        hero: "mannequin".into(),
     });
     let event = handle.events.recv_timeout(Duration::from_secs(5)).unwrap();
     let NetEvent::Ended { error: Some(error) } = event else {

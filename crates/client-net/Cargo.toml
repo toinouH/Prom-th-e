@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+promethee-sim = { workspace = true }
 thiserror = { workspace = true }
 
 # Protocole ORPHEUS : sockets TCP/UDP, donc bureau uniquement (le navigateur

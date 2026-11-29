@@ -28,6 +28,7 @@ use client_net::game::{Appearance, EntityId, EntityState, GameEvent, LEGACY_TICK
 use client_render::{ModelInstance, ModelScene};
 
 use crate::ContentLibrary;
+use crate::sandbox::{LocalPlayer, PlayerInput, shown_position};
 use crate::viewer::{Orbit, PreviewHero};
 
 /// Pas rejoués au plus en une image.
@@ -165,6 +166,13 @@ pub fn transform(state: &EntityState) -> Mat4 {
 #[derive(Resource, Default)]
 struct HeroMeshes(HashMap<String, Option<Arc<ModelMesh>>>);
 
+/// Étapes de la simulation dans `FixedUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SimulationSet {
+    /// Application des événements reçus (et réconciliation du joueur local).
+    Events,
+}
+
 pub struct SimulationPlugin;
 
 impl Plugin for SimulationPlugin {
@@ -175,7 +183,7 @@ impl Plugin for SimulationPlugin {
             .init_resource::<HeroMeshes>()
             .insert_resource(Time::<Fixed>::from_duration(LEGACY_TICK))
             .add_systems(Startup, cap_catch_up)
-            .add_systems(FixedUpdate, apply_game_events)
+            .add_systems(FixedUpdate, apply_game_events.in_set(SimulationSet::Events))
             .add_systems(Update, (interpolate_entities, build_scene).chain());
     }
 }
@@ -194,6 +202,7 @@ fn apply_game_events(
     real: Res<Time<Real>>,
     mut entities: Query<(Entity, &mut NetEntity)>,
     mut index: Local<HashMap<EntityId, Entity>>,
+    mut local: Option<ResMut<LocalPlayer>>,
 ) {
     let now = real.elapsed_secs_f64();
     // Entités apparues dans ce lot : créées à la fin, pour que leurs premiers
@@ -242,6 +251,21 @@ fn apply_game_events(
                     net.record(tick, state);
                 }
             }
+            GameEvent::LocalPlayer {
+                id,
+                acknowledged,
+                state,
+            } => {
+                if let Some(local) = local.as_mut() {
+                    if local.id != Some(id) {
+                        info!("simulation : joueur local = entité {id}");
+                        local.id = Some(id);
+                    }
+                    if local.reconcile(acknowledged, &state, fixed.timestep().as_secs_f32()) {
+                        debug!("simulation : prédiction corrigée (commande {acknowledged})");
+                    }
+                }
+            }
             GameEvent::EntityDespawned { id } => {
                 if fresh.remove(&id).is_none()
                     && let Some(entity) = index.remove(&id)
@@ -281,23 +305,55 @@ fn interpolate_entities(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "système Bevy")]
 fn build_scene(
     library: Option<Res<ContentLibrary>>,
     preview: Option<Res<PreviewHero>>,
+    local: Option<Res<LocalPlayer>>,
+    input: Option<Res<PlayerInput>>,
+    fixed: Res<Time<Fixed>>,
     mut meshes: ResMut<HeroMeshes>,
     mut scene: ResMut<ModelScene>,
     mut orbit: Option<ResMut<Orbit>>,
+    mut ground: Local<Option<Arc<ModelMesh>>>,
     entities: Query<(&NetEntity, &Shown)>,
 ) {
     let mut instances = Vec::new();
-    if let Some(preview) = &preview {
-        instances.push(ModelInstance {
+    match (&local, &preview) {
+        // Bac à sable : le héros du joueur, à sa position prédite, et le sol.
+        (Some(local), _) => {
+            let ground = ground.get_or_insert_with(|| Arc::new(ground_grid(40, 1.0)));
+            instances.push(ModelInstance {
+                mesh: ground.clone(),
+                transform: Mat4::IDENTITY,
+            });
+            if let Some(preview) = &preview {
+                let yaw = input
+                    .as_ref()
+                    .map_or(local.predicted.yaw, |input| input.yaw);
+                let position = shown_position(local, fixed.overstep_fraction());
+                instances.push(ModelInstance {
+                    mesh: preview.0.clone(),
+                    transform: Mat4::from_rotation_translation(
+                        Quat::from_rotation_y(yaw),
+                        position,
+                    ),
+                });
+            }
+        }
+        // Visionneuse : le héros à l'origine.
+        (None, Some(preview)) => instances.push(ModelInstance {
             mesh: preview.0.clone(),
             transform: Mat4::IDENTITY,
-        });
+        }),
+        (None, None) => {}
     }
+    let local_id = local.as_ref().and_then(|local| local.id);
     let mut reach: f32 = 0.0;
     for (net, shown) in &entities {
+        if Some(net.id) == local_id {
+            continue; // le joueur local est affiché depuis sa prédiction
+        }
         let hero = &net.appearance.hero;
         let mesh = meshes
             .0
@@ -314,7 +370,7 @@ fn build_scene(
             transform: transform(&shown.0),
         });
     }
-    // La caméra recule pour garder les entités dans le cadre.
+    // Visionneuse : la caméra recule pour garder les entités dans le cadre.
     if let Some(orbit) = orbit.as_mut()
         && reach > orbit.radius
     {
@@ -329,6 +385,38 @@ fn build_scene(
     {
         scene.instances = instances;
     }
+}
+
+/// Sol en damier de `tiles` × `tiles` cases de `size` m, centré sur l'origine.
+pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
+    use client_assets::model::Vertex;
+    let mut mesh = ModelMesh::default();
+    let half = tiles as f32 * size / 2.0;
+    for row in 0..tiles {
+        for column in 0..tiles {
+            let light = (row + column) % 2 == 0;
+            let color = if light {
+                [0.42, 0.44, 0.47]
+            } else {
+                [0.34, 0.36, 0.39]
+            };
+            let x = column as f32 * size - half;
+            let z = row as f32 * size - half;
+            let first = mesh.vertices.len() as u32;
+            for (dx, dz) in [(0.0, 0.0), (0.0, size), (size, size), (size, 0.0)] {
+                mesh.vertices.push(Vertex {
+                    position: [x + dx, 0.0, z + dz],
+                    normal: [0.0, 1.0, 0.0],
+                    color,
+                });
+            }
+            // Face vers le haut, sens antihoraire vu d'au-dessus.
+            mesh.indices
+                .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+        }
+    }
+    mesh.bounds = [[-half, 0.0, -half], [half, 0.0, half]];
+    mesh
 }
 
 fn load_hero(library: Option<&ContentLibrary>, name: &str) -> Option<Arc<ModelMesh>> {
@@ -476,5 +564,21 @@ mod tests {
             matrix.transform_point3(Vec3::ZERO),
             Vec3::new(1.0, 0.0, 2.0)
         );
+    }
+}
+
+#[cfg(test)]
+mod ground_tests {
+    use super::*;
+
+    #[test]
+    fn ground_faces_up() {
+        let grid = ground_grid(2, 1.0);
+        assert_eq!(grid.vertices.len(), 16);
+        let v = |i: u32| Vec3::from(grid.vertices[i as usize].position);
+        for triangle in grid.indices.chunks(3) {
+            let normal = (v(triangle[1]) - v(triangle[0])).cross(v(triangle[2]) - v(triangle[0]));
+            assert!(normal.y > 0.0, "triangle tourné vers le bas");
+        }
     }
 }

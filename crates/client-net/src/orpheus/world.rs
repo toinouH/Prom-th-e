@@ -6,12 +6,25 @@
 //! un vrai ORPHEUS, ces octets sont comptés puis ignorés.
 //!
 //! Le serveur bouchon y place à la place un **monde synthétique**, écrit pour
-//! ce projet, reconnaissable à son en-tête `PBW1` (aligné sur un octet) :
+//! ce projet, reconnaissable à son en-tête `PBW2` (aligné sur un octet) :
 //!
 //! ```text
-//! "PBW1" ; pas de simulation en µs (u32) ; nombre d'entités (u16) ;
+//! "PBW2" ; pas de simulation en µs (u32) ;
+//! joueur local présent (u8) ; s'il l'est : id (u32), dernière commande
+//!   traitée (u32), position (3 f32), vitesse (3 f32), lacet, tangage (f32),
+//!   au sol (u8) ;
+//! nombre d'entités (u16) ;
 //! par entité : id (u32), x, y, z, lacet (f32), skin (u32, 0xFFFFFFFF = base),
 //!              longueur du nom de héros (u8), nom (UTF-8)
+//! ```
+//!
+//! Dans l'autre sens, le client ajoute après son canal de messages un bloc
+//! de commandes ([`encode_commands`]), seulement face au bouchon (une fois
+//! qu'il a reçu un monde synthétique) :
+//!
+//! ```text
+//! "PBC1" ; longueur du nom de héros (u8), nom ; nombre de commandes (u8) ;
+//! commandes (promethee_sim::Command, 15 octets chacune), par numéro croissant
 //! ```
 //!
 //! Chaque frame décrit toutes les entités : une entité absente a disparu. Le
@@ -22,9 +35,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::game::WorldSink;
-use crate::game::{Appearance, EntityId, EntityState, GameEvent};
+use crate::game::{Appearance, Command, EntityId, EntityState, GameEvent, PlayerState};
 
-pub const MAGIC: &[u8; 4] = b"PBW1";
+pub const MAGIC: &[u8; 4] = b"PBW2";
+pub const COMMANDS_MAGIC: &[u8; 4] = b"PBC1";
+/// Commandes au plus par bloc (les plus récentes non acquittées).
+pub const MAX_COMMANDS: usize = 16;
 /// Skin « de base » dans le format.
 pub const BASE_SKIN: u32 = u32::MAX;
 /// Entités au plus par frame.
@@ -38,11 +54,41 @@ pub struct SyntheticEntity {
     pub state: EntityState,
 }
 
+/// Joueur local d'une frame synthétique.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyntheticLocal {
+    pub id: EntityId,
+    pub acknowledged: u32,
+    pub state: PlayerState,
+}
+
 /// Encode le monde synthétique (côté bouchon).
-pub fn encode(tick: Duration, entities: &[SyntheticEntity]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(10 + entities.len() * 40);
+pub fn encode(
+    tick: Duration,
+    local: Option<&SyntheticLocal>,
+    entities: &[SyntheticEntity],
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(60 + entities.len() * 40);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&(tick.as_micros().min(u128::from(u32::MAX)) as u32).to_le_bytes());
+    match local {
+        None => bytes.push(0),
+        Some(local) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&local.id.to_le_bytes());
+            bytes.extend_from_slice(&local.acknowledged.to_le_bytes());
+            let state = &local.state;
+            for value in state
+                .position
+                .iter()
+                .chain(&state.velocity)
+                .chain([&state.yaw, &state.pitch])
+            {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.push(u8::from(state.grounded));
+        }
+    }
     let count = entities.len().min(MAX_ENTITIES);
     bytes.extend_from_slice(&(count as u16).to_le_bytes());
     for entity in &entities[..count] {
@@ -63,6 +109,7 @@ pub fn encode(tick: Duration, entities: &[SyntheticEntity]) -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyntheticFrame {
     pub tick: Duration,
+    pub local: Option<SyntheticLocal>,
     pub entities: Vec<SyntheticEntity>,
 }
 
@@ -70,6 +117,33 @@ pub struct SyntheticFrame {
 pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
     let mut reader = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
     let tick = Duration::from_micros(u64::from(reader.u32()?));
+    let local = match reader.u8()? {
+        0 => None,
+        1 => {
+            let id = reader.u32()?;
+            let acknowledged = reader.u32()?;
+            let mut values = [0f32; 8];
+            for value in &mut values {
+                *value = reader.f32()?;
+                if !value.is_finite() {
+                    return None;
+                }
+            }
+            let grounded = reader.u8()? != 0;
+            Some(SyntheticLocal {
+                id,
+                acknowledged,
+                state: PlayerState {
+                    position: [values[0], values[1], values[2]],
+                    velocity: [values[3], values[4], values[5]],
+                    yaw: values[6],
+                    pitch: values[7],
+                    grounded,
+                },
+            })
+        }
+        _ => return None,
+    };
     let count = usize::from(reader.u16()?);
     if count > MAX_ENTITIES {
         return None;
@@ -94,7 +168,49 @@ pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
             state: EntityState { position, yaw },
         });
     }
-    Some(SyntheticFrame { tick, entities })
+    Some(SyntheticFrame {
+        tick,
+        local,
+        entities,
+    })
+}
+
+/// Bloc de commandes du client (`PBC1`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandBlock {
+    pub hero: String,
+    pub commands: Vec<Command>,
+}
+
+/// Encode le bloc de commandes (côté client) : les plus anciennes non
+/// acquittées d'abord, pour que le serveur avance sans trou.
+pub fn encode_commands(hero: &str, commands: &[Command]) -> Vec<u8> {
+    let commands = &commands[..commands.len().min(MAX_COMMANDS)];
+    let name = &hero.as_bytes()[..hero.len().min(u8::MAX as usize)];
+    let mut bytes = Vec::with_capacity(6 + name.len() + commands.len() * Command::SIZE);
+    bytes.extend_from_slice(COMMANDS_MAGIC);
+    bytes.push(name.len() as u8);
+    bytes.extend_from_slice(name);
+    bytes.push(commands.len() as u8);
+    for command in commands {
+        bytes.extend_from_slice(&command.to_bytes());
+    }
+    bytes
+}
+
+/// Décode le bloc de commandes (côté bouchon) ; `None` s'il est absent ou invalide.
+pub fn decode_commands(bytes: &[u8]) -> Option<CommandBlock> {
+    let mut reader = Reader(bytes.strip_prefix(COMMANDS_MAGIC.as_slice())?);
+    let length = usize::from(reader.u8()?);
+    let hero = std::str::from_utf8(reader.take(length)?).ok()?.to_owned();
+    let count = usize::from(reader.u8()?);
+    if count > MAX_COMMANDS {
+        return None;
+    }
+    let commands = (0..count)
+        .map(|_| Command::from_bytes(reader.take(Command::SIZE)?.try_into().ok()?))
+        .collect::<Option<Vec<_>>>()?;
+    Some(CommandBlock { hero, commands })
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -134,11 +250,24 @@ pub struct WorldDecoder {
 }
 
 impl WorldDecoder {
+    /// Une frame synthétique a été reçue : le serveur est le bouchon, on
+    /// peut lui envoyer nos commandes.
+    pub fn synthetic_server(&self) -> bool {
+        self.tick.is_some()
+    }
+
     fn synthetic(&mut self, frame: u32, world: SyntheticFrame) {
         if self.tick != Some(world.tick) && !world.tick.is_zero() {
             self.tick = Some(world.tick);
             self.events
                 .push(GameEvent::SimulationRate { tick: world.tick });
+        }
+        if let Some(local) = world.local {
+            self.events.push(GameEvent::LocalPlayer {
+                id: local.id,
+                acknowledged: local.acknowledged,
+                state: local.state,
+            });
         }
         let mut present = BTreeSet::new();
         for entity in world.entities {
@@ -203,18 +332,56 @@ mod tests {
             skinned.appearance.skin = Some(7);
             skinned
         }];
-        let bytes = encode(Duration::from_millis(8), &entities);
+        let local = SyntheticLocal {
+            id: 1001,
+            acknowledged: 99,
+            state: PlayerState {
+                position: [1.0, 0.5, -2.0],
+                velocity: [0.0, -3.0, 5.5],
+                yaw: 0.25,
+                pitch: -0.1,
+                grounded: false,
+            },
+        };
+        let bytes = encode(Duration::from_millis(8), Some(&local), &entities);
         let frame = decode(&bytes).unwrap();
         assert_eq!(frame.tick, Duration::from_millis(8));
+        assert_eq!(frame.local, Some(local));
         assert_eq!(frame.entities, entities);
+        assert_eq!(
+            decode(&encode(Duration::from_millis(8), None, &[]))
+                .unwrap()
+                .local,
+            None
+        );
         assert!(decode(b"monde non decode").is_none());
         assert!(decode(&bytes[..bytes.len() - 1]).is_none());
     }
 
     #[test]
+    fn command_blocks_start_with_the_oldest_commands() {
+        let commands: Vec<Command> = (0..20)
+            .map(|sequence| Command {
+                sequence,
+                forward: 127,
+                ..Command::default()
+            })
+            .collect();
+        let block = decode_commands(&encode_commands("soldier-76", &commands)).unwrap();
+        assert_eq!(block.hero, "soldier-76");
+        assert_eq!(block.commands, commands[..MAX_COMMANDS]);
+        assert!(
+            decode_commands(b"PBC1\x00\x11").is_none(),
+            "trop de commandes"
+        );
+        assert!(decode_commands(b"rien").is_none());
+    }
+
+    #[test]
     fn decoder_emits_rate_spawns_moves_and_despawns() {
         let mut decoder = WorldDecoder::default();
-        let frame = |entities: &[SyntheticEntity]| encode(Duration::from_millis(16), entities);
+        let frame =
+            |entities: &[SyntheticEntity]| encode(Duration::from_millis(16), None, entities);
         decoder.world(10, &frame(&[bot(1, 0.0), bot(2, 1.0)]), 0);
         decoder.world(11, &frame(&[bot(1, 0.5)]), 0);
         decoder.world(12, b"\x01monde 1.74", 8);

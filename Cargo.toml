@@ -6,6 +6,7 @@ members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "crates/sim",
     "tooling/orpheus-bouchon",
     "tooling/promethee-import",
     "tooling/promethee-pack",
@@ -16,6 +17,7 @@ default-members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "crates/sim",
     "tooling/orpheus-bouchon",
     "tooling/promethee-import",
     "tooling/promethee-pack",
@@ -55,6 +57,7 @@ toml = "1"
 
 client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }
+promethee-sim = { path = "crates/sim" }
 client-render = { path = "crates/client-render" }
 client-shaders = { path = "crates/client-shaders" }
 promethee-pack = { path = "tooling/promethee-pack" }

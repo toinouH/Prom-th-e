@@ -15,6 +15,7 @@ mod diagnostics;
 mod frame_limit;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
+mod sandbox;
 mod sim;
 mod viewer;
 
@@ -122,12 +123,20 @@ fn main() {
     .add_systems(Startup, (log_startup_notes, spawn_camera));
     recovery::install(&mut app, wgpu_settings);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(session) = session_config(&options, &config) {
+    if let Some(session) = session_config(&options, &config, hero) {
         app.add_plugins(network::NetworkPlugin { config: session });
     }
     app.add_plugins(sim::SimulationPlugin);
-    if let Some(mesh) = shown {
-        app.add_plugins(viewer::ViewerPlugin { mesh });
+    // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
+    if options.orbit {
+        if let Some(mesh) = shown {
+            app.add_plugins(viewer::ViewerPlugin { mesh });
+        }
+    } else {
+        if let Some(mesh) = shown {
+            app.insert_resource(viewer::PreviewHero(mesh));
+        }
+        app.add_plugins(sandbox::SandboxPlugin);
     }
     if config.debug.log_fps || options.fps {
         app.add_plugins(diagnostics::FpsLogPlugin);
@@ -158,6 +167,7 @@ fn choose_backends(
 fn session_config(
     options: &cli::Options,
     config: &Config,
+    hero: &str,
 ) -> Option<client_net::orpheus::session::SessionConfig> {
     let address = options.connect.as_deref().unwrap_or(&config.server.address);
     if address.trim().is_empty() {
@@ -187,6 +197,7 @@ fn session_config(
             .clone()
             .unwrap_or_else(|| config.server.name.clone()),
         runtime,
+        hero: hero.to_owned(),
     })
 }
 

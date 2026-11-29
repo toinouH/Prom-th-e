@@ -11,6 +11,8 @@
 
 use std::time::Duration;
 
+pub use promethee_sim::{Command, PlayerState};
+
 /// Identifiant d'entité attribué par le serveur.
 pub type EntityId = u32;
 
@@ -55,4 +57,11 @@ pub enum GameEvent {
     },
     /// Une entité disparaît.
     EntityDespawned { id: EntityId },
+    /// Le joueur local : son entité, la dernière commande traitée par le
+    /// serveur et l'état qui en résulte (point de départ de la réconciliation).
+    LocalPlayer {
+        id: EntityId,
+        acknowledged: u32,
+        state: PlayerState,
+    },
 }

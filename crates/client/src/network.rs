@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use client_net::game::GameEvent;
 
+use crate::sandbox::CommandOutbox;
 use crate::sim::GameInbox;
 use client_net::orpheus::session::{self, NetEvent, SessionConfig, SessionHandle};
 
@@ -35,7 +36,8 @@ impl Plugin for NetworkPlugin {
         let handle = session::spawn(self.config.clone());
         app.insert_resource(Session(Mutex::new(handle)))
             .init_resource::<NetStatus>()
-            .add_systems(Update, (receive_events, show_status).chain());
+            .add_systems(Update, (receive_events, show_status).chain())
+            .add_systems(PostUpdate, send_commands);
     }
 }
 
@@ -95,6 +97,18 @@ fn receive_events(
         }
         if let Some(text) = describe(&event) {
             status.0 = text;
+        }
+    }
+}
+
+/// Envoie au thread réseau les commandes du joueur produites par la simulation.
+fn send_commands(session: Res<Session>, mut outbox: ResMut<CommandOutbox>) {
+    if outbox.0.is_empty() {
+        return;
+    }
+    if let Ok(handle) = session.0.lock() {
+        for command in outbox.0.drain(..) {
+            let _ = handle.commands.send(command);
         }
     }
 }

@@ -2135,6 +2135,7 @@ dependencies = [
  "client-assets",
  "client-net",
  "client-render",
+ "promethee-sim",
  "serde",
  "toml",
 ]
@@ -2158,6 +2159,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac",
  "orpheus-wire",
+ "promethee-sim",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
@@ -4239,6 +4241,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac",
  "orpheus-wire",
+ "promethee-sim",
  "sha2",
 ]
 
@@ -4509,6 +4512,10 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "promethee-sim"
+version = "0.1.0"
 
 [[package]]
 name = "pxfm"

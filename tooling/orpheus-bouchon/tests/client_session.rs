@@ -31,6 +31,7 @@ fn client_reaches_the_game_and_measures_ping() {
         lobby: bouchon.lobby.to_string(),
         name: "Testeur".into(),
         runtime: runtime(),
+        hero: "mannequin".into(),
     });
 
     let mut events = Vec::new();
@@ -176,6 +177,7 @@ fn two_clients_play_side_by_side() {
             lobby: bouchon.lobby.to_string(),
             name: name.into(),
             runtime: runtime(),
+            hero: "mannequin".into(),
         })
     };
     let mut clients = [spawn("Un"), spawn("Deux")];
@@ -211,6 +213,7 @@ fn faster_tick_rate_is_announced_and_followed() {
         lobby: bouchon.lobby.to_string(),
         name: "Rapide".into(),
         runtime: runtime(),
+        hero: "mannequin".into(),
     });
     let mut announced = Vec::new();
     let mut spawned = std::collections::BTreeSet::new();
@@ -222,7 +225,7 @@ fn faster_tick_rate_is_announced_and_followed() {
         );
         match client.events.recv_timeout(Duration::from_millis(100)) {
             Ok(NetEvent::Game(GameEvent::SimulationRate { tick })) => announced.push(tick),
-            Ok(NetEvent::Game(GameEvent::EntitySpawned { id, .. })) => {
+            Ok(NetEvent::Game(GameEvent::EntitySpawned { id, .. })) if id < 1000 => {
                 spawned.insert(id);
             }
             Ok(NetEvent::Frames { count, .. }) => break count,
@@ -235,6 +238,70 @@ fn faster_tick_rate_is_announced_and_followed() {
     assert_eq!(spawned.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
     // 125 Hz pendant au moins 5 s ; large marge pour les minuteries de Windows.
     assert!(frames > 350, "{frames} frames en 5 s à 125 Hz");
+    client.stop();
+    bouchon.stop();
+}
+
+/// Le bouchon simule le joueur à partir de ses commandes, avec la même
+/// simulation que le client : la prédiction locale tombe juste.
+#[test]
+fn bouchon_moves_the_player_like_the_client_predicts() {
+    use client_net::game::{Command, PlayerState};
+
+    let mut bouchon = start();
+    let mut client = session::spawn(SessionConfig {
+        lobby: bouchon.lobby.to_string(),
+        name: "Pilote".into(),
+        runtime: runtime(),
+        hero: "soldier-76".into(),
+    });
+    let heroes = std::cell::RefCell::new(Vec::new());
+    let next_local = |client: &session::SessionHandle, wanted: &dyn Fn(u32) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "pas d'état du joueur local");
+            match client.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(NetEvent::Game(GameEvent::EntitySpawned { id, appearance })) => {
+                    heroes.borrow_mut().push((id, appearance.hero));
+                }
+                Ok(NetEvent::Game(GameEvent::LocalPlayer {
+                    id,
+                    acknowledged,
+                    state,
+                })) if wanted(acknowledged) => break (id, state),
+                Ok(NetEvent::Ended { error }) => panic!("session terminée : {error:?}"),
+                _ => {}
+            }
+        }
+    };
+    let (id, spawn): (u32, PlayerState) = next_local(&client, &|_| true);
+    assert!(id >= 1000, "identifiant de joueur {id}");
+
+    // Une seconde vers l'avant en diagonale, avec un saut au milieu.
+    let commands: Vec<Command> = (1..=62)
+        .map(|sequence| Command {
+            sequence,
+            forward: 127,
+            right: 64,
+            buttons: u8::from(sequence == 30),
+            yaw: 0.7,
+            pitch: 0.0,
+        })
+        .collect();
+    for command in &commands {
+        client.commands.send(*command).unwrap();
+    }
+    let (_, server) = next_local(&client, &|acknowledged| acknowledged == 62);
+    let predicted = promethee_sim::replay(&spawn, &commands, FRAME.as_secs_f32());
+    assert_eq!(server, predicted, "serveur et prédiction divergent");
+    assert!(spawn.distance(&server) > 4.0, "le joueur n'a pas bougé");
+
+    // Il est visible dans le monde, avec son héros.
+    assert!(
+        heroes.borrow().contains(&(id, "soldier-76".to_owned())),
+        "apparitions : {:?}",
+        heroes.borrow()
+    );
     client.stop();
     bouchon.stop();
 }

@@ -302,9 +302,10 @@ impl GameLink {
         u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
-    /// Envoie les messages dus (fiables nouveaux ou à renvoyer, ping), ou un
-    /// simple ACK si `acknowledge` et rien d'autre à dire.
-    fn flush(&mut self, acknowledge: bool) -> Result<(), GameError> {
+    /// Envoie les messages dus (fiables nouveaux ou à renvoyer, ping) et
+    /// `tail` (octets après le canal, alignés : commandes face au bouchon), ou
+    /// un simple ACK si `acknowledge` et rien d'autre à dire.
+    fn flush(&mut self, acknowledge: bool, tail: Option<&[u8]>) -> Result<(), GameError> {
         let now = Instant::now();
         let due: Vec<usize> = self
             .outbox
@@ -315,7 +316,7 @@ impl GameLink {
             .take(MAX_PER_KIND)
             .collect();
         let ping = self.ping_message();
-        if due.is_empty() && ping.is_none() {
+        if due.is_empty() && ping.is_none() && tail.is_none() {
             if acknowledge || self.last_sent.elapsed() >= KEEPALIVE {
                 self.send_packet(KIND_CONTROL, ACK, Vec::new())?;
             }
@@ -332,6 +333,10 @@ impl GameLink {
         let mut payload = BitWriter::new();
         channel::write_channel(&mut payload, &reliable, &unreliable)
             .map_err(|error| GameError::Encode(error.to_string()))?;
+        if let Some(tail) = tail {
+            payload.align();
+            payload.raw(tail);
+        }
         let packet = self.send_packet(KIND_FRAME, ACK, payload.into_bytes())?;
         for index in due {
             let outgoing = &mut self.outbox[index];
@@ -342,7 +347,11 @@ impl GameLink {
     }
 
     /// Traite ce qui est arrivé (attend au plus un court délai) et entretient le lien.
-    pub fn poll(&mut self, world: &mut dyn WorldSink) -> Result<Vec<FrameEvents>, GameError> {
+    pub fn poll(
+        &mut self,
+        world: &mut dyn WorldSink,
+        tail: Option<&[u8]>,
+    ) -> Result<Vec<FrameEvents>, GameError> {
         let mut frames = Vec::new();
         let mut acknowledge = false;
         // Le serveur envoie en continu (62,5 Hz) : on ne lit que pendant une
@@ -361,7 +370,7 @@ impl GameLink {
                 break;
             }
         }
-        self.flush(acknowledge)?;
+        self.flush(acknowledge, tail)?;
         Ok(frames)
     }
 

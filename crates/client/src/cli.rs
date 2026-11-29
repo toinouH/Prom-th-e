@@ -12,6 +12,7 @@ options :
                    (passe avant WGPU_BACKEND et promethee.toml)
   --hero <nom>     héros de resources/heroes/ à afficher (passe avant [preview])
   --no-hero        affiche le triangle de démonstration au lieu d'un héros
+  --orbit          visionneuse : la caméra tourne autour du héros, sans le piloter
   --connect <adr>  rejoint le serveur ORPHEUS (hôte ou hôte:port, passe avant [server])
   --name <nom>     nom du joueur sur le serveur
   --runtime <dos>  runtime ORPHEUS (schémas des messages), passe avant [server] runtime
@@ -19,7 +20,8 @@ options :
   -h, --help       affiche cette aide
 
 Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
-Dans la fenêtre : clic gauche maintenu pour tourner autour du héros, molette pour zoomer.";
+Dans la fenêtre : clic pour capturer la souris (Échap la libère), ZQSD / WASD pour
+se déplacer, espace pour sauter, souris pour regarder, molette pour la caméra.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -30,6 +32,7 @@ pub struct Options {
     pub name: Option<String>,
     pub runtime: Option<String>,
     pub fps: bool,
+    pub orbit: bool,
     pub help: bool,
 }
 
@@ -65,6 +68,7 @@ where
         match arg.as_str() {
             "-h" | "--help" => options.help = true,
             "--fps" => options.fps = true,
+            "--orbit" => options.orbit = true,
             "--no-hero" => options.hero = Some(String::new()),
             "--hero" => {
                 let name = iter.next().ok_or(CliError::MissingValue("--hero"))?;
@@ -112,6 +116,7 @@ mod tests {
         );
         assert_eq!(parse(["--no-hero"]).unwrap().hero.as_deref(), Some(""));
         assert!(parse(["-h"]).unwrap().help);
+        assert!(parse(["--orbit"]).unwrap().orbit);
         let options = parse(["--connect", "127.0.0.1", "--name", "Joueur"]).unwrap();
         assert_eq!(options.connect.as_deref(), Some("127.0.0.1"));
         assert_eq!(options.name.as_deref(), Some("Joueur"));
