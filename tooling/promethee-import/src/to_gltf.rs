@@ -107,6 +107,80 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
         .collect();
     report.materials = materials.len();
 
+    let primitives = primitives(&mut b, model, &material_ids, has_skin, &mut report);
+
+    // Nœuds : 0 = racine, 1 = maillage, puis un nœud par os.
+    let bone_node = |index: usize| index + 2;
+    let mut nodes = vec![
+        json!({ "name": "root", "children": [1] }),
+        json!({ "name": if model.name.is_empty() { "model" } else { model.name.as_str() }, "mesh": 0 }),
+    ];
+    let mut root_children = vec![json!(1)];
+    if has_skin {
+        nodes[1]["skin"] = json!(0);
+        for (index, bone) in model.bones.iter().enumerate() {
+            let children: Vec<usize> = model
+                .bones
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.parent == Some(index))
+                .map(|(child, _)| bone_node(child))
+                .collect();
+            let mut node = json!({
+                "name": bone.name,
+                "translation": bone.translation.to_array(),
+                "rotation": bone.rotation.normalize().to_array(),
+                "scale": bone.scale.to_array(),
+            });
+            if !children.is_empty() {
+                node["children"] = json!(children);
+            }
+            nodes.push(node);
+            if bone.parent.is_none() {
+                root_children.push(json!(bone_node(index)));
+            }
+        }
+        nodes[0]["children"] = json!(root_children);
+    }
+
+    let mut skins = Vec::new();
+    if has_skin {
+        let world = bone_world_matrices(model);
+        let inverse: Vec<f32> = world
+            .iter()
+            .flat_map(|m| m.inverse().to_cols_array())
+            .collect();
+        let accessor = b.floats(inverse, model.bones.len(), "MAT4", json!({}));
+        let joints: Vec<usize> = (0..model.bones.len()).map(bone_node).collect();
+        skins.push(json!({ "inverseBindMatrices": accessor, "joints": joints, "skeleton": 0 }));
+    }
+
+    let mut document = json!({
+        "asset": { "version": "2.0", "generator": format!("promethee-import {}", env!("CARGO_PKG_VERSION")) },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": nodes,
+        "meshes": [{ "name": model.name, "primitives": primitives }],
+        "materials": materials,
+        "accessors": b.accessors,
+        "bufferViews": b.views,
+        "buffers": [{ "byteLength": b.bin.len() }],
+    });
+    if !skins.is_empty() {
+        document["skins"] = json!(skins);
+    }
+    (glb(&document, b.bin), report)
+}
+
+/// Primitives glTF des maillages de `model` (avec influences si `with_skin`).
+fn primitives(
+    b: &mut Builder,
+    model: &Model,
+    material_ids: &BTreeMap<u64, usize>,
+    with_skin: bool,
+    report: &mut Report,
+) -> Vec<Value> {
+    let has_skin = with_skin;
     let mut primitives = Vec::new();
     for mesh in &model.meshes {
         if mesh.positions.is_empty() || mesh.triangles.is_empty() {
@@ -227,67 +301,7 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
         }));
     }
 
-    // Nœuds : 0 = racine, 1 = maillage, puis un nœud par os.
-    let bone_node = |index: usize| index + 2;
-    let mut nodes = vec![
-        json!({ "name": "root", "children": [1] }),
-        json!({ "name": if model.name.is_empty() { "model" } else { model.name.as_str() }, "mesh": 0 }),
-    ];
-    let mut root_children = vec![json!(1)];
-    if has_skin {
-        nodes[1]["skin"] = json!(0);
-        for (index, bone) in model.bones.iter().enumerate() {
-            let children: Vec<usize> = model
-                .bones
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| b.parent == Some(index))
-                .map(|(child, _)| bone_node(child))
-                .collect();
-            let mut node = json!({
-                "name": bone.name,
-                "translation": bone.translation.to_array(),
-                "rotation": bone.rotation.normalize().to_array(),
-                "scale": bone.scale.to_array(),
-            });
-            if !children.is_empty() {
-                node["children"] = json!(children);
-            }
-            nodes.push(node);
-            if bone.parent.is_none() {
-                root_children.push(json!(bone_node(index)));
-            }
-        }
-        nodes[0]["children"] = json!(root_children);
-    }
-
-    let mut skins = Vec::new();
-    if has_skin {
-        let world = bone_world_matrices(model);
-        let inverse: Vec<f32> = world
-            .iter()
-            .flat_map(|m| m.inverse().to_cols_array())
-            .collect();
-        let accessor = b.floats(inverse, model.bones.len(), "MAT4", json!({}));
-        let joints: Vec<usize> = (0..model.bones.len()).map(bone_node).collect();
-        skins.push(json!({ "inverseBindMatrices": accessor, "joints": joints, "skeleton": 0 }));
-    }
-
-    let mut document = json!({
-        "asset": { "version": "2.0", "generator": format!("promethee-import {}", env!("CARGO_PKG_VERSION")) },
-        "scene": 0,
-        "scenes": [{ "nodes": [0] }],
-        "nodes": nodes,
-        "meshes": [{ "name": model.name, "primitives": primitives }],
-        "materials": materials,
-        "accessors": b.accessors,
-        "bufferViews": b.views,
-        "buffers": [{ "byteLength": b.bin.len() }],
-    });
-    if !skins.is_empty() {
-        document["skins"] = json!(skins);
-    }
-    (glb(&document, b.bin), report)
+    primitives
 }
 
 /// Matrices monde de la pose de référence, os par os.
@@ -413,5 +427,156 @@ mod tests {
         let sum: f32 = weights[0].iter().sum();
         assert!((sum - 1.0).abs() < 1e-6);
         assert!((weights[0][0] - 0.4 / 0.95).abs() < 1e-6);
+    }
+}
+
+/// Bilan de la conversion d'une carte.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MapReport {
+    pub models: usize,
+    pub placements: usize,
+    /// Placements dont le modèle manquait ou était illisible.
+    pub missing: usize,
+    pub materials: usize,
+}
+
+/// Convertit une carte en `.glb` : un maillage glTF par modèle distinct, un
+/// nœud par placement (instances). `models` : modèles lus, par chemin ; un
+/// placement dont le modèle est absent est compté dans `missing`.
+pub fn map_to_glb(
+    map: &crate::owmap::Map,
+    models: &std::collections::HashMap<String, Model>,
+) -> (Vec<u8>, MapReport) {
+    let mut b = Builder::default();
+    let mut report = MapReport::default();
+    let mut ignored = Report::default();
+
+    // Matériaux provisoires partagés par identifiant, dans un ordre stable.
+    let material_ids: BTreeMap<u64, usize> = models
+        .values()
+        .flat_map(|model| model.meshes.iter().map(|mesh| mesh.material))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| (id, index))
+        .collect();
+    let materials: Vec<Value> = material_ids
+        .keys()
+        .map(|id| json!({ "name": format!("material_{id:016X}"), "pbrMetallicRoughness": { "metallicFactor": 0.0 } }))
+        .collect();
+    report.materials = materials.len();
+
+    // Un maillage par modèle, dans l'ordre de première apparition.
+    let mut mesh_of: std::collections::HashMap<&str, Option<usize>> =
+        std::collections::HashMap::new();
+    let mut meshes = Vec::new();
+    let mut nodes = Vec::new();
+    for placement in &map.placements {
+        let mesh = *mesh_of.entry(placement.model.as_str()).or_insert_with(|| {
+            let model = models.get(&placement.model)?;
+            let primitives = primitives(&mut b, model, &material_ids, false, &mut ignored);
+            if primitives.is_empty() {
+                return None;
+            }
+            meshes.push(json!({ "name": placement.model, "primitives": primitives }));
+            Some(meshes.len() - 1)
+        });
+        let Some(mesh) = mesh else {
+            report.missing += 1;
+            continue;
+        };
+        nodes.push(json!({
+            "mesh": mesh,
+            "translation": placement.translation.to_array(),
+            "rotation": placement.rotation.normalize().to_array(),
+            "scale": placement.scale.to_array(),
+        }));
+    }
+    report.models = meshes.len();
+    report.placements = nodes.len();
+
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    let document = json!({
+        "asset": { "version": "2.0", "generator": format!("promethee-import {}", env!("CARGO_PKG_VERSION")) },
+        "scene": 0,
+        "scenes": [{ "name": map.name, "nodes": roots }],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "accessors": b.accessors,
+        "bufferViews": b.views,
+        "buffers": [{ "byteLength": b.bin.len() }],
+    });
+    (glb(&document, b.bin), report)
+}
+
+#[cfg(test)]
+mod map_tests {
+    use super::*;
+    use crate::owmdl::{read, tests::sample_file};
+    use glam::Quat;
+
+    /// Petite carte : deux modèles, trois placements (dont un modèle absent).
+    pub(crate) fn mini_map() -> (crate::owmap::Map, std::collections::HashMap<String, Model>) {
+        use crate::owmap::{Map, Placement};
+        use glam::Vec3;
+        let place = |model: &str, x: f32, yaw: f32| Placement {
+            model: model.into(),
+            material: String::new(),
+            translation: Vec3::new(x, 0.0, 0.0),
+            scale: Vec3::ONE,
+            rotation: Quat::from_rotation_y(yaw),
+        };
+        let map = Map {
+            name: "Mini".into(),
+            placements: vec![
+                place("Models/quad/quad.owmdl", -2.0, 0.0),
+                place("Models/quad/quad.owmdl", 2.0, std::f32::consts::FRAC_PI_2),
+                place("Models/absent/absent.owmdl", 0.0, 0.0),
+            ],
+            skipped_entities: 0,
+            lights: 0,
+        };
+        let mut model = read(&sample_file()).unwrap();
+        model.bones.clear();
+        for mesh in &mut model.meshes {
+            mesh.influences.clear();
+        }
+        let models =
+            std::collections::HashMap::from([("Models/quad/quad.owmdl".to_owned(), model)]);
+        (map, models)
+    }
+
+    #[test]
+    fn map_becomes_instances_of_shared_meshes() {
+        let (map, models) = mini_map();
+        let (glb, report) = map_to_glb(&map, &models);
+        assert_eq!(
+            report,
+            MapReport {
+                models: 1,
+                placements: 2,
+                missing: 1,
+                materials: 1
+            }
+        );
+        let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
+        assert_eq!(gltf.meshes().count(), 1, "un maillage partagé");
+        let nodes: Vec<_> = gltf.nodes().collect();
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|n| n.mesh().map(|m| m.index()) == Some(0)));
+        let (translation, rotation, _) = nodes[1].transform().decomposed();
+        assert_eq!(translation, [2.0, 0.0, 0.0]);
+        assert!(
+            (Quat::from_array(rotation).to_axis_angle().1 - std::f32::consts::FRAC_PI_2).abs()
+                < 1e-5
+        );
+        assert!(
+            gltf.skins().next().is_none(),
+            "pas de squelette dans une carte"
+        );
+        if let Some(path) = std::env::var_os("PROMETHEE_WRITE_FIXTURE") {
+            std::fs::write(path, &glb).unwrap();
+        }
     }
 }

@@ -162,6 +162,29 @@ pub fn transform(state: &EntityState) -> Mat4 {
     Mat4::from_rotation_translation(Quat::from_rotation_y(state.yaw), state.position.into())
 }
 
+/// Carte affichée : ses instances, décalées verticalement de `offset`.
+#[derive(Resource, Clone)]
+pub struct MapScene {
+    pub instances: Vec<ModelInstance>,
+}
+
+impl MapScene {
+    pub fn new(scene: client_assets::model::SceneModel, offset: f32) -> Self {
+        let meshes: Vec<Arc<ModelMesh>> = scene.meshes.into_iter().map(Arc::new).collect();
+        let shift = Mat4::from_translation(Vec3::new(0.0, offset, 0.0));
+        Self {
+            instances: scene
+                .instances
+                .into_iter()
+                .map(|(index, transform)| ModelInstance {
+                    mesh: meshes[index].clone(),
+                    transform: shift * transform,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Maillages des héros, chargés à la demande depuis `resources/heroes/`.
 #[derive(Resource, Default)]
 struct HeroMeshes(HashMap<String, Option<Arc<ModelMesh>>>);
@@ -316,17 +339,24 @@ fn build_scene(
     mut scene: ResMut<ModelScene>,
     mut orbit: Option<ResMut<Orbit>>,
     mut ground: Local<Option<Arc<ModelMesh>>>,
+    map: Option<Res<MapScene>>,
     entities: Query<(&NetEntity, &Shown)>,
 ) {
     let mut instances = Vec::new();
+    if let Some(map) = &map {
+        instances.extend(map.instances.iter().cloned());
+    }
     match (&local, &preview) {
-        // Bac à sable : le héros du joueur, à sa position prédite, et le sol.
+        // Bac à sable : le héros du joueur, à sa position prédite, et le sol
+        // en damier s'il n'y a pas de carte.
         (Some(local), _) => {
-            let ground = ground.get_or_insert_with(|| Arc::new(ground_grid(40, 1.0)));
-            instances.push(ModelInstance {
-                mesh: ground.clone(),
-                transform: Mat4::IDENTITY,
-            });
+            if map.is_none() {
+                let ground = ground.get_or_insert_with(|| Arc::new(ground_grid(40, 1.0)));
+                instances.push(ModelInstance {
+                    mesh: ground.clone(),
+                    transform: Mat4::IDENTITY,
+                });
+            }
             if let Some(preview) = &preview {
                 let yaw = input
                     .as_ref()

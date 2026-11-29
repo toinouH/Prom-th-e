@@ -63,12 +63,15 @@ pub fn with_default_port(address: &str) -> String {
 pub struct Preview {
     /// Héros installé à afficher au démarrage ; vide = triangle de démonstration.
     pub hero: String,
+    /// Carte installée (`resources/maps/<nom>/`) ; vide = sol en damier.
+    pub map: String,
 }
 
 impl Default for Preview {
     fn default() -> Self {
         Self {
             hero: "mannequin".to_owned(),
+            map: String::new(),
         }
     }
 }

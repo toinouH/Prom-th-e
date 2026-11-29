@@ -120,96 +120,117 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
         let node_matrix = globals[node.index()];
 
         for primitive in node_mesh.primitives() {
-            if primitive.mode() != gltf::mesh::Mode::Triangles {
-                continue;
-            }
-            let reader = primitive.reader(|buffer| buffer_data(buffer, blob));
-            let Some(positions) = reader.read_positions() else {
-                continue;
-            };
-            let positions: Vec<[f32; 3]> = positions.collect();
-            let count = positions.len();
-            if mesh.vertices.len() + count > MAX_VERTICES {
-                return Err(ModelError::TooLarge(MAX_VERTICES));
-            }
-            let normals: Vec<[f32; 3]> = match reader.read_normals() {
-                Some(normals) => normals.collect(),
-                None => vec![[0.0, 1.0, 0.0]; count],
-            };
-            if normals.len() != count {
-                return Err(ModelError::Invalid(
-                    name,
-                    "autant de normales que de positions",
-                ));
-            }
-            let base = primitive
-                .material()
-                .pbr_metallic_roughness()
-                .base_color_factor();
-            let color = if primitive.material().index().is_some() {
-                [base[0], base[1], base[2]]
-            } else {
-                DEFAULT_COLOR
-            };
-
-            // Matrice de chaque sommet : skinning en pose de référence ou nœud.
-            let per_vertex: Option<Vec<Mat4>> = match &skin_matrices {
-                Some(matrices) => {
-                    let joints = reader
-                        .read_joints(0)
-                        .map(|j| j.into_u16().collect::<Vec<_>>());
-                    let weights = reader
-                        .read_weights(0)
-                        .map(|w| w.into_f32().collect::<Vec<_>>());
-                    match (joints, weights) {
-                        (Some(joints), Some(weights))
-                            if joints.len() == count && weights.len() == count =>
-                        {
-                            Some(skinned_matrices(&joints, &weights, matrices, node_matrix))
-                        }
-                        _ => None,
-                    }
-                }
-                None => None,
-            };
-
-            let first = u32::try_from(mesh.vertices.len())
-                .map_err(|_| ModelError::TooLarge(MAX_VERTICES))?;
-            for (i, (position, normal)) in positions.iter().zip(&normals).enumerate() {
-                let matrix = per_vertex.as_ref().map_or(node_matrix, |m| m[i]);
-                let p = matrix.transform_point3(Vec3::from(*position));
-                let n = (normal_matrix(matrix) * Vec3::from(*normal)).normalize_or(Vec3::Y);
-                if !p.is_finite() {
-                    return Err(ModelError::Invalid(name, "positions finies"));
-                }
-                mesh.vertices.push(Vertex {
-                    position: p.into(),
-                    normal: n.into(),
-                    color,
-                });
-            }
-
-            match reader.read_indices() {
-                Some(indices) => {
-                    let start = mesh.indices.len();
-                    for index in indices.into_u32() {
-                        if index as usize >= count {
-                            return Err(ModelError::Invalid(name, "indices dans les bornes"));
-                        }
-                        mesh.indices.push(first + index);
-                    }
-                    if (mesh.indices.len() - start) % 3 != 0 {
-                        return Err(ModelError::Invalid(name, "un multiple de 3 indices"));
-                    }
-                }
-                None => {
-                    let triangles = count - count % 3;
-                    mesh.indices.extend(first..first + triangles as u32);
-                }
-            }
+            push_primitive(
+                &mut mesh,
+                &primitive,
+                blob,
+                &name,
+                skin_matrices.as_deref(),
+                node_matrix,
+            )?;
         }
     }
 
+    finish(mesh)
+}
+
+/// Instances au plus dans une scène (garde-fou).
+pub const MAX_INSTANCES: usize = 500_000;
+
+/// Modèle à plusieurs instances : une carte. Chaque maillage glTF devient un
+/// [`ModelMesh`] dans son propre repère, chaque nœud qui le porte une instance.
+#[derive(Clone, Debug, Default)]
+pub struct SceneModel {
+    pub meshes: Vec<ModelMesh>,
+    /// (indice dans `meshes`, repère du maillage → repère de la scène)
+    pub instances: Vec<(usize, Mat4)>,
+}
+
+impl SceneModel {
+    /// Hauteur du premier triangle sous `(x, z)`, en descendant depuis `from`.
+    pub fn ground_below(&self, x: f32, z: f32, from: f32) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for &(index, transform) in &self.instances {
+            let mesh = &self.meshes[index];
+            for triangle in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|i| {
+                    transform.transform_point3(Vec3::from(mesh.vertices[i as usize].position))
+                });
+                if let Some(y) = vertical_hit(a, b, c, x, z)
+                    && y <= from
+                    && best.is_none_or(|best| y > best)
+                {
+                    best = Some(y);
+                }
+            }
+        }
+        best
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        self.instances
+            .iter()
+            .map(|(index, _)| self.meshes[*index].vertices.len())
+            .sum()
+    }
+}
+
+/// Intersection de la verticale `(x, z)` avec un triangle : hauteur.
+fn vertical_hit(a: Vec3, b: Vec3, c: Vec3, x: f32, z: f32) -> Option<f32> {
+    let denominator = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+    if denominator.abs() < 1e-12 {
+        return None; // triangle vertical
+    }
+    let u = ((b.z - c.z) * (x - c.x) + (c.x - b.x) * (z - c.z)) / denominator;
+    let v = ((c.z - a.z) * (x - c.x) + (a.x - c.x) * (z - c.z)) / denominator;
+    let w = 1.0 - u - v;
+    (u >= 0.0 && v >= 0.0 && w >= 0.0).then_some(u * a.y + v * b.y + w * c.y)
+}
+
+/// Lit un `.glb` en gardant ses instances (cartes).
+pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
+    let gltf = Gltf::from_slice(bytes)?;
+    let blob = gltf.blob.as_deref();
+    let document = &gltf.document;
+    let globals = global_transforms(document);
+
+    let mut scene = SceneModel::default();
+    let mut index_of = vec![None; document.meshes().len()];
+    let mut total = 0usize;
+    for gltf_mesh in document.meshes() {
+        let name = gltf_mesh.name().unwrap_or("sans nom").to_owned();
+        let mut mesh = ModelMesh::default();
+        for primitive in gltf_mesh.primitives() {
+            push_primitive(&mut mesh, &primitive, blob, &name, None, Mat4::IDENTITY)?;
+        }
+        total += mesh.vertices.len();
+        if total > MAX_VERTICES {
+            return Err(ModelError::TooLarge(MAX_VERTICES));
+        }
+        if let Ok(mesh) = finish(mesh) {
+            index_of[gltf_mesh.index()] = Some(scene.meshes.len());
+            scene.meshes.push(mesh);
+        }
+    }
+    for node in document.nodes() {
+        if let Some(index) = node.mesh().and_then(|mesh| index_of[mesh.index()]) {
+            if scene.instances.len() >= MAX_INSTANCES {
+                return Err(ModelError::Invalid(
+                    "scène".into(),
+                    "au plus 500 000 instances",
+                ));
+            }
+            scene.instances.push((index, globals[node.index()]));
+        }
+    }
+    if scene.instances.is_empty() {
+        return Err(ModelError::Empty);
+    }
+    Ok(scene)
+}
+
+/// Vérifie qu'il y a des triangles et calcule la boîte englobante.
+fn finish(mut mesh: ModelMesh) -> Result<ModelMesh, ModelError> {
     if mesh.indices.is_empty() {
         return Err(ModelError::Empty);
     }
@@ -221,6 +242,107 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
     }
     mesh.bounds = [min.into(), max.into()];
     Ok(mesh)
+}
+
+/// Ajoute une primitive à `mesh`, transformée par `node_matrix` ou, avec un
+/// squelette, par le skinning en pose de référence.
+fn push_primitive(
+    mesh: &mut ModelMesh,
+    primitive: &gltf::Primitive<'_>,
+    blob: Option<&[u8]>,
+    name: &str,
+    skin_matrices: Option<&[Mat4]>,
+    node_matrix: Mat4,
+) -> Result<(), ModelError> {
+    let name = name.to_owned();
+    if primitive.mode() != gltf::mesh::Mode::Triangles {
+        return Ok(());
+    }
+    let reader = primitive.reader(|buffer| buffer_data(buffer, blob));
+    let Some(positions) = reader.read_positions() else {
+        return Ok(());
+    };
+    let positions: Vec<[f32; 3]> = positions.collect();
+    let count = positions.len();
+    if mesh.vertices.len() + count > MAX_VERTICES {
+        return Err(ModelError::TooLarge(MAX_VERTICES));
+    }
+    let normals: Vec<[f32; 3]> = match reader.read_normals() {
+        Some(normals) => normals.collect(),
+        None => vec![[0.0, 1.0, 0.0]; count],
+    };
+    if normals.len() != count {
+        return Err(ModelError::Invalid(
+            name,
+            "autant de normales que de positions",
+        ));
+    }
+    let base = primitive
+        .material()
+        .pbr_metallic_roughness()
+        .base_color_factor();
+    let color = if primitive.material().index().is_some() {
+        [base[0], base[1], base[2]]
+    } else {
+        DEFAULT_COLOR
+    };
+
+    // Matrice de chaque sommet : skinning en pose de référence ou nœud.
+    let per_vertex: Option<Vec<Mat4>> = match skin_matrices {
+        Some(matrices) => {
+            let joints = reader
+                .read_joints(0)
+                .map(|j| j.into_u16().collect::<Vec<_>>());
+            let weights = reader
+                .read_weights(0)
+                .map(|w| w.into_f32().collect::<Vec<_>>());
+            match (joints, weights) {
+                (Some(joints), Some(weights))
+                    if joints.len() == count && weights.len() == count =>
+                {
+                    Some(skinned_matrices(&joints, &weights, matrices, node_matrix))
+                }
+                _ => None,
+            }
+        }
+        None => None,
+    };
+
+    let first =
+        u32::try_from(mesh.vertices.len()).map_err(|_| ModelError::TooLarge(MAX_VERTICES))?;
+    for (i, (position, normal)) in positions.iter().zip(&normals).enumerate() {
+        let matrix = per_vertex.as_ref().map_or(node_matrix, |m| m[i]);
+        let p = matrix.transform_point3(Vec3::from(*position));
+        let n = (normal_matrix(matrix) * Vec3::from(*normal)).normalize_or(Vec3::Y);
+        if !p.is_finite() {
+            return Err(ModelError::Invalid(name, "positions finies"));
+        }
+        mesh.vertices.push(Vertex {
+            position: p.into(),
+            normal: n.into(),
+            color,
+        });
+    }
+
+    match reader.read_indices() {
+        Some(indices) => {
+            let start = mesh.indices.len();
+            for index in indices.into_u32() {
+                if index as usize >= count {
+                    return Err(ModelError::Invalid(name, "indices dans les bornes"));
+                }
+                mesh.indices.push(first + index);
+            }
+            if !(mesh.indices.len() - start).is_multiple_of(3) {
+                return Err(ModelError::Invalid(name, "un multiple de 3 indices"));
+            }
+        }
+        None => {
+            let triangles = count - count % 3;
+            mesh.indices.extend(first..first + triangles as u32);
+        }
+    }
+    Ok(())
 }
 
 fn buffer_data<'a>(buffer: gltf::Buffer<'_>, blob: Option<&'a [u8]>) -> Option<&'a [u8]> {
@@ -333,6 +455,52 @@ mod tests {
             mesh.vertices.len() * Vertex::SIZE
         );
         assert_eq!(mesh.index_bytes().len(), mesh.indices.len() * 4);
+    }
+
+    #[test]
+    fn loads_a_map_as_shared_meshes_and_instances() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/test/maps/mini/map.glb"
+        );
+        let scene =
+            load_glb_scene(&std::fs::read(path).expect("carte de test")).expect("carte lisible");
+        assert_eq!(scene.meshes.len(), 1, "un maillage partagé");
+        assert_eq!(scene.instances.len(), 2);
+        assert_eq!(scene.instances[0].1.w_axis.x, -2.0);
+        assert_eq!(scene.instances[1].1.w_axis.x, 2.0);
+        // Le quad de test (0..1 × 0..2 en X/Y) est vertical : pas de sol dessous.
+        assert_eq!(scene.ground_below(-1.5, 0.0, 100.0), None);
+    }
+
+    #[test]
+    fn finds_the_ground_under_a_point() {
+        let floor = |y: f32| ModelMesh {
+            vertices: [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+                .map(|[x, z]| Vertex {
+                    position: [x, y, z],
+                    normal: [0.0, 1.0, 0.0],
+                    color: [1.0; 3],
+                })
+                .to_vec(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            bounds: [[-1.0, y, -1.0], [1.0, y, 1.0]],
+        };
+        let scene = SceneModel {
+            meshes: vec![floor(0.0)],
+            instances: vec![
+                (0, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0))),
+                (0, Mat4::from_translation(Vec3::new(0.0, 7.0, 0.0))),
+            ],
+        };
+        let near = |got: Option<f32>, want: f32| got.is_some_and(|y| (y - want).abs() < 1e-4);
+        assert!(
+            near(scene.ground_below(0.2, 0.3, 5.0), 3.0),
+            "le sol, pas le plafond"
+        );
+        assert!(near(scene.ground_below(0.2, 0.3, 100.0), 7.0));
+        assert_eq!(scene.ground_below(5.0, 0.0, 100.0), None);
+        assert_eq!(scene.vertex_count(), 8);
     }
 
     #[test]

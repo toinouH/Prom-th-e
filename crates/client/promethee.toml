@@ -28,6 +28,9 @@ dir = "resources"
 # L'option --hero <nom> passe avant ce réglage. Vide : triangle de démonstration.
 # Clic gauche maintenu pour tourner autour, molette pour zoomer.
 hero = "mannequin"
+# Carte où jouer : nom d'un dossier de resources/maps/ (option --map <nom>).
+# Vide : sol en damier.
+map = ""
 
 [server]
 # Serveur ORPHEUS à rejoindre au démarrage (Practice Range). Vide : hors ligne.

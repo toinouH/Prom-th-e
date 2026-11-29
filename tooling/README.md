@@ -31,7 +31,7 @@ cargo run -p promethee-import -- --kind hero --name <nom> --out resources <modè
 cargo run -p promethee-import -- --glb modele.glb <modèle.owmdl>
 ```
 
-Version 0 : modèles `.owmdl` 2.0 (maillages, normales, tangentes, UV, squelette, 4 influences par sommet). Les matériaux sont provisoires (un par identifiant) en attendant `.owmat` ; animations (`.owanimclip`), entités (`.owentity`) et maps (`.owmap`) viendront ensuite. Le lecteur est strict : version, tailles et indices sont vérifiés, et un fichier incohérent est refusé avec l'offset fautif. Spécification des formats : [`promethee-import/FORMATS.md`](promethee-import/FORMATS.md), établie d'après le code d'écriture de DataTool ([OWLib](https://github.com/overtools/OWLib), MIT).
+Version 0 : modèles `.owmdl` 2.0 (maillages, normales, tangentes, UV, squelette, 4 influences par sommet). Les matériaux sont provisoires (un par identifiant) en attendant `.owmat` ; cartes `.owmap` 2.x (placements de modèles, convertis en glTF instancié ; lumières, sons et entités ignorés). Animations (`.owanimclip`) et entités (`.owentity`) viendront ensuite. Le lecteur est strict : version, tailles et indices sont vérifiés, et un fichier incohérent est refusé avec l'offset fautif. Spécification des formats : [`promethee-import/FORMATS.md`](promethee-import/FORMATS.md), établie d'après le code d'écriture de DataTool ([OWLib](https://github.com/overtools/OWLib), MIT).
 
 ## Licences
 

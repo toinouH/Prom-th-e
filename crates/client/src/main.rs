@@ -77,6 +77,8 @@ fn main() {
     };
     let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
     let shown = load_hero(&library, hero, &mut notes);
+    let map = options.map.as_deref().unwrap_or(&config.preview.map);
+    let map = load_map(&library, map, &mut notes);
     let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
         Err(error) => {
@@ -127,6 +129,9 @@ fn main() {
         app.add_plugins(network::NetworkPlugin { config: session });
     }
     app.add_plugins(sim::SimulationPlugin);
+    if let Some(map) = map {
+        app.insert_resource(map);
+    }
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
         if let Some(mesh) = shown {
@@ -199,6 +204,44 @@ fn session_config(
         runtime,
         hero: hero.to_owned(),
     })
+}
+
+/// Charge la carte `name` (vide : aucune) et l'aligne pour que le sol sous
+/// l'origine (point d'apparition) soit à `y = 0`, le sol de la simulation.
+fn load_map(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<sim::MapScene> {
+    if name.is_empty() {
+        return None;
+    }
+    let Some(package) = library.of(Category::Map).find(|p| p.name == name) else {
+        notes.push(format!(
+            "carte « {name} » introuvable dans resources/maps/ : sol en damier"
+        ));
+        return None;
+    };
+    let path = package.file(model::MODEL_FILE);
+    let scene = std::fs::read(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| model::load_glb_scene(&bytes).map_err(|error| error.to_string()));
+    match scene {
+        Ok(scene) => {
+            let ground = scene.ground_below(0.0, 0.0, 1000.0);
+            notes.push(format!(
+                "carte affichée : {name} ({} modèles, {} instances, {} sommets), {}",
+                scene.meshes.len(),
+                scene.instances.len(),
+                scene.vertex_count(),
+                match ground {
+                    Some(y) => format!("sol sous l'origine à {y:.2} m, ramené à 0"),
+                    None => "pas de sol sous l'origine : carte laissée telle quelle".to_owned(),
+                }
+            ));
+            Some(sim::MapScene::new(scene, -ground.unwrap_or(0.0)))
+        }
+        Err(error) => {
+            notes.push(format!("{} illisible : {error}", path.display()));
+            None
+        }
+    }
 }
 
 /// Charge le modèle du héros `name` (vide : aucun). Un héros absent ou

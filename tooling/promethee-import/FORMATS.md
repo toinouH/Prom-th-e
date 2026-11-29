@@ -78,6 +78,38 @@ Les indices d'os pointent dans la liste des os de l'en-tête.
 | position | `vec3` | **espace monde** du modèle, sans changement d'axes |
 | orientation | `quat` | idem |
 
+## OWMAP 2.x (carte)
+
+Écrit par `DataTool extract-maps`. Les chemins sont relatifs au `.owmap` (séparateur `\` sous Windows, ramené à `/`) ; un chemin qui remonte (`..`) est refusé.
+
+### En-tête
+
+| Champ | Type | Notes |
+| --- | --- | --- |
+| version majeure, mineure | `u16`, `u16` | 2.x seulement |
+| nom | `string` | |
+| objets | `u32` | modèles instanciés par groupes |
+| détails | `u32` | placements isolés (modèles ou entités) |
+| lumières | `u32` | annoncées, pas lues |
+
+### Objets
+
+Pour chaque objet : chemin du `.owmdl` (`string`), nombre de groupes (`u32`), puis pour chaque groupe : chemin du `.owmat` (`string`), nombre de placements (`i32`), puis les placements.
+
+Un placement fait 40 octets : translation `vec3`, échelle `vec3`, rotation `quat` (x, y, z, w). Ils sont dans le repère natif du jeu, celui des sommets d'un `.owmdl` relus : aucune conversion d'axes.
+
+### Détails
+
+Pour chaque détail : chemin du modèle (`string`), chemin du `.owmat` (`string`), puis un placement. Seuls ceux dont le chemin finit par `.owmdl` sont gardés ; les entités (`.owentity`) sont comptées et signalées.
+
+Lumières, sons et effets suivent : ils sont ignorés pour l'instant.
+
+## Conversion d'une carte en glTF
+
+- Un maillage par modèle distinct (lu une seule fois), un nœud par placement : la carte reste instanciée, comme dans le jeu.
+- Un modèle manquant ou illisible est signalé et ses placements sont omis ; l'import continue.
+- Pas encore de matériaux de carte, de lumières ni de collisions.
+
 ## Conversion en glTF (promethee-import v0)
 
 - Un nœud par os (translation, rotation, échelle de la pose de référence), un `skin` dont les matrices de liaison inverses viennent de cette pose.
