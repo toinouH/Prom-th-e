@@ -152,8 +152,8 @@ impl SceneModel {
         let mut best: Option<f32> = None;
         for &(index, transform) in &self.instances {
             let mesh = &self.meshes[index];
-            for triangle in mesh.indices.chunks_exact(3) {
-                let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|i| {
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|i| {
                     transform.transform_point3(Vec3::from(mesh.vertices[i as usize].position))
                 });
                 if let Some(y) = vertical_hit(a, b, c, x, z)
