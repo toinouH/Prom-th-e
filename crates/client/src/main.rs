@@ -78,7 +78,7 @@ fn main() {
     let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
     let shown = load_hero(&library, hero, &mut notes);
     let map = options.map.as_deref().unwrap_or(&config.preview.map);
-    let map = load_map(&library, map, &mut notes);
+    let map = load_map(&library, map, options.map_floor, &mut notes);
     let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
         Err(error) => {
@@ -211,7 +211,12 @@ const SPAWN_CLEARANCE: f32 = 2.2;
 
 /// Charge la carte `name` (vide : aucune) et l'aligne pour que le sol sous
 /// l'origine (point d'apparition) soit à `y = 0`, le sol de la simulation.
-fn load_map(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<sim::MapScene> {
+fn load_map(
+    library: &Library,
+    name: &str,
+    floor: Option<f32>,
+    notes: &mut Vec<String>,
+) -> Option<sim::MapScene> {
     if name.is_empty() {
         return None;
     }
@@ -227,9 +232,22 @@ fn load_map(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<si
         .and_then(|bytes| model::load_glb_scene(&bytes).map_err(|error| error.to_string()));
     match scene {
         Ok(scene) => {
-            // Sol du point d'apparition : la surface la plus basse sous
-            // l'origine qui laisse la place à un joueur (pas un toit).
-            let ground = scene.spawn_floor(0.0, 0.0, SPAWN_CLEARANCE);
+            // Sol du point d'apparition : choisi parmi les surfaces sous
+            // l'origine (voir SceneModel::spawn_floor), sauf --map-floor.
+            let surfaces = scene.hits(0.0, 0.0);
+            notes.push(format!(
+                "surfaces à la verticale de l'origine (m, ↑ sol / ↓ plafond) : {}",
+                if surfaces.is_empty() {
+                    "aucune".to_owned()
+                } else {
+                    surfaces
+                        .iter()
+                        .map(|s| format!("{:.2}{}", s.y, if s.up { "↑" } else { "↓" }))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            ));
+            let ground = floor.or_else(|| scene.spawn_floor(0.0, 0.0, SPAWN_CLEARANCE));
             let textured = scene
                 .materials
                 .iter()
@@ -246,7 +264,8 @@ fn load_map(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<si
                 scene.textures.len(),
                 scene.skipped_textures,
                 match ground {
-                    Some(y) => format!("sol sous l'origine à {y:.2} m, ramené à 0"),
+                    Some(y) if floor.is_some() => format!("sol imposé à {y:.2} m, ramené à 0"),
+                    Some(y) => format!("sol choisi à {y:.2} m, ramené à 0"),
                     None => "pas de sol sous l'origine : carte laissée telle quelle".to_owned(),
                 }
             ));

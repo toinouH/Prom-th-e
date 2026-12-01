@@ -187,10 +187,18 @@ pub struct SceneModel {
     pub instances: Vec<(usize, Mat4)>,
 }
 
+/// Triangle traversé par une verticale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    /// Hauteur du point traversé.
+    pub y: f32,
+    /// Face tournée vers le haut (un sol), sinon vers le bas (un plafond).
+    pub up: bool,
+}
+
 impl SceneModel {
-    /// Hauteurs de tous les triangles traversés par la verticale `(x, z)`,
-    /// de bas en haut.
-    pub fn hits(&self, x: f32, z: f32) -> Vec<f32> {
+    /// Triangles traversés par la verticale `(x, z)`, de bas en haut.
+    pub fn hits(&self, x: f32, z: f32) -> Vec<Surface> {
         let mut hits = Vec::new();
         for &(look, transform) in &self.instances {
             let mesh = &self.meshes[self.looks[look].mesh];
@@ -216,31 +224,55 @@ impl SceneModel {
                     transform.transform_point3(Vec3::from(mesh.vertices[i as usize].position))
                 });
                 if let Some(y) = vertical_hit(a, b, c, x, z) {
-                    hits.push(y);
+                    // Orientation d'après les normales des sommets (celles du
+                    // jeu), plus sûres que le sens de parcours des sommets.
+                    let normal: Vec3 = triangle
+                        .iter()
+                        .map(|i| Vec3::from(mesh.vertices[*i as usize].normal))
+                        .sum();
+                    let up = transform.transform_vector3(normal).y > 0.0;
+                    hits.push(Surface { y, up });
                 }
             }
         }
-        hits.sort_by(f32::total_cmp);
+        hits.sort_by(|a, b| a.y.total_cmp(&b.y));
         hits
     }
 
     /// Hauteur du premier triangle sous `(x, z)`, en descendant depuis `from`.
     pub fn ground_below(&self, x: f32, z: f32, from: f32) -> Option<f32> {
-        self.hits(x, z).into_iter().rev().find(|y| *y <= from)
+        self.hits(x, z)
+            .into_iter()
+            .rev()
+            .map(|s| s.y)
+            .find(|y| *y <= from)
     }
 
-    /// Sol où apparaître en `(x, z)` : la surface la plus basse qui laisse au
-    /// moins `clearance` mètres libres au-dessus d'elle (pas le toit d'un
-    /// bâtiment, pas un plancher sous un autre trop proche).
+    /// Sol où apparaître en `(x, z)`, parmi les surfaces tournées vers le
+    /// haut qui laissent au moins `clearance` mètres libres :
+    ///
+    /// 1. le plus haut sol **sous un plafond** (la surface suivante au-dessus
+    ///    est tournée vers le bas) : l'intérieur d'un bâtiment plutôt que son
+    ///    toit, et pas un dessous de terrain ;
+    /// 2. sinon le plus haut sol à l'air libre.
     pub fn spawn_floor(&self, x: f32, z: f32, clearance: f32) -> Option<f32> {
         let hits = self.hits(x, z);
-        hits.iter().enumerate().find_map(|(i, y)| {
-            hits[i + 1..]
-                .iter()
-                .find(|above| **above > y + 0.01)
-                .is_none_or(|above| above - y >= clearance)
-                .then_some(*y)
-        })
+        let candidates: Vec<(f32, Option<Surface>)> = hits
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.up)
+            .filter_map(|(i, s)| {
+                let above = hits[i + 1..].iter().find(|a| a.y > s.y + 0.01).copied();
+                above
+                    .is_none_or(|a| a.y - s.y >= clearance)
+                    .then_some((s.y, above))
+            })
+            .collect();
+        let indoor = candidates
+            .iter()
+            .rev()
+            .find(|(_, above)| above.is_some_and(|a| !a.up));
+        indoor.or_else(|| candidates.last()).map(|(y, _)| *y)
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -673,7 +705,7 @@ mod tests {
             bounds: [[-1.0, y, -1.0], [1.0, y, 1.0]],
         };
         let at = |y: f32| (0, Mat4::from_translation(Vec3::new(0.0, y, 0.0)));
-        // Un rez-de-chaussée à 3 m, un étage à 7 m, un toit à 8 m.
+        // Trois planchers tournés vers le haut, à 3, 7 et 8 m.
         let scene = SceneModel {
             meshes: vec![floor(0.0)],
             looks: vec![Look {
@@ -691,11 +723,24 @@ mod tests {
         assert!(near(scene.ground_below(0.2, 0.3, 100.0), 8.0), "le toit");
         assert_eq!(scene.ground_below(5.0, 0.0, 100.0), None);
         assert_eq!(scene.vertex_count(), 12);
-        // Apparition : le plus bas des sols avec 2 m de dégagement.
-        assert!(near(scene.spawn_floor(0.2, 0.3, 2.0), 3.0));
-        // Avec 4,5 m exigés, seul le toit convient (rien au-dessus).
-        assert!(near(scene.spawn_floor(0.2, 0.3, 4.5), 8.0));
+        // Sans plafond, le plus haut sol dégagé : 8 m (7 m n'a qu'1 m libre).
+        assert!(near(scene.spawn_floor(0.2, 0.3, 2.0), 8.0));
         assert_eq!(scene.spawn_floor(5.0, 0.0, 2.0), None);
+
+        // Un plafond (face vers le bas) à 6 m au-dessus du sol de 3 m : on
+        // apparaît dedans, pas sur le toit à 8 m.
+        let mut ceiling = floor(0.0);
+        for vertex in &mut ceiling.vertices {
+            vertex.normal = [0.0, -1.0, 0.0];
+        }
+        let mut indoor = scene.clone();
+        indoor.meshes.push(ceiling);
+        indoor.looks.push(Look {
+            mesh: 1,
+            materials: vec![None],
+        });
+        indoor.instances = vec![at(-5.0), at(3.0), (1, at(6.0).1), at(8.0)];
+        assert!(near(indoor.spawn_floor(0.2, 0.3, 2.0), 3.0));
     }
 
     #[test]

@@ -115,7 +115,9 @@ Le second chemin de chaque objet ou détail est celui d'un **model look** (`.owm
 | version majeure, mineure | `u16`, `u16` | 3.x seulement |
 | type | `u32` | 0 = matériau, 1 = model look |
 
-**Model look** (type 1) : nombre d'entrées (`i64`), puis pour chacune l'identifiant de matériau (`u64`, celui que porte un maillage du `.owmdl`) et le chemin du matériau (`string`, relatif au model look).
+**Model look** (type 1) : nombre d'entrées (`i64`), puis pour chacune l'identifiant de matériau (`u64`, celui que porte un maillage du `.owmdl`) et le chemin du matériau (`string`).
+
+Attention : DataTool écrit ce chemin relatif au **fichier** du model look, pas à son dossier. Dans `Models/<m>/ModelLooks/<l>.owmat`, `..\..\Materials\<x>.owmat` désigne `Models/<m>/Materials/<x>.owmat`. L'importeur essaie d'abord la lecture habituelle (relative au dossier), puis celle-ci, et garde la première qui existe. Les chemins des textures, eux, sont relatifs au dossier du matériau.
 
 **Matériau** (type 0) :
 

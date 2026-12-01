@@ -153,6 +153,25 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
     Ok(glb)
 }
 
+/// Résout `relative`, écrit dans le fichier `from` (chemins relatifs à
+/// `base`). Normalement relatif au dossier de `from` ; mais DataTool écrit
+/// les chemins des model looks relatifs au fichier lui-même
+/// (`Models/<m>/ModelLooks/<l>.owmat` → `..\..\Materials\…` désigne
+/// `Models/<m>/Materials/…`). On garde la première lecture qui existe.
+fn locate(base: &std::path::Path, from: &str, relative: &str) -> Option<String> {
+    use promethee_import::owmat;
+    let candidates = [
+        owmat::join(owmat::parent(from), relative),
+        owmat::join(from, relative),
+    ];
+    let mut candidates = candidates.into_iter().flatten();
+    let first = candidates.next()?;
+    if base.join(&first).is_file() {
+        return Some(first);
+    }
+    candidates.find(|c| base.join(c).is_file()).or(Some(first))
+}
+
 /// Bilan de la lecture des matériaux d'une carte.
 #[derive(Default)]
 struct MaterialsRead {
@@ -187,10 +206,9 @@ fn read_materials(
         match read(look_path) {
             Ok(Owmat::ModelLook(look)) => {
                 bilan.looks += 1;
-                let dir = owmat::parent(look_path);
                 let mut entries = std::collections::HashMap::new();
                 for (key, relative) in look.materials {
-                    if let Some(material) = owmat::join(dir, &relative) {
+                    if let Some(material) = locate(base, look_path, &relative) {
                         material_paths.insert(material.clone());
                         entries.insert(key, material);
                     }
@@ -209,7 +227,7 @@ fn read_materials(
                 bilan.materials += 1;
                 let Some(texture) = material
                     .base_color()
-                    .and_then(|relative| owmat::join(owmat::parent(&material_path), relative))
+                    .and_then(|relative| locate(base, &material_path, relative))
                 else {
                     continue;
                 };

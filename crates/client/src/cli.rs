@@ -13,6 +13,8 @@ options :
   --hero <nom>     héros de resources/heroes/ à afficher (passe avant [preview])
   --no-hero        affiche le triangle de démonstration au lieu d'un héros
   --map <nom>      carte de resources/maps/ où jouer (passe avant [preview] map)
+  --map-floor <y>  hauteur (mètres, repère de la carte) du sol où apparaître,
+                   à la place du choix automatique (voir le journal)
   --orbit          visionneuse : la caméra tourne autour du héros, sans le piloter
   --connect <adr>  rejoint le serveur ORPHEUS (hôte ou hôte:port, passe avant [server])
   --name <nom>     nom du joueur sur le serveur
@@ -24,12 +26,13 @@ Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
 Dans la fenêtre : clic pour capturer la souris (Échap la libère), ZQSD / WASD pour
 se déplacer, espace pour sauter, souris pour regarder, molette pour la caméra.";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     pub backend: Option<GraphicsBackend>,
     /// `Some("")` : aucun héros (`--no-hero`).
     pub hero: Option<String>,
     pub map: Option<String>,
+    pub map_floor: Option<f32>,
     pub connect: Option<String>,
     pub name: Option<String>,
     pub runtime: Option<String>,
@@ -42,6 +45,7 @@ pub struct Options {
 pub enum CliError {
     Backend(UnknownBackend),
     MissingValue(&'static str),
+    Number(&'static str, String),
     Unknown(String),
 }
 
@@ -50,6 +54,7 @@ impl std::fmt::Display for CliError {
         match self {
             Self::Backend(error) => write!(f, "{error}"),
             Self::MissingValue(flag) => write!(f, "{flag} attend une valeur"),
+            Self::Number(flag, value) => write!(f, "{flag} attend un nombre, pas « {value} »"),
             Self::Unknown(arg) => write!(f, "option inconnue : {arg}"),
         }
     }
@@ -79,6 +84,15 @@ where
             "--map" => {
                 let name = iter.next().ok_or(CliError::MissingValue("--map"))?;
                 options.map = Some(name.clone());
+            }
+            "--map-floor" => {
+                let value = iter.next().ok_or(CliError::MissingValue("--map-floor"))?;
+                let y = value
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|y| y.is_finite())
+                    .ok_or_else(|| CliError::Number("--map-floor", value.clone()))?;
+                options.map_floor = Some(y);
             }
             "--connect" => {
                 let address = iter.next().ok_or(CliError::MissingValue("--connect"))?;
@@ -127,6 +141,14 @@ mod tests {
             parse(["--map", "practice-range"]).unwrap().map.as_deref(),
             Some("practice-range")
         );
+        assert_eq!(
+            parse(["--map-floor", "-12.5"]).unwrap().map_floor,
+            Some(-12.5)
+        );
+        assert!(matches!(
+            parse(["--map-floor", "haut"]),
+            Err(CliError::Number(..))
+        ));
         let options = parse(["--connect", "127.0.0.1", "--name", "Joueur"]).unwrap();
         assert_eq!(options.connect.as_deref(), Some("127.0.0.1"));
         assert_eq!(options.name.as_deref(), Some("Joueur"));
