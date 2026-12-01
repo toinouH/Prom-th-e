@@ -19,14 +19,12 @@ mod sandbox;
 mod sim;
 mod viewer;
 
-use std::sync::Arc;
-
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, WgpuSettings};
 use bevy::window::PresentMode;
 use client_assets::library::{self, Category, Library};
-use client_assets::model::{self, ModelMesh};
+use client_assets::model;
 use client_render::{PrometheeRenderPlugin, backend, recovery};
 
 use config::Config;
@@ -135,12 +133,12 @@ fn main() {
     }
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
-        if let Some(mesh) = shown {
-            app.add_plugins(viewer::ViewerPlugin { mesh });
+        if let Some(hero) = shown {
+            app.add_plugins(viewer::ViewerPlugin { hero });
         }
     } else {
-        if let Some(mesh) = shown {
-            app.insert_resource(viewer::PreviewHero(mesh));
+        if let Some(hero) = shown {
+            app.insert_resource(viewer::PreviewHero(hero));
         }
         app.add_plugins(sandbox::SandboxPlugin);
     }
@@ -327,7 +325,7 @@ fn load_map(
 
 /// Charge le modèle du héros `name` (vide : aucun). Un héros absent ou
 /// illisible est signalé ; le jeu affiche alors le triangle de démonstration.
-fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<Arc<ModelMesh>> {
+fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<sim::HeroModel> {
     if name.is_empty() {
         return None;
     }
@@ -340,15 +338,17 @@ fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<A
     let path = package.file(model::MODEL_FILE);
     let loaded = std::fs::read(&path)
         .map_err(|error| error.to_string())
-        .and_then(|bytes| model::load_glb(&bytes).map_err(|error| error.to_string()));
+        .and_then(|bytes| sim::HeroModel::from_glb(&bytes));
     match loaded {
-        Ok(mesh) => {
+        Ok(hero) => {
             notes.push(format!(
-                "héros affiché : {name} ({} sommets, {} triangles)",
-                mesh.vertices.len(),
-                mesh.indices.len() / 3
+                "héros affiché : {name} ({} sommets, {} triangles, {} partie(s) texturée(s) sur {})",
+                hero.mesh.vertices.len(),
+                hero.mesh.indices.len() / 3,
+                hero.textured_parts(),
+                hero.mesh.parts.len(),
             ));
-            Some(Arc::new(mesh))
+            Some(hero)
         }
         Err(error) => {
             notes.push(format!("{} illisible : {error}", path.display()));

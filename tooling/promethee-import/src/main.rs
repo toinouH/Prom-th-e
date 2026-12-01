@@ -105,7 +105,11 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
             }
         }
     }
-    let materials = read_materials(base, &map, &mut assets);
+    let materials = read_materials(
+        base,
+        map.placements.iter().map(|p| p.material.as_str()),
+        &mut assets,
+    );
     let (glb, report) = to_gltf::map_to_glb(&map, &assets);
     println!(
         "{} : carte « {} », {} modèle(s), {} placement(s)",
@@ -183,9 +187,9 @@ struct MaterialsRead {
 /// Lit les model looks des placements, leurs matériaux et les textures de
 /// couleur (DDS) que ceux-ci désignent. Un fichier absent ou illisible est
 /// signalé ; la partie concernée sera en couleur unie.
-fn read_materials(
+fn read_materials<'a>(
     base: &std::path::Path,
-    map: &owmap::Map,
+    looks: impl IntoIterator<Item = &'a str>,
     assets: &mut to_gltf::MapAssets,
 ) -> MaterialsRead {
     use promethee_import::owmat::{self, Owmat};
@@ -195,12 +199,8 @@ fn read_materials(
         let bytes = std::fs::read(&path).map_err(|e| format!("{} : {e}", path.display()))?;
         owmat::read(&bytes).map_err(|e| format!("{} : {e}", path.display()))
     };
-    let looks: std::collections::BTreeSet<&str> = map
-        .placements
-        .iter()
-        .map(|p| p.material.as_str())
-        .filter(|look| !look.is_empty())
-        .collect();
+    let looks: std::collections::BTreeSet<&str> =
+        looks.into_iter().filter(|look| !look.is_empty()).collect();
     let mut material_paths = std::collections::BTreeSet::new();
     for look_path in looks {
         match read(look_path) {
@@ -279,15 +279,31 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     }
     let data = std::fs::read(&input).map_err(|e| format!("{} : {e}", input.display()))?;
     let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
-    let (glb, report) = to_gltf::to_glb(&model);
+    // Model look du modèle (`ModelLooks/<l>.owmat`, relatif au .owmdl) :
+    // matériaux et textures de couleur, s'ils ont été exportés.
+    let base = input.parent().unwrap_or(std::path::Path::new("."));
+    let look = owmap::normalize_path(&model.model_look);
+    let mut assets = to_gltf::MapAssets::default();
+    let materials = read_materials(base, [look.as_str()], &mut assets);
+    let entries = assets.looks.get(&look).cloned().unwrap_or_default();
+    let (glb, report) = to_gltf::to_glb_with(&model, &assets, &entries);
 
     println!(
-        "{} : {} os, {} maillage(s), {} matériau(x) provisoire(s)",
+        "{} : {} os, {} maillage(s), {} matériau(x), {} texture(s) de couleur embarquée(s)",
         input.display(),
         model.bones.len(),
         model.meshes.len(),
-        report.materials
+        report.materials,
+        report.textures,
     );
+    if look.is_empty() {
+        println!("  pas de model look dans le .owmdl : matériaux provisoires");
+    } else if materials.looks == 0 {
+        println!("  model look {look} introuvable : matériaux provisoires");
+    }
+    for problem in materials.problems.iter().take(5) {
+        println!("  {problem}");
+    }
     if report.vertices_with_dropped_influences > 0 {
         println!(
             "  {} sommet(s) avaient plus de 4 influences : les 4 plus fortes sont gardées",

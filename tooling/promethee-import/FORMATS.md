@@ -139,6 +139,10 @@ DataTool ne nomme pas les rôles. Ceux établis sur un export de la 2.25 (742 ma
 
 Les shaders `0x26`, `0x32` et `0x38` (quelques dizaines de parties) n'ont pas encore de rôle de couleur identifié : leurs parties restent en couleur unie.
 
+## Model look d'un héros
+
+L'en-tête d'un `.owmdl` donne le chemin de son premier model look, relatif au dossier du `.owmdl` (`ModelLooks/<l>.owmat`). L'importeur le lit s'il est présent : les parties du héros reçoivent leurs vrais matériaux et leurs textures de couleur, embarquées en DDS comme pour les cartes. Sinon, matériaux provisoires, un par identifiant. Il faut exporter avec `--convert-textures-type=dds`.
+
 ## Conversion d'une carte en glTF
 
 - La géométrie de chaque modèle est écrite une seule fois. Il y a un maillage glTF par couple (modèle, model look), dont les primitives partagent ces accesseurs et ne diffèrent que par le matériau. Il y a un nœud par placement : la carte reste instanciée, comme dans le jeu.

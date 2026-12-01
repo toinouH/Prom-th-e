@@ -4,12 +4,11 @@
 //! Le modèle tourne lentement tout seul ; clic gauche maintenu pour le faire
 //! tourner à la main (il reprend seul après un moment), molette pour zoomer.
 
-use std::sync::Arc;
+use crate::sim::HeroModel;
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::math::Vec3;
 use bevy::prelude::*;
-use client_assets::model::ModelMesh;
 use client_render::ModelCamera;
 
 /// Vitesse de la rotation automatique, en radians par seconde.
@@ -20,13 +19,13 @@ const DRAG_SPEED: f32 = 0.008;
 const AUTO_RESUME: f32 = 3.0;
 
 pub struct ViewerPlugin {
-    pub mesh: Arc<ModelMesh>,
+    pub hero: HeroModel,
 }
 
 impl Plugin for ViewerPlugin {
     fn build(&self, app: &mut App) {
-        let (center, radius) = self.mesh.bounding_sphere();
-        app.insert_resource(PreviewHero(self.mesh.clone()))
+        let (center, radius) = self.hero.mesh.bounding_sphere();
+        app.insert_resource(PreviewHero(self.hero.clone()))
             .insert_resource(Orbit::new(Vec3::from(center), radius))
             .add_systems(Update, orbit);
     }
@@ -35,7 +34,7 @@ impl Plugin for ViewerPlugin {
 /// Héros de la visionneuse, affiché à l'origine (la scène est construite par
 /// la simulation, avec les entités répliquées).
 #[derive(Resource, Clone)]
-pub struct PreviewHero(pub Arc<ModelMesh>);
+pub struct PreviewHero(pub HeroModel);
 
 /// Position de la caméra autour du modèle.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]

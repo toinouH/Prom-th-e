@@ -109,12 +109,22 @@ const DEFAULT_COLOR: [f32; 3] = [0.8, 0.8, 0.8];
 
 /// Lit un `.glb` autonome (le format des paquets).
 pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
+    load_glb_textured(bytes).map(|(mesh, _)| mesh)
+}
+
+/// Comme [`load_glb`], avec la texture de couleur (DDS embarqué) de chaque
+/// partie du maillage, quand le paquet en a une.
+pub fn load_glb_textured(
+    bytes: &[u8],
+) -> Result<(ModelMesh, Vec<Option<TextureData>>), ModelError> {
     let gltf = Gltf::from_slice(bytes)?;
     let blob = gltf.blob.as_deref();
     let document = &gltf.document;
 
     let globals = global_transforms(document);
     let mut mesh = ModelMesh::default();
+    let mut textures = Vec::new();
+    let mut cache = std::collections::HashMap::new();
 
     for node in document.nodes() {
         let Some(node_mesh) = node.mesh() else {
@@ -138,6 +148,7 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
         let node_matrix = globals[node.index()];
 
         for primitive in node_mesh.primitives() {
+            let parts = mesh.parts.len();
             push_primitive(
                 &mut mesh,
                 &primitive,
@@ -147,10 +158,13 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
                 node_matrix,
                 None,
             )?;
+            if mesh.parts.len() > parts {
+                textures.push(base_color_texture(&primitive.material(), blob, &mut cache));
+            }
         }
     }
 
-    finish(mesh)
+    finish(mesh).map(|mesh| (mesh, textures))
 }
 
 /// Instances au plus dans une scène (garde-fou).
@@ -415,6 +429,29 @@ pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
         return Err(ModelError::Empty);
     }
     Ok(scene)
+}
+
+/// Texture de couleur (DDS embarqué) d'un matériau glTF, lue une fois par
+/// image grâce à `cache`. `None` sans texture, ou si elle est illisible.
+fn base_color_texture(
+    material: &gltf::Material<'_>,
+    blob: Option<&[u8]>,
+    cache: &mut std::collections::HashMap<usize, Option<TextureData>>,
+) -> Option<TextureData> {
+    let image = material
+        .pbr_metallic_roughness()
+        .base_color_texture()?
+        .texture()
+        .source();
+    cache
+        .entry(image.index())
+        .or_insert_with(|| match image.source() {
+            gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
+                view_bytes(&view, blob).and_then(|b| TextureData::from_dds(b).ok())
+            }
+            _ => None,
+        })
+        .clone()
 }
 
 /// Octets d'une vue du tampon binaire.
@@ -693,6 +730,19 @@ mod tests {
         assert!(mesh.vertices.iter().all(|v| v.color == [1.0; 3]));
         // Le quad de test (0..1 × 0..2 en X/Y) est vertical : pas de sol dessous.
         assert_eq!(scene.ground_below(-1.5, 0.0, 100.0), None);
+    }
+
+    #[test]
+    fn single_model_loading_keeps_the_texture_of_each_part() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/test/maps/mini/map.glb"
+        ))
+        .unwrap();
+        let (mesh, textures) = load_glb_textured(&bytes).unwrap();
+        assert_eq!(mesh.parts.len(), 2, "une partie par nœud");
+        assert_eq!(textures.len(), 2);
+        assert!(textures[0].is_some() && textures[1].is_none());
     }
 
     #[test]

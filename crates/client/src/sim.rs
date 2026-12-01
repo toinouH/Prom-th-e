@@ -225,9 +225,62 @@ impl MapScene {
     }
 }
 
-/// Maillages des héros, chargés à la demande depuis `resources/heroes/`.
+/// Modèle d'un héros : son maillage et, si le paquet en a, les textures de
+/// couleur de ses parties.
+#[derive(Clone, Debug)]
+pub struct HeroModel {
+    pub mesh: Arc<ModelMesh>,
+    pub materials: Option<Arc<[PartMaterial]>>,
+}
+
+impl HeroModel {
+    /// Lit le `model.glb` d'un paquet de héros.
+    pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
+        let (mesh, textures) = model::load_glb_textured(bytes).map_err(|e| e.to_string())?;
+        let materials = textures.iter().any(Option::is_some).then(|| {
+            textures
+                .into_iter()
+                .map(|texture| PartMaterial {
+                    color: [1.0; 3],
+                    base_color: texture.map(Arc::new),
+                    hidden: false,
+                })
+                .collect()
+        });
+        Ok(Self {
+            mesh: Arc::new(mesh),
+            materials,
+        })
+    }
+
+    /// Sans texture : couleur des sommets.
+    #[cfg(test)]
+    pub fn untextured(mesh: ModelMesh) -> Self {
+        Self {
+            mesh: Arc::new(mesh),
+            materials: None,
+        }
+    }
+
+    /// Parties texturées.
+    pub fn textured_parts(&self) -> usize {
+        self.materials
+            .as_ref()
+            .map_or(0, |m| m.iter().filter(|p| p.base_color.is_some()).count())
+    }
+
+    pub fn instance(&self, transform: Mat4) -> ModelInstance {
+        ModelInstance {
+            mesh: self.mesh.clone(),
+            transform,
+            materials: self.materials.clone(),
+        }
+    }
+}
+
+/// Modèles des héros, chargés à la demande depuis `resources/heroes/`.
 #[derive(Resource, Default)]
-struct HeroMeshes(HashMap<String, Option<Arc<ModelMesh>>>);
+struct HeroMeshes(HashMap<String, Option<HeroModel>>);
 
 /// Étapes de la simulation dans `FixedUpdate`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -399,16 +452,14 @@ fn build_scene(
                     .as_ref()
                     .map_or(local.predicted.yaw, |input| input.yaw);
                 let position = shown_position(local, fixed.overstep_fraction());
-                instances.push(ModelInstance::new(
-                    preview.0.clone(),
-                    Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), position),
-                ));
+                instances.push(preview.0.instance(Mat4::from_rotation_translation(
+                    Quat::from_rotation_y(yaw),
+                    position,
+                )));
             }
         }
         // Visionneuse : le héros à l'origine.
-        (None, Some(preview)) => {
-            instances.push(ModelInstance::new(preview.0.clone(), Mat4::IDENTITY))
-        }
+        (None, Some(preview)) => instances.push(preview.0.instance(Mat4::IDENTITY)),
         (None, None) => {}
     }
     let local_id = local.as_ref().and_then(|local| local.id);
@@ -418,17 +469,17 @@ fn build_scene(
             continue; // le joueur local est affiché depuis sa prédiction
         }
         let hero = &net.appearance.hero;
-        let mesh = meshes
+        let model = meshes
             .0
             .entry(hero.clone())
             .or_insert_with(|| load_hero(library.as_deref(), hero))
             .clone()
             .or_else(|| preview.as_ref().map(|p| p.0.clone()));
-        let Some(mesh) = mesh else {
+        let Some(model) = model else {
             continue;
         };
-        reach = reach.max(Vec3::from(shown.0.position).length() + mesh.bounding_sphere().1);
-        instances.push(ModelInstance::new(mesh, transform(&shown.0)));
+        reach = reach.max(Vec3::from(shown.0.position).length() + model.mesh.bounding_sphere().1);
+        instances.push(model.instance(transform(&shown.0)));
     }
     // Visionneuse : la caméra recule pour garder les entités dans le cadre.
     if let Some(orbit) = orbit.as_mut()
@@ -488,16 +539,16 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
     mesh
 }
 
-fn load_hero(library: Option<&ContentLibrary>, name: &str) -> Option<Arc<ModelMesh>> {
+fn load_hero(library: Option<&ContentLibrary>, name: &str) -> Option<HeroModel> {
     let package = library?.0.of(Category::Hero).find(|p| p.name == name)?;
     let path = package.file(model::MODEL_FILE);
     match std::fs::read(&path)
         .map_err(|e| e.to_string())
-        .and_then(|bytes| model::load_glb(&bytes).map_err(|e| e.to_string()))
+        .and_then(|bytes| HeroModel::from_glb(&bytes))
     {
-        Ok(mesh) => {
+        Ok(model) => {
             info!("simulation : modèle du héros « {name} » chargé");
-            Some(Arc::new(mesh))
+            Some(model)
         }
         Err(error) => {
             warn!("simulation : {} illisible : {error}", path.display());
@@ -578,7 +629,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .add_plugins(SimulationPlugin)
-            .insert_resource(PreviewHero(Arc::new(ModelMesh::default())));
+            .insert_resource(PreviewHero(HeroModel::untextured(ModelMesh::default())));
         let mut events = vec![
             GameEvent::SimulationRate {
                 tick: Duration::from_millis(8),

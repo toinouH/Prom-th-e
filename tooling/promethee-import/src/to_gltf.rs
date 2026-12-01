@@ -21,6 +21,8 @@ pub struct Report {
     /// Maillages dont les couleurs de sommets ne sont pas encore exportées.
     pub meshes_with_colors_skipped: usize,
     pub materials: usize,
+    /// Textures de couleur embarquées.
+    pub textures: usize,
 }
 
 /// Tampon binaire du glTF, avec ses vues et accesseurs.
@@ -84,6 +86,21 @@ const UNSIGNED_INT: u32 = 5125;
 
 /// Convertit le modèle en `.glb` autonome.
 pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
+    to_glb_with(
+        model,
+        &MapAssets::default(),
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Comme [`to_glb`], avec les matériaux lus de son model look (`look` :
+/// identifiant de matériau → chemin du matériau dans `assets`) : les parties
+/// reçoivent leur vrai matériau et leur texture de couleur embarquée.
+pub fn to_glb_with(
+    model: &Model,
+    assets: &MapAssets,
+    look: &std::collections::HashMap<u64, String>,
+) -> (Vec<u8>, Report) {
     let mut b = Builder::default();
     let mut report = Report {
         hardpoints_skipped: model.hardpoints.len(),
@@ -101,15 +118,27 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
         .enumerate()
         .map(|(index, id)| (id, index))
         .collect();
-    let materials: Vec<Value> = material_ids
-        .keys()
-        .map(|id| json!({ "name": format!("material_{id:016X}"), "pbrMetallicRoughness": { "metallicFactor": 0.0 } }))
-        .collect();
-    report.materials = materials.len();
+    // Matériaux lus du model look d'abord, puis un provisoire par
+    // identifiant restant.
+    let mut writer = MaterialWriter::default();
+    let mut slot: BTreeMap<u64, usize> = BTreeMap::new();
+    for id in material_ids.keys() {
+        if let Some(material) = look.get(id).and_then(|p| writer.get(&mut b, assets, p)) {
+            slot.insert(*id, material);
+        }
+    }
+    for id in material_ids.keys() {
+        if !slot.contains_key(id) {
+            writer.materials.push(json!({ "name": format!("material_{id:016X}"), "pbrMetallicRoughness": { "metallicFactor": 0.0 } }));
+            slot.insert(*id, writer.materials.len() - 1);
+        }
+    }
+    report.materials = writer.materials.len();
+    report.textures = writer.images.len();
 
     let primitives: Vec<Value> = geometry(&mut b, model, has_skin, &mut report)
         .into_iter()
-        .map(|part| part.primitive(Some(material_ids[&part.material])))
+        .map(|part| part.primitive(Some(slot[&part.material])))
         .collect();
 
     // Nœuds : 0 = racine, 1 = maillage, puis un nœud par os.
@@ -164,7 +193,6 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
         "scenes": [{ "nodes": [0] }],
         "nodes": nodes,
         "meshes": [{ "name": model.name, "primitives": primitives }],
-        "materials": materials,
         "accessors": b.accessors,
         "bufferViews": b.views,
         "buffers": [{ "byteLength": b.bin.len() }],
@@ -172,6 +200,7 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
     if !skins.is_empty() {
         document["skins"] = json!(skins);
     }
+    writer.finish(&mut document);
     (glb(&document, b.bin), report)
 }
 
@@ -479,6 +508,70 @@ pub struct MapAssets {
     pub textures: std::collections::HashMap<String, Vec<u8>>,
 }
 
+/// Matériaux glTF d'un fichier, créés à la demande depuis les matériaux
+/// lus (un par chemin), avec leurs textures de couleur embarquées en DDS.
+#[derive(Default)]
+struct MaterialWriter<'a> {
+    of: std::collections::HashMap<&'a str, usize>,
+    texture_of: std::collections::HashMap<&'a str, usize>,
+    materials: Vec<Value>,
+    textures: Vec<Value>,
+    images: Vec<Value>,
+}
+
+impl<'a> MaterialWriter<'a> {
+    /// Matériau glTF du matériau lu `path`, ou `None` s'il n'a pas été lu.
+    fn get(&mut self, b: &mut Builder, assets: &'a MapAssets, path: &str) -> Option<usize> {
+        let (path, shader) = assets.shaders.get_key_value(path)?;
+        if let Some(index) = self.of.get(path.as_str()) {
+            return Some(*index);
+        }
+        let texture = assets
+            .base_colors
+            .get(path)
+            .filter(|t| assets.textures.contains_key(t.as_str()))
+            .map(|texture| {
+                *self.texture_of.entry(texture.as_str()).or_insert_with(|| {
+                    let view = b.view(&assets.textures[texture], None);
+                    self.images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": texture }));
+                    let image = self.images.len() - 1;
+                    self.textures.push(json!({
+                        "source": image,
+                        "extensions": { "MSFT_texture_dds": { "source": image } },
+                    }));
+                    self.textures.len() - 1
+                })
+            });
+        let mut pbr = json!({ "metallicFactor": 0.0 });
+        if let Some(texture) = texture {
+            pbr["baseColorTexture"] = json!({ "index": texture });
+        }
+        self.materials.push(json!({
+            "name": path,
+            "pbrMetallicRoughness": pbr,
+            "extras": { "owShader": shader },
+        }));
+        self.of.insert(path.as_str(), self.materials.len() - 1);
+        Some(self.materials.len() - 1)
+    }
+
+    fn is_textured(&self, material: usize) -> bool {
+        self.materials[material]["pbrMetallicRoughness"]["baseColorTexture"].is_object()
+    }
+
+    /// Ajoute matériaux, textures et images au document.
+    fn finish(self, document: &mut Value) {
+        if !self.textures.is_empty() {
+            document["textures"] = json!(self.textures);
+            document["images"] = json!(self.images);
+            document["extensionsUsed"] = json!(["MSFT_texture_dds"]);
+        }
+        if !self.materials.is_empty() {
+            document["materials"] = json!(self.materials);
+        }
+    }
+}
+
 /// Convertit une carte en `.glb` : un maillage glTF par couple (modèle, model
 /// look), qui partagent la géométrie du modèle ; un nœud par placement
 /// (instances). Les textures de couleur sont embarquées en DDS (extension
@@ -491,10 +584,8 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
 
     let mut geometries: HashMap<&str, Option<Vec<Part>>> = HashMap::new();
     let mut mesh_of: HashMap<(&str, &str), usize> = HashMap::new();
-    let mut material_of: HashMap<&str, usize> = HashMap::new();
-    let mut texture_of: HashMap<&str, usize> = HashMap::new();
-    let (mut meshes, mut nodes, mut materials, mut textures, mut images) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut writer = MaterialWriter::default();
+    let (mut meshes, mut nodes) = (Vec::new(), Vec::new());
 
     for placement in &map.placements {
         let parts = geometries
@@ -515,44 +606,10 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
                 let look = assets.looks.get(&placement.material);
                 let mut primitives = Vec::new();
                 for part in parts.iter() {
-                    // Matériau lu : un matériau glTF (avec sa texture de couleur
-                    // si elle est lisible) et l'index de son shader en extras.
                     let material = look
                         .and_then(|look| look.get(&part.material))
-                        .and_then(|path| assets.shaders.get_key_value(path.as_str()))
-                        .map(|(path, shader)| {
-                            *material_of.entry(path.as_str()).or_insert_with(|| {
-                                let texture = assets
-                                    .base_colors
-                                    .get(path)
-                                    .filter(|t| assets.textures.contains_key(t.as_str()))
-                                    .map(|texture| {
-                                        *texture_of.entry(texture.as_str()).or_insert_with(|| {
-                                            let view = b.view(&assets.textures[texture], None);
-                                            images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": texture }));
-                                            let image = images.len() - 1;
-                                            textures.push(json!({
-                                                "source": image,
-                                                "extensions": { "MSFT_texture_dds": { "source": image } },
-                                            }));
-                                            textures.len() - 1
-                                        })
-                                    });
-                                let mut pbr = json!({ "metallicFactor": 0.0 });
-                                if let Some(texture) = texture {
-                                    pbr["baseColorTexture"] = json!({ "index": texture });
-                                }
-                                materials.push(json!({
-                                    "name": path,
-                                    "pbrMetallicRoughness": pbr,
-                                    "extras": { "owShader": shader },
-                                }));
-                                materials.len() - 1
-                            })
-                        });
-                    let textured = material.is_some_and(|m| {
-                        materials[m]["pbrMetallicRoughness"]["baseColorTexture"].is_object()
-                    });
+                        .and_then(|path| writer.get(&mut b, assets, path));
+                    let textured = material.is_some_and(|m| writer.is_textured(m));
                     if !textured {
                         report.untextured_parts += 1;
                     }
@@ -572,8 +629,8 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
     }
     report.models = geometries.values().filter(|g| g.is_some()).count();
     report.placements = nodes.len();
-    report.materials = materials.len();
-    report.textures = images.len();
+    report.materials = writer.materials.len();
+    report.textures = writer.images.len();
 
     let roots: Vec<usize> = (0..nodes.len()).collect();
     let mut document = json!({
@@ -586,12 +643,7 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
         "bufferViews": b.views,
         "buffers": [{ "byteLength": b.bin.len() }],
     });
-    if !materials.is_empty() {
-        document["materials"] = json!(materials);
-        document["textures"] = json!(textures);
-        document["images"] = json!(images);
-        document["extensionsUsed"] = json!(["MSFT_texture_dds"]);
-    }
+    writer.finish(&mut document);
     (glb(&document, b.bin), report)
 }
 
@@ -666,6 +718,34 @@ mod map_tests {
             .into(),
         };
         (map, assets)
+    }
+
+    #[test]
+    fn hero_gets_the_materials_and_textures_of_its_model_look() {
+        let (_, assets) = mini_map();
+        let model = &assets.models["Models/quad/quad.owmdl"];
+        let look = &assets.looks["Models/quad/ModelLooks/red.owmat"];
+        let (glb, report) = to_glb_with(model, &assets, look);
+        assert_eq!((report.materials, report.textures), (1, 1));
+        let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
+        let material = gltf
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .material();
+        assert!(
+            material
+                .pbr_metallic_roughness()
+                .base_color_texture()
+                .is_some()
+        );
+        promethee_pack::inspect_glb(&glb).expect("accepté par promethee-pack");
+        // Sans model look : matériaux provisoires, pas de texture.
+        let (_, plain) = to_glb(model);
+        assert_eq!(plain.textures, 0);
     }
 
     #[test]
