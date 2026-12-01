@@ -206,6 +206,9 @@ fn session_config(
     })
 }
 
+/// Hauteur libre exigée au-dessus du sol d'apparition, en mètres.
+const SPAWN_CLEARANCE: f32 = 2.2;
+
 /// Charge la carte `name` (vide : aucune) et l'aligne pour que le sol sous
 /// l'origine (point d'apparition) soit à `y = 0`, le sol de la simulation.
 fn load_map(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<sim::MapScene> {
@@ -224,12 +227,24 @@ fn load_map(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<si
         .and_then(|bytes| model::load_glb_scene(&bytes).map_err(|error| error.to_string()));
     match scene {
         Ok(scene) => {
-            let ground = scene.ground_below(0.0, 0.0, 1000.0);
+            // Sol du point d'apparition : la surface la plus basse sous
+            // l'origine qui laisse la place à un joueur (pas un toit).
+            let ground = scene.spawn_floor(0.0, 0.0, SPAWN_CLEARANCE);
+            let textured = scene
+                .materials
+                .iter()
+                .filter(|m| m.base_color.is_some())
+                .count();
             notes.push(format!(
-                "carte affichée : {name} ({} modèles, {} instances, {} sommets), {}",
+                "carte affichée : {name} ({} modèles, {} habillages, {} instances, {} sommets ; \
+                 {} matériaux dont {textured} texturés, {} textures, {} illisibles), {}",
                 scene.meshes.len(),
+                scene.looks.len(),
                 scene.instances.len(),
                 scene.vertex_count(),
+                scene.materials.len(),
+                scene.textures.len(),
+                scene.skipped_textures,
                 match ground {
                     Some(y) => format!("sol sous l'origine à {y:.2} m, ramené à 0"),
                     None => "pas de sol sous l'origine : carte laissée telle quelle".to_owned(),

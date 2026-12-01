@@ -11,6 +11,7 @@
 
 pub mod library;
 pub mod model;
+pub mod texture;
 
 use std::collections::HashSet;
 use std::fmt;

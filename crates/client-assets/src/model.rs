@@ -8,25 +8,40 @@
 //! (`Σ poids · global(os) · inverse_bind(os)`), ce qui donne la bonne forme
 //! quel que soit l'outil qui a produit le fichier.
 //!
-//! Pas encore de textures ni d'animation : chaque sommet porte la couleur de
-//! base de son matériau.
+//! Un héros ([`load_glb`]) porte la couleur de base de ses matériaux dans
+//! ses sommets. Une carte ([`load_glb_scene`]) garde ses matériaux à part :
+//! une même géométrie peut y être habillée différemment d'une instance à
+//! l'autre, et les textures de couleur (DDS) sont lues avec elle.
+//! Pas encore d'animation.
 
 use glam::{Mat3, Mat4, Vec3};
 use gltf::Gltf;
 
-/// Sommet tel qu'envoyé au GPU : 9 `f32`, 36 octets.
+use crate::texture::{DDS_MIME, TextureData};
+
+/// Sommet tel qu'envoyé au GPU : 11 `f32`, 44 octets.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    /// Couleur de base du matériau, linéaire.
+    /// Couleur de base du matériau, linéaire (blanc dans une carte : la
+    /// couleur vient alors du matériau de l'instance).
     pub color: [f32; 3],
+    /// Coordonnées de texture (`TEXCOORD_0`, origine en haut à gauche).
+    pub uv: [f32; 2],
 }
 
 impl Vertex {
     /// Taille d'un sommet en octets.
-    pub const SIZE: usize = 36;
+    pub const SIZE: usize = 44;
+}
+
+/// Plage d'indices d'une primitive glTF : l'unité qui reçoit un matériau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeshPart {
+    pub first_index: u32,
+    pub index_count: u32,
 }
 
 /// Maillage complet d'un modèle.
@@ -34,6 +49,8 @@ impl Vertex {
 pub struct ModelMesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// Une partie par primitive, dans l'ordre du fichier.
+    pub parts: Vec<MeshPart>,
     /// Boîte englobante : coins minimum et maximum.
     pub bounds: [[f32; 3]; 2],
 }
@@ -48,6 +65,7 @@ impl ModelMesh {
                 .iter()
                 .chain(&vertex.normal)
                 .chain(&vertex.color)
+                .chain(&vertex.uv)
             {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
@@ -127,6 +145,7 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
                 &name,
                 skin_matrices.as_deref(),
                 node_matrix,
+                None,
             )?;
         }
     }
@@ -137,40 +156,97 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
 /// Instances au plus dans une scène (garde-fou).
 pub const MAX_INSTANCES: usize = 500_000;
 
-/// Modèle à plusieurs instances : une carte. Chaque maillage glTF devient un
-/// [`ModelMesh`] dans son propre repère, chaque nœud qui le porte une instance.
+/// Matériau d'une carte : pour l'instant, sa texture de couleur.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneMaterial {
+    /// Indice dans [`SceneModel::textures`].
+    pub base_color: Option<usize>,
+}
+
+/// Une géométrie habillée : un maillage glTF.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// Indice dans [`SceneModel::meshes`].
+    pub mesh: usize,
+    /// Matériau de chaque partie du maillage (indice dans `materials`).
+    pub materials: Vec<Option<usize>>,
+}
+
+/// Modèle à plusieurs instances : une carte. Les géométries distinctes sont
+/// lues une fois ; chaque maillage glTF devient un [`Look`] (une géométrie
+/// et ses matériaux), chaque nœud qui le porte une instance.
 #[derive(Clone, Debug, Default)]
 pub struct SceneModel {
     pub meshes: Vec<ModelMesh>,
-    /// (indice dans `meshes`, repère du maillage → repère de la scène)
+    pub looks: Vec<Look>,
+    pub materials: Vec<SceneMaterial>,
+    pub textures: Vec<TextureData>,
+    /// Textures illisibles ou d'un format non pris en charge (ignorées).
+    pub skipped_textures: usize,
+    /// (indice dans `looks`, repère du maillage → repère de la scène)
     pub instances: Vec<(usize, Mat4)>,
 }
 
 impl SceneModel {
-    /// Hauteur du premier triangle sous `(x, z)`, en descendant depuis `from`.
-    pub fn ground_below(&self, x: f32, z: f32, from: f32) -> Option<f32> {
-        let mut best: Option<f32> = None;
-        for &(index, transform) in &self.instances {
-            let mesh = &self.meshes[index];
+    /// Hauteurs de tous les triangles traversés par la verticale `(x, z)`,
+    /// de bas en haut.
+    pub fn hits(&self, x: f32, z: f32) -> Vec<f32> {
+        let mut hits = Vec::new();
+        for &(look, transform) in &self.instances {
+            let mesh = &self.meshes[self.looks[look].mesh];
+            // Rejet rapide : la verticale doit traverser la boîte englobante
+            // (ses 8 coins transformés).
+            let [min, max] = mesh.bounds.map(Vec3::from);
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for corner in 0..8 {
+                let c = Vec3::new(
+                    if corner & 1 == 0 { min.x } else { max.x },
+                    if corner & 2 == 0 { min.y } else { max.y },
+                    if corner & 4 == 0 { min.z } else { max.z },
+                );
+                let world = transform.transform_point3(c);
+                lo = lo.min(world);
+                hi = hi.max(world);
+            }
+            if x < lo.x || x > hi.x || z < lo.z || z > hi.z {
+                continue;
+            }
             for triangle in mesh.indices.as_chunks::<3>().0 {
                 let [a, b, c] = triangle.map(|i| {
                     transform.transform_point3(Vec3::from(mesh.vertices[i as usize].position))
                 });
-                if let Some(y) = vertical_hit(a, b, c, x, z)
-                    && y <= from
-                    && best.is_none_or(|best| y > best)
-                {
-                    best = Some(y);
+                if let Some(y) = vertical_hit(a, b, c, x, z) {
+                    hits.push(y);
                 }
             }
         }
-        best
+        hits.sort_by(f32::total_cmp);
+        hits
+    }
+
+    /// Hauteur du premier triangle sous `(x, z)`, en descendant depuis `from`.
+    pub fn ground_below(&self, x: f32, z: f32, from: f32) -> Option<f32> {
+        self.hits(x, z).into_iter().rev().find(|y| *y <= from)
+    }
+
+    /// Sol où apparaître en `(x, z)` : la surface la plus basse qui laisse au
+    /// moins `clearance` mètres libres au-dessus d'elle (pas le toit d'un
+    /// bâtiment, pas un plancher sous un autre trop proche).
+    pub fn spawn_floor(&self, x: f32, z: f32, clearance: f32) -> Option<f32> {
+        let hits = self.hits(x, z);
+        hits.iter().enumerate().find_map(|(i, y)| {
+            hits[i + 1..]
+                .iter()
+                .find(|above| **above > y + 0.01)
+                .is_none_or(|above| above - y >= clearance)
+                .then_some(*y)
+        })
     }
 
     pub fn vertex_count(&self) -> usize {
         self.instances
             .iter()
-            .map(|(index, _)| self.meshes[*index].vertices.len())
+            .map(|(look, _)| self.meshes[self.looks[*look].mesh].vertices.len())
             .sum()
     }
 }
@@ -187,7 +263,8 @@ fn vertical_hit(a: Vec3, b: Vec3, c: Vec3, x: f32, z: f32) -> Option<f32> {
     (u >= 0.0 && v >= 0.0 && w >= 0.0).then_some(u * a.y + v * b.y + w * c.y)
 }
 
-/// Lit un `.glb` en gardant ses instances (cartes).
+/// Lit un `.glb` en gardant ses instances, ses matériaux et ses textures
+/// (cartes).
 pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
     let gltf = Gltf::from_slice(bytes)?;
     let blob = gltf.blob.as_deref();
@@ -195,38 +272,115 @@ pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
     let globals = global_transforms(document);
 
     let mut scene = SceneModel::default();
-    let mut index_of = vec![None; document.meshes().len()];
+
+    // Textures de couleur des matériaux (DDS embarqués).
+    let mut texture_of = std::collections::HashMap::new();
+    for material in document.materials() {
+        let base_color = material
+            .pbr_metallic_roughness()
+            .base_color_texture()
+            .and_then(|info| {
+                let image = info.texture().source();
+                if let Some(index) = texture_of.get(&image.index()) {
+                    return *index;
+                }
+                let texture = match image.source() {
+                    gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
+                        view_bytes(&view, blob).and_then(|b| TextureData::from_dds(b).ok())
+                    }
+                    _ => None,
+                };
+                let index = match texture {
+                    Some(texture) => {
+                        scene.textures.push(texture);
+                        Some(scene.textures.len() - 1)
+                    }
+                    None => {
+                        scene.skipped_textures += 1;
+                        None
+                    }
+                };
+                texture_of.insert(image.index(), index);
+                index
+            });
+        scene.materials.push(SceneMaterial { base_color });
+    }
+
+    // Géométries, reconnues à leurs accesseurs : plusieurs maillages glTF
+    // (habillages) peuvent partager la même.
+    let mut geometry_of: std::collections::HashMap<Vec<(usize, Option<usize>)>, Option<usize>> =
+        std::collections::HashMap::new();
+    let mut look_of = vec![None; document.meshes().len()];
     let mut total = 0usize;
     for gltf_mesh in document.meshes() {
-        let name = gltf_mesh.name().unwrap_or("sans nom").to_owned();
-        let mut mesh = ModelMesh::default();
-        for primitive in gltf_mesh.primitives() {
-            push_primitive(&mut mesh, &primitive, blob, &name, None, Mat4::IDENTITY)?;
-        }
-        total += mesh.vertices.len();
-        if total > MAX_VERTICES {
-            return Err(ModelError::TooLarge(MAX_VERTICES));
-        }
-        if let Ok(mesh) = finish(mesh) {
-            index_of[gltf_mesh.index()] = Some(scene.meshes.len());
-            scene.meshes.push(mesh);
+        let signature: Vec<(usize, Option<usize>)> = gltf_mesh
+            .primitives()
+            .filter(|p| p.mode() == gltf::mesh::Mode::Triangles)
+            .filter_map(|p| {
+                let positions = p.get(&gltf::Semantic::Positions)?;
+                Some((positions.index(), p.indices().map(|i| i.index())))
+            })
+            .collect();
+        let geometry = match geometry_of.get(&signature) {
+            Some(geometry) => *geometry,
+            None => {
+                let name = gltf_mesh.name().unwrap_or("sans nom").to_owned();
+                let mut mesh = ModelMesh::default();
+                for primitive in gltf_mesh.primitives() {
+                    push_primitive(
+                        &mut mesh,
+                        &primitive,
+                        blob,
+                        &name,
+                        None,
+                        Mat4::IDENTITY,
+                        Some([1.0; 3]),
+                    )?;
+                }
+                total += mesh.vertices.len();
+                if total > MAX_VERTICES {
+                    return Err(ModelError::TooLarge(MAX_VERTICES));
+                }
+                let geometry = finish(mesh).ok().map(|mesh| {
+                    scene.meshes.push(mesh);
+                    scene.meshes.len() - 1
+                });
+                geometry_of.insert(signature, geometry);
+                geometry
+            }
+        };
+        if let Some(mesh) = geometry {
+            let materials = gltf_mesh
+                .primitives()
+                .filter(|p| p.mode() == gltf::mesh::Mode::Triangles)
+                .filter(|p| p.get(&gltf::Semantic::Positions).is_some())
+                .map(|p| p.material().index())
+                .collect();
+            look_of[gltf_mesh.index()] = Some(scene.looks.len());
+            scene.looks.push(Look { mesh, materials });
         }
     }
     for node in document.nodes() {
-        if let Some(index) = node.mesh().and_then(|mesh| index_of[mesh.index()]) {
+        if let Some(look) = node.mesh().and_then(|mesh| look_of[mesh.index()]) {
             if scene.instances.len() >= MAX_INSTANCES {
                 return Err(ModelError::Invalid(
                     "scène".into(),
                     "au plus 500 000 instances",
                 ));
             }
-            scene.instances.push((index, globals[node.index()]));
+            scene.instances.push((look, globals[node.index()]));
         }
     }
     if scene.instances.is_empty() {
         return Err(ModelError::Empty);
     }
     Ok(scene)
+}
+
+/// Octets d'une vue du tampon binaire.
+fn view_bytes<'a>(view: &gltf::buffer::View<'_>, blob: Option<&'a [u8]>) -> Option<&'a [u8]> {
+    let data = buffer_data(view.buffer(), blob)?;
+    data.get(view.offset()..view.offset().checked_add(view.length())?)
 }
 
 /// Vérifie qu'il y a des triangles et calcule la boîte englobante.
@@ -253,6 +407,7 @@ fn push_primitive(
     name: &str,
     skin_matrices: Option<&[Mat4]>,
     node_matrix: Mat4,
+    color: Option<[f32; 3]>,
 ) -> Result<(), ModelError> {
     let name = name.to_owned();
     if primitive.mode() != gltf::mesh::Mode::Triangles {
@@ -281,11 +436,21 @@ fn push_primitive(
         .material()
         .pbr_metallic_roughness()
         .base_color_factor();
-    let color = if primitive.material().index().is_some() {
-        [base[0], base[1], base[2]]
-    } else {
-        DEFAULT_COLOR
+    let color = match color {
+        Some(color) => color,
+        None if primitive.material().index().is_some() => [base[0], base[1], base[2]],
+        None => DEFAULT_COLOR,
     };
+    let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+        Some(uvs) => uvs.into_f32().collect(),
+        None => vec![[0.0; 2]; count],
+    };
+    if uvs.len() != count {
+        return Err(ModelError::Invalid(
+            name,
+            "autant de coordonnées de texture que de positions",
+        ));
+    }
 
     // Matrice de chaque sommet : skinning en pose de référence ou nœud.
     let per_vertex: Option<Vec<Mat4>> = match skin_matrices {
@@ -321,12 +486,13 @@ fn push_primitive(
             position: p.into(),
             normal: n.into(),
             color,
+            uv: uvs[i],
         });
     }
 
+    let start = mesh.indices.len();
     match reader.read_indices() {
         Some(indices) => {
-            let start = mesh.indices.len();
             for index in indices.into_u32() {
                 if index as usize >= count {
                     return Err(ModelError::Invalid(name, "indices dans les bornes"));
@@ -342,6 +508,10 @@ fn push_primitive(
             mesh.indices.extend(first..first + triangles as u32);
         }
     }
+    mesh.parts.push(MeshPart {
+        first_index: start as u32,
+        index_count: (mesh.indices.len() - start) as u32,
+    });
     Ok(())
 }
 
@@ -465,10 +635,21 @@ mod tests {
         );
         let scene =
             load_glb_scene(&std::fs::read(path).expect("carte de test")).expect("carte lisible");
-        assert_eq!(scene.meshes.len(), 1, "un maillage partagé");
+        assert_eq!(scene.meshes.len(), 1, "une géométrie partagée");
+        assert_eq!(scene.looks.len(), 2, "deux habillages");
         assert_eq!(scene.instances.len(), 2);
         assert_eq!(scene.instances[0].1.w_axis.x, -2.0);
         assert_eq!(scene.instances[1].1.w_axis.x, 2.0);
+        // Habillage rouge : une texture DDS ; l'autre : pas de matériau.
+        assert_eq!(scene.textures.len(), 1);
+        assert_eq!(scene.skipped_textures, 0);
+        let red = scene.looks[scene.instances[0].0].materials[0].expect("matériau");
+        let texture = &scene.textures[scene.materials[red].base_color.expect("texture")];
+        assert_eq!(texture.format, crate::texture::Format::Bc1Srgb);
+        assert_eq!(scene.looks[scene.instances[1].0].materials, [None]);
+        let mesh = &scene.meshes[0];
+        assert_eq!(mesh.parts.len(), 1);
+        assert!(mesh.vertices.iter().all(|v| v.color == [1.0; 3]));
         // Le quad de test (0..1 × 0..2 en X/Y) est vertical : pas de sol dessous.
         assert_eq!(scene.ground_below(-1.5, 0.0, 100.0), None);
     }
@@ -481,26 +662,40 @@ mod tests {
                     position: [x, y, z],
                     normal: [0.0, 1.0, 0.0],
                     color: [1.0; 3],
+                    uv: [0.0; 2],
                 })
                 .to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3],
+            parts: vec![MeshPart {
+                first_index: 0,
+                index_count: 6,
+            }],
             bounds: [[-1.0, y, -1.0], [1.0, y, 1.0]],
         };
+        let at = |y: f32| (0, Mat4::from_translation(Vec3::new(0.0, y, 0.0)));
+        // Un rez-de-chaussée à 3 m, un étage à 7 m, un toit à 8 m.
         let scene = SceneModel {
             meshes: vec![floor(0.0)],
-            instances: vec![
-                (0, Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0))),
-                (0, Mat4::from_translation(Vec3::new(0.0, 7.0, 0.0))),
-            ],
+            looks: vec![Look {
+                mesh: 0,
+                materials: vec![None],
+            }],
+            instances: vec![at(3.0), at(7.0), at(8.0)],
+            ..SceneModel::default()
         };
         let near = |got: Option<f32>, want: f32| got.is_some_and(|y| (y - want).abs() < 1e-4);
         assert!(
             near(scene.ground_below(0.2, 0.3, 5.0), 3.0),
             "le sol, pas le plafond"
         );
-        assert!(near(scene.ground_below(0.2, 0.3, 100.0), 7.0));
+        assert!(near(scene.ground_below(0.2, 0.3, 100.0), 8.0), "le toit");
         assert_eq!(scene.ground_below(5.0, 0.0, 100.0), None);
-        assert_eq!(scene.vertex_count(), 8);
+        assert_eq!(scene.vertex_count(), 12);
+        // Apparition : le plus bas des sols avec 2 m de dégagement.
+        assert!(near(scene.spawn_floor(0.2, 0.3, 2.0), 3.0));
+        // Avec 4,5 m exigés, seul le toit convient (rien au-dessus).
+        assert!(near(scene.spawn_floor(0.2, 0.3, 4.5), 8.0));
+        assert_eq!(scene.spawn_floor(5.0, 0.0, 2.0), None);
     }
 
     #[test]

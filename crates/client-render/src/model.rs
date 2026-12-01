@@ -2,13 +2,15 @@
 //! Passe d'affichage d'un modèle (héros ou map) avec le shader `model.slang`.
 //!
 //! Le jeu décrit la scène ([`ModelScene`] : des instances, chacune un
-//! maillage et une matrice) et le point de vue ([`ModelCamera`]). La passe
-//! téléverse chaque maillage une fois (gardé tant qu'une instance l'utilise),
-//! regroupe les instances par maillage, calcule la projection selon la taille
-//! de chaque vue et dessine avec un tampon de profondeur à elle. Comme le triangle, elle s'insère dans
+//! maillage, une matrice et éventuellement les matériaux de ses parties) et
+//! le point de vue ([`ModelCamera`]). La passe téléverse chaque maillage une
+//! fois (gardé tant qu'une instance l'utilise), range les textures de
+//! couleur dans des tableaux (voir [`crate::textures`]), regroupe les
+//! instances par (tableau, maillage, partie), calcule la projection selon la
+//! taille de chaque vue et dessine avec un tampon de profondeur à elle. Comme le triangle, elle s'insère dans
 //! `Core2d` après la passe principale, sans aucun pipeline de matériaux Bevy.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use bevy::core_pipeline::{Core2d, Core2dSystems};
@@ -22,22 +24,36 @@ use bevy::render::render_resource::{
     CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState,
     Extent3d, Face, FragmentState, IndexFormat, LoadOp, MultisampleState, Operations,
     PipelineCache, PrimitiveState, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, SpecializedRenderPipeline, SpecializedRenderPipelines,
-    StoreOp, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
-    TextureViewDescriptor, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, ShaderStages, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
+    VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{Msaa, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use client_assets::model::{ModelMesh, Vertex};
+use client_assets::texture::TextureData;
 use client_shaders::{MODEL, Stage, model};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
 
+use crate::textures::{self, TextureArrays};
+
 const _: () = assert!(model::frame::GROUP == 0);
+const _: () = assert!(model::base_colors::GROUP == 1 && model::base_color_sampler::GROUP == 1);
 
 /// Format du tampon de profondeur de la passe.
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+
+/// Matériau d'une partie de maillage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartMaterial {
+    /// Couleur multipliée à celle des sommets et de la texture (linéaire).
+    pub color: [f32; 3],
+    /// Texture de couleur ; partagée entre les instances.
+    pub base_color: Option<Arc<TextureData>>,
+}
 
 /// Un modèle placé dans la scène.
 #[derive(Clone, Debug)]
@@ -45,6 +61,20 @@ pub struct ModelInstance {
     pub mesh: Arc<ModelMesh>,
     /// Repère du modèle → repère du monde (rotation et translation).
     pub transform: Mat4,
+    /// Matériau de chaque partie du maillage. `None`, ou une partie sans
+    /// entrée : couleur des sommets seule.
+    pub materials: Option<Arc<[PartMaterial]>>,
+}
+
+impl ModelInstance {
+    /// Instance sans matériau propre (couleur des sommets).
+    pub fn new(mesh: Arc<ModelMesh>, transform: Mat4) -> Self {
+        Self {
+            mesh,
+            transform,
+            materials: None,
+        }
+    }
 }
 
 /// Scène à afficher. Vide : la passe ne dessine rien (et le triangle de
@@ -59,10 +89,7 @@ impl ModelScene {
     /// Un seul modèle, à l'origine.
     pub fn single(mesh: Arc<ModelMesh>) -> Self {
         Self {
-            instances: vec![ModelInstance {
-                mesh,
-                transform: Mat4::IDENTITY,
-            }],
+            instances: vec![ModelInstance::new(mesh, Mat4::IDENTITY)],
         }
     }
 }
@@ -151,14 +178,27 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
 #[derive(Resource)]
 struct ModelPipeline {
     layout: BindGroupLayoutDescriptor,
+    textures_layout: BindGroupLayoutDescriptor,
     shader: Handle<Shader>,
     uniform: Buffer,
+    sampler: Sampler,
     bind_group: Option<BindGroup>,
     /// Maillages téléversés, par adresse de leur `Arc`.
     meshes: HashMap<usize, GpuMesh>,
+    /// Textures de couleur de la scène, rangées en tableaux.
+    textures: Option<TextureArrays>,
     instances: Option<Buffer>,
-    /// Lots de la frame : maillage et plage d'instances.
-    batches: Vec<(usize, std::ops::Range<u32>)>,
+    /// Lots de la frame, triés par tableau de textures.
+    batches: Vec<Batch>,
+}
+
+/// Un appel de dessin : une partie d'un maillage, ses instances, et le
+/// tableau où elles lisent leur texture.
+struct Batch {
+    array: usize,
+    mesh: usize,
+    part: usize,
+    instances: std::ops::Range<u32>,
 }
 
 struct GpuMesh {
@@ -166,11 +206,13 @@ struct GpuMesh {
     _source: Arc<ModelMesh>,
     vertices: Buffer,
     indices: Buffer,
-    index_count: u32,
+    /// Plage d'indices de chaque partie.
+    parts: Vec<std::ops::Range<u32>>,
 }
 
-/// Taille d'une instance : une matrice 4×4 de `f32`.
-const INSTANCE_SIZE: u64 = 64;
+/// Taille d'une instance : une matrice 4×4 de `f32`, puis la couleur (rgb)
+/// et la couche de texture (a).
+const INSTANCE_SIZE: u64 = 80;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ModelKey {
@@ -205,6 +247,27 @@ fn init_model_pipeline(
             count: None,
         }],
     );
+    let textures_layout = BindGroupLayoutDescriptor::new(
+        "model_base_colors",
+        &[
+            BindGroupLayoutEntry {
+                binding: model::base_colors::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: model::base_color_sampler::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    );
     let uniform = device.create_buffer(&BufferDescriptor {
         label: Some("model_frame"),
         size: model::FrameParams::SIZE as u64,
@@ -213,10 +276,13 @@ fn init_model_pipeline(
     });
     commands.insert_resource(ModelPipeline {
         layout,
+        textures_layout,
         shader: shader.0.clone(),
         uniform,
+        sampler: textures::sampler(&device),
         bind_group: None,
         meshes: HashMap::new(),
+        textures: None,
         instances: None,
         batches: Vec::new(),
     });
@@ -239,14 +305,14 @@ impl SpecializedRenderPipeline for ModelPipeline {
         let fragment = MODEL
             .entry_point(Stage::Fragment)
             .expect("model.slang : point d'entrée fragment");
-        let attribute = |location: u32, offset: u64| VertexAttribute {
-            format: VertexFormat::Float32x3,
+        let attribute = |location: u32, offset: u64, format| VertexAttribute {
+            format,
             offset,
             shader_location: location,
         };
         RenderPipelineDescriptor {
             label: Some("model".into()),
-            layout: vec![self.layout.clone()],
+            layout: vec![self.layout.clone(), self.textures_layout.clone()],
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some(vertex.name.into()),
@@ -254,16 +320,22 @@ impl SpecializedRenderPipeline for ModelPipeline {
                     VertexBufferLayout {
                         array_stride: Vertex::SIZE as u64,
                         step_mode: VertexStepMode::Vertex,
-                        attributes: vec![attribute(0, 0), attribute(1, 12), attribute(2, 24)],
+                        attributes: vec![
+                            attribute(0, 0, VertexFormat::Float32x3),
+                            attribute(1, 12, VertexFormat::Float32x3),
+                            attribute(2, 24, VertexFormat::Float32x3),
+                            attribute(3, 36, VertexFormat::Float32x2),
+                        ],
                     },
                     VertexBufferLayout {
                         array_stride: INSTANCE_SIZE,
                         step_mode: VertexStepMode::Instance,
-                        attributes: (0..4)
+                        // Matrice (4 colonnes) puis matériau (rgb + couche).
+                        attributes: (0..5)
                             .map(|column| VertexAttribute {
                                 format: VertexFormat::Float32x4,
                                 offset: u64::from(column) * 16,
-                                shader_location: 3 + column,
+                                shader_location: 4 + column,
                             })
                             .collect(),
                     },
@@ -306,6 +378,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
 fn upload_scene(
     device: &RenderDevice,
     queue: &RenderQueue,
+    pipeline_cache: &PipelineCache,
     pipeline: &mut ModelPipeline,
     scene: &ModelScene,
 ) {
@@ -327,24 +400,83 @@ fn upload_scene(
                 contents: &mesh.index_bytes(),
                 usage: BufferUsages::INDEX,
             }),
-            index_count: mesh.indices.len() as u32,
+            parts: mesh
+                .parts
+                .iter()
+                .map(|part| part.first_index..part.first_index + part.index_count)
+                .collect(),
         });
     }
 
-    // Instances triées par maillage : un appel de dessin par maillage.
-    let mut sorted: Vec<&ModelInstance> = scene.instances.iter().collect();
-    sorted.sort_by_key(|instance| key(&instance.mesh));
-    pipeline.batches.clear();
-    let mut bytes = Vec::with_capacity(sorted.len() * INSTANCE_SIZE as usize);
-    for (index, instance) in sorted.iter().enumerate() {
-        let index = index as u32;
-        let address = key(&instance.mesh);
-        match pipeline.batches.last_mut() {
-            Some((last, range)) if *last == address => range.end = index + 1,
-            _ => pipeline.batches.push((address, index..index + 1)),
+    // Textures de couleur : rangées de nouveau si l'ensemble a changé.
+    let mut used: HashMap<usize, Arc<TextureData>> = HashMap::new();
+    for instance in &scene.instances {
+        for material in instance.materials.iter().flat_map(|m| m.iter()) {
+            if let Some(texture) = &material.base_color {
+                used.entry(textures::key(texture))
+                    .or_insert_with(|| texture.clone());
+            }
         }
-        for value in instance.transform.to_cols_array() {
-            bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut signature: Vec<usize> = used.keys().copied().collect();
+    signature.sort_unstable();
+    if pipeline
+        .textures
+        .as_ref()
+        .is_none_or(|arrays| !arrays.covers(&signature))
+    {
+        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
+        let arrays = TextureArrays::build(
+            device,
+            queue,
+            &layout,
+            &pipeline.sampler,
+            used.into_values().collect(),
+        );
+        info!("modèles : {}", arrays.summary);
+        pipeline.textures = Some(arrays);
+    }
+    let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
+
+    // Instances regroupées par (tableau, maillage, partie) : un appel de
+    // dessin par groupe, un changement de tableau aussi rare que possible.
+    let mut groups: BTreeMap<(usize, usize, usize), Vec<[f32; 20]>> = BTreeMap::new();
+    for instance in &scene.instances {
+        let mut record = [0f32; 20];
+        record[..16].copy_from_slice(&instance.transform.to_cols_array());
+        for part in 0..instance.mesh.parts.len() {
+            let material = instance
+                .materials
+                .as_ref()
+                .and_then(|materials| materials.get(part));
+            let color = material.map_or([1.0; 3], |m| m.color);
+            let slot = material
+                .and_then(|m| m.base_color.as_ref())
+                .map_or(arrays.white, |texture| arrays.slot(texture));
+            record[16..19].copy_from_slice(&color);
+            record[19] = slot.layer as f32;
+            groups
+                .entry((slot.array, key(&instance.mesh), part))
+                .or_default()
+                .push(record);
+        }
+    }
+    pipeline.batches.clear();
+    let mut bytes = Vec::with_capacity(scene.instances.len() * INSTANCE_SIZE as usize);
+    let mut next = 0u32;
+    for ((array, mesh, part), records) in groups {
+        let count = records.len() as u32;
+        pipeline.batches.push(Batch {
+            array,
+            mesh,
+            part,
+            instances: next..next + count,
+        });
+        next += count;
+        for record in records {
+            for value in record {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
         }
     }
     if bytes.is_empty() {
@@ -379,7 +511,7 @@ fn prepare_model(
     scene: Res<ModelScene>,
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
-    upload_scene(&device, &queue, &mut pipeline, &scene);
+    upload_scene(&device, &queue, &pipeline_cache, &mut pipeline, &scene);
     if pipeline.batches.is_empty() {
         return;
     }
@@ -434,7 +566,11 @@ fn draw_model(
     mut ctx: RenderContext,
 ) {
     let (target, model_view) = view.into_inner();
-    let (Some(instances), Some(bind_group)) = (&pipeline.instances, &pipeline.bind_group) else {
+    let (Some(instances), Some(bind_group), Some(arrays)) = (
+        &pipeline.instances,
+        &pipeline.bind_group,
+        &pipeline.textures,
+    ) else {
         return;
     };
     if pipeline.batches.is_empty() {
@@ -479,13 +615,32 @@ fn draw_model(
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-    pass.set_vertex_buffer(1, (**instances).slice(..));
-    for (address, range) in &pipeline.batches {
-        let Some(mesh) = pipeline.meshes.get(address) else {
+    let (mut bound_array, mut bound_mesh) = (None, None);
+    for batch in &pipeline.batches {
+        let (Some(mesh), Some(textures)) = (
+            pipeline.meshes.get(&batch.mesh),
+            arrays.bind_groups.get(batch.array),
+        ) else {
             continue;
         };
-        pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
-        pass.set_index_buffer((*mesh.indices).slice(..), IndexFormat::Uint32);
-        pass.draw_indexed(0..mesh.index_count, 0, range.clone());
+        let Some(indices) = mesh.parts.get(batch.part).filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        if bound_array != Some(batch.array) {
+            pass.set_bind_group(model::base_colors::GROUP, textures, &[]);
+            bound_array = Some(batch.array);
+        }
+        if bound_mesh != Some(batch.mesh) {
+            pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
+            pass.set_index_buffer((*mesh.indices).slice(..), IndexFormat::Uint32);
+            bound_mesh = Some(batch.mesh);
+        }
+        // Les instances du lot sont désignées par le décalage du tampon,
+        // pas par `first_instance` : rien ne dépend d'une fonction
+        // optionnelle (GL, WebGPU sans `indirect-first-instance`).
+        let start = u64::from(batch.instances.start) * INSTANCE_SIZE;
+        let end = u64::from(batch.instances.end) * INSTANCE_SIZE;
+        pass.set_vertex_buffer(1, (**instances).slice(start..end));
+        pass.draw_indexed(indices.clone(), 0, 0..batch.instances.len() as u32);
     }
 }

@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use client_assets::library::Category;
 use client_assets::model::{self, ModelMesh};
 use client_net::game::{Appearance, EntityId, EntityState, GameEvent, LEGACY_TICK};
-use client_render::{ModelInstance, ModelScene};
+use client_render::{ModelInstance, ModelScene, PartMaterial};
 
 use crate::ContentLibrary;
 use crate::sandbox::{LocalPlayer, PlayerInput, shown_position};
@@ -171,14 +171,38 @@ pub struct MapScene {
 impl MapScene {
     pub fn new(scene: client_assets::model::SceneModel, offset: f32) -> Self {
         let meshes: Vec<Arc<ModelMesh>> = scene.meshes.into_iter().map(Arc::new).collect();
+        let textures: Vec<Arc<client_assets::texture::TextureData>> =
+            scene.textures.into_iter().map(Arc::new).collect();
+        // Partie sans matériau : gris neutre ; avec texture : blanc × texture.
+        let material = |index: Option<usize>| match index.and_then(|i| scene.materials.get(i)) {
+            Some(material) => PartMaterial {
+                color: [1.0; 3],
+                base_color: material.base_color.map(|t| textures[t].clone()),
+            },
+            None => PartMaterial {
+                color: [0.8; 3],
+                base_color: None,
+            },
+        };
+        let looks: Vec<(Arc<ModelMesh>, Arc<[PartMaterial]>)> = scene
+            .looks
+            .iter()
+            .map(|look| {
+                (
+                    meshes[look.mesh].clone(),
+                    look.materials.iter().map(|m| material(*m)).collect(),
+                )
+            })
+            .collect();
         let shift = Mat4::from_translation(Vec3::new(0.0, offset, 0.0));
         Self {
             instances: scene
                 .instances
                 .into_iter()
-                .map(|(index, transform)| ModelInstance {
-                    mesh: meshes[index].clone(),
+                .map(|(look, transform)| ModelInstance {
+                    mesh: looks[look].0.clone(),
                     transform: shift * transform,
+                    materials: Some(looks[look].1.clone()),
                 })
                 .collect(),
         }
@@ -352,30 +376,23 @@ fn build_scene(
         (Some(local), _) => {
             if map.is_none() {
                 let ground = ground.get_or_insert_with(|| Arc::new(ground_grid(40, 1.0)));
-                instances.push(ModelInstance {
-                    mesh: ground.clone(),
-                    transform: Mat4::IDENTITY,
-                });
+                instances.push(ModelInstance::new(ground.clone(), Mat4::IDENTITY));
             }
             if let Some(preview) = &preview {
                 let yaw = input
                     .as_ref()
                     .map_or(local.predicted.yaw, |input| input.yaw);
                 let position = shown_position(local, fixed.overstep_fraction());
-                instances.push(ModelInstance {
-                    mesh: preview.0.clone(),
-                    transform: Mat4::from_rotation_translation(
-                        Quat::from_rotation_y(yaw),
-                        position,
-                    ),
-                });
+                instances.push(ModelInstance::new(
+                    preview.0.clone(),
+                    Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), position),
+                ));
             }
         }
         // Visionneuse : le héros à l'origine.
-        (None, Some(preview)) => instances.push(ModelInstance {
-            mesh: preview.0.clone(),
-            transform: Mat4::IDENTITY,
-        }),
+        (None, Some(preview)) => {
+            instances.push(ModelInstance::new(preview.0.clone(), Mat4::IDENTITY))
+        }
         (None, None) => {}
     }
     let local_id = local.as_ref().and_then(|local| local.id);
@@ -395,10 +412,7 @@ fn build_scene(
             continue;
         };
         reach = reach.max(Vec3::from(shown.0.position).length() + mesh.bounding_sphere().1);
-        instances.push(ModelInstance {
-            mesh,
-            transform: transform(&shown.0),
-        });
+        instances.push(ModelInstance::new(mesh, transform(&shown.0)));
     }
     // Visionneuse : la caméra recule pour garder les entités dans le cadre.
     if let Some(orbit) = orbit.as_mut()
@@ -407,11 +421,15 @@ fn build_scene(
         orbit.radius = reach;
     }
     if scene.instances.len() != instances.len()
-        || scene
-            .instances
-            .iter()
-            .zip(&instances)
-            .any(|(a, b)| a.transform != b.transform || !Arc::ptr_eq(&a.mesh, &b.mesh))
+        || scene.instances.iter().zip(&instances).any(|(a, b)| {
+            a.transform != b.transform
+                || !Arc::ptr_eq(&a.mesh, &b.mesh)
+                || match (&a.materials, &b.materials) {
+                    (Some(x), Some(y)) => !Arc::ptr_eq(x, y),
+                    (None, None) => false,
+                    _ => true,
+                }
+        })
     {
         scene.instances = instances;
     }
@@ -438,6 +456,7 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
                     position: [x + dx, 0.0, z + dz],
                     normal: [0.0, 1.0, 0.0],
                     color,
+                    uv: [0.0; 2],
                 });
             }
             // Face vers le haut, sens antihoraire vu d'au-dessus.
@@ -446,6 +465,10 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
         }
     }
     mesh.bounds = [[-half, 0.0, -half], [half, 0.0, half]];
+    mesh.parts = vec![client_assets::model::MeshPart {
+        first_index: 0,
+        index_count: mesh.indices.len() as u32,
+    }];
     mesh
 }
 

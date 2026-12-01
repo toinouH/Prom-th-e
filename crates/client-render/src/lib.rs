@@ -10,6 +10,7 @@ pub mod backend;
 pub mod model;
 pub mod quality;
 pub mod recovery;
+mod textures;
 pub mod triangle;
 
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ use bevy::shader::Shader;
 use client_shaders::{MODEL, TRIANGLE};
 
 pub use backend::GraphicsBackend;
-pub use model::{ModelCamera, ModelInstance, ModelScene};
+pub use model::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
 pub use quality::{GpuCapabilities, QualityTier};
 pub use triangle::TriangleTint;
 

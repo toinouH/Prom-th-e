@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: MIT
+//! Textures DDS telles qu'exportées par DataTool (`--convert-textures-type=dds`)
+//! et embarquées dans les paquets (glTF, extension `MSFT_texture_dds`).
+//!
+//! On garde les données dans le format compressé du GPU (BC1, BC3, BC4, BC5,
+//! BC7), avec leurs mipmaps : elles sont envoyées telles quelles à la carte
+//! graphique. Si le GPU ne lit pas ces formats, [`TextureData::decompressed`]
+//! produit une version RGBA8 équivalente.
+//!
+//! Le conteneur DDS est un format public de Microsoft : en-tête de 128 octets
+//! (`"DDS "` puis `DDS_HEADER`), suivi pour les formats modernes d'un en-tête
+//! `DDS_HEADER_DXT10` de 20 octets qui donne le format DXGI.
+
+/// Type MIME des images DDS dans un glTF (extension `MSFT_texture_dds`).
+pub const DDS_MIME: &str = "image/vnd-ms.dds";
+
+/// Côté maximal accepté (garde-fou contre un fichier corrompu).
+pub const MAX_SIZE: u32 = 16_384;
+
+/// Formats de texture pris en charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Format {
+    Bc1,
+    Bc1Srgb,
+    Bc3,
+    Bc3Srgb,
+    Bc4,
+    Bc5,
+    Bc7,
+    Bc7Srgb,
+    Rgba8,
+    Rgba8Srgb,
+}
+
+impl Format {
+    /// Octets par bloc de 4×4 pixels, ou `None` pour un format non compressé.
+    pub fn block_bytes(self) -> Option<usize> {
+        match self {
+            Self::Bc1 | Self::Bc1Srgb | Self::Bc4 => Some(8),
+            Self::Bc3 | Self::Bc3Srgb | Self::Bc5 | Self::Bc7 | Self::Bc7Srgb => Some(16),
+            Self::Rgba8 | Self::Rgba8Srgb => None,
+        }
+    }
+
+    pub fn is_srgb(self) -> bool {
+        matches!(
+            self,
+            Self::Bc1Srgb | Self::Bc3Srgb | Self::Bc7Srgb | Self::Rgba8Srgb
+        )
+    }
+
+    pub fn is_compressed(self) -> bool {
+        self.block_bytes().is_some()
+    }
+
+    /// Taille en octets d'un niveau de `width` × `height` pixels.
+    pub fn level_size(self, width: u32, height: u32) -> usize {
+        let (w, h) = (width.max(1) as usize, height.max(1) as usize);
+        match self.block_bytes() {
+            Some(block) => w.div_ceil(4) * h.div_ceil(4) * block,
+            None => w * h * 4,
+        }
+    }
+
+    /// Format DXGI (en-tête DX10).
+    fn from_dxgi(value: u32) -> Option<Self> {
+        Some(match value {
+            71 => Self::Bc1,
+            72 => Self::Bc1Srgb,
+            77 => Self::Bc3,
+            78 => Self::Bc3Srgb,
+            80 => Self::Bc4,
+            83 => Self::Bc5,
+            98 => Self::Bc7,
+            99 => Self::Bc7Srgb,
+            28 => Self::Rgba8,
+            29 => Self::Rgba8Srgb,
+            _ => return None,
+        })
+    }
+
+    /// Ancien en-tête : code FourCC.
+    fn from_fourcc(code: &[u8]) -> Option<Self> {
+        Some(match code {
+            b"DXT1" => Self::Bc1,
+            b"DXT5" => Self::Bc3,
+            b"ATI1" | b"BC4U" => Self::Bc4,
+            b"ATI2" | b"BC5U" => Self::Bc5,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TextureError {
+    #[error("pas un fichier DDS")]
+    NotDds,
+    #[error("en-tête DDS tronqué")]
+    Truncated,
+    #[error("format DDS non pris en charge ({0})")]
+    Unsupported(String),
+    #[error("dimensions invalides : {0}×{1}")]
+    Size(u32, u32),
+    #[error("données tronquées : {needed} octets attendus, {found} présents")]
+    Data { needed: usize, found: usize },
+}
+
+/// Texture 2D avec ses mipmaps, dans son format d'origine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextureData {
+    pub format: Format,
+    pub width: u32,
+    pub height: u32,
+    /// Niveaux de mipmap présents dans `data` (au moins 1).
+    pub mips: u32,
+    /// Niveaux à la suite, du plus grand au plus petit.
+    pub data: Vec<u8>,
+}
+
+impl TextureData {
+    /// Lit un DDS : seule la première couche (texture 2D) est gardée.
+    pub fn from_dds(bytes: &[u8]) -> Result<Self, TextureError> {
+        if bytes.len() < 4 || &bytes[..4] != b"DDS " {
+            return Err(TextureError::NotDds);
+        }
+        if bytes.len() < 128 {
+            return Err(TextureError::Truncated);
+        }
+        let u32_at = |offset: usize| {
+            u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("4 octets"))
+        };
+        let height = u32_at(12);
+        let width = u32_at(16);
+        let mips = u32_at(28).max(1);
+        let fourcc = &bytes[84..88];
+        let (format, offset) = if fourcc == b"DX10" {
+            if bytes.len() < 148 {
+                return Err(TextureError::Truncated);
+            }
+            let dxgi = u32_at(128);
+            let format = Format::from_dxgi(dxgi)
+                .ok_or_else(|| TextureError::Unsupported(format!("DXGI {dxgi}")))?;
+            (format, 148)
+        } else {
+            let format = Format::from_fourcc(fourcc).ok_or_else(|| {
+                TextureError::Unsupported(format!("FourCC {:?}", String::from_utf8_lossy(fourcc)))
+            })?;
+            (format, 128)
+        };
+        if width == 0 || height == 0 || width > MAX_SIZE || height > MAX_SIZE {
+            return Err(TextureError::Size(width, height));
+        }
+        // Une chaîne complète va jusqu'à 1×1 ; on ignore d'éventuels niveaux en trop.
+        let full_chain = 32 - width.max(height).leading_zeros();
+        let mips = mips.min(full_chain);
+        let needed: usize = (0..mips)
+            .map(|level| format.level_size(width >> level, height >> level))
+            .sum();
+        let found = bytes.len() - offset;
+        if found < needed {
+            return Err(TextureError::Data { needed, found });
+        }
+        Ok(Self {
+            format,
+            width,
+            height,
+            mips,
+            data: bytes[offset..offset + needed].to_vec(),
+        })
+    }
+
+    /// Dimensions du niveau `level`.
+    pub fn level_extent(&self, level: u32) -> (u32, u32) {
+        ((self.width >> level).max(1), (self.height >> level).max(1))
+    }
+
+    /// Octets du niveau `level`.
+    pub fn level(&self, level: u32) -> &[u8] {
+        let start: usize = (0..level)
+            .map(|l| {
+                let (w, h) = self.level_extent(l);
+                self.format.level_size(w, h)
+            })
+            .sum();
+        let (w, h) = self.level_extent(level);
+        &self.data[start..start + self.format.level_size(w, h)]
+    }
+
+    /// Même texture en RGBA8 (sRGB si l'original l'était), pour un GPU sans
+    /// formats BC. BC4 et BC5 donnent du gris et du rouge-vert.
+    pub fn decompressed(&self) -> Self {
+        if !self.format.is_compressed() {
+            return self.clone();
+        }
+        let mut data = Vec::new();
+        for level in 0..self.mips {
+            let (w, h) = self.level_extent(level);
+            data.extend(decompress_level(self.format, self.level(level), w, h));
+        }
+        Self {
+            format: if self.format.is_srgb() {
+                Format::Rgba8Srgb
+            } else {
+                Format::Rgba8
+            },
+            width: self.width,
+            height: self.height,
+            mips: self.mips,
+            data,
+        }
+    }
+
+    /// Texture réduite : les `drop` premiers niveaux sont retirés et au plus
+    /// `mips` niveaux gardés (pour ranger des textures dans une même catégorie).
+    pub fn trimmed(&self, drop: u32, mips: u32) -> Self {
+        let drop = drop.min(self.mips - 1);
+        let mips = mips.clamp(1, self.mips - drop);
+        let mut data = Vec::new();
+        for level in drop..drop + mips {
+            data.extend_from_slice(self.level(level));
+        }
+        let (width, height) = self.level_extent(drop);
+        Self {
+            format: self.format,
+            width,
+            height,
+            mips,
+            data,
+        }
+    }
+}
+
+fn decompress_level(format: Format, data: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+    let block = format.block_bytes().expect("format compressé");
+    // Décompressé par blocs entiers, puis recadré.
+    let pitch = bw * 4 * 4;
+    let mut padded = vec![0u8; pitch * bh * 4];
+    let mut two_channels = [0u8; 4 * 4 * 2];
+    let mut one_channel = [0u8; 4 * 4];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let source = &data[(by * bw + bx) * block..][..block];
+            let start = by * 4 * pitch + bx * 16;
+            let target = &mut padded[start..];
+            match format {
+                Format::Bc1 | Format::Bc1Srgb => bcdec_rs::bc1(source, target, pitch),
+                Format::Bc3 | Format::Bc3Srgb => bcdec_rs::bc3(source, target, pitch),
+                Format::Bc7 | Format::Bc7Srgb => bcdec_rs::bc7(source, target, pitch),
+                Format::Bc4 => {
+                    bcdec_rs::bc4(source, &mut one_channel, 4, false);
+                    for (i, value) in one_channel.iter().enumerate() {
+                        let p = start + (i / 4) * pitch + (i % 4) * 4;
+                        padded[p..p + 4].copy_from_slice(&[*value, *value, *value, 255]);
+                    }
+                }
+                Format::Bc5 => {
+                    bcdec_rs::bc5(source, &mut two_channels, 8, false);
+                    for i in 0..16 {
+                        let p = start + (i / 4) * pitch + (i % 4) * 4;
+                        let rg = &two_channels[(i / 4) * 8 + (i % 4) * 2..][..2];
+                        padded[p..p + 4].copy_from_slice(&[rg[0], rg[1], 0, 255]);
+                    }
+                }
+                Format::Rgba8 | Format::Rgba8Srgb => unreachable!("non compressé"),
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(w * h * 4);
+    for row in 0..h {
+        out.extend_from_slice(&padded[row * pitch..row * pitch + w * 4]);
+    }
+    out
+}
+
+/// Écriture de DDS minimaux, pour les tests (ici et dans les autres crates).
+pub mod testing {
+    use super::Format;
+
+    /// Bloc BC1 d'une couleur unie (RGB 5:6:5).
+    pub fn bc1_solid([r, g, b]: [u8; 3]) -> [u8; 8] {
+        let color = (u16::from(r >> 3) << 11) | (u16::from(g >> 2) << 5) | u16::from(b >> 3);
+        let [lo, hi] = color.to_le_bytes();
+        // color0 == color1 : tous les indices 0 donnent la couleur 0.
+        [lo, hi, lo, hi, 0, 0, 0, 0]
+    }
+
+    /// DDS (en-tête DX10) d'une couleur unie, chaîne de mipmaps complète.
+    pub fn solid_dds(format: Format, size: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let dxgi: u32 = match format {
+            Format::Bc1 => 71,
+            Format::Bc1Srgb => 72,
+            Format::Rgba8 => 28,
+            Format::Rgba8Srgb => 29,
+            other => panic!("format de test non géré : {other:?}"),
+        };
+        let mips = 32 - size.leading_zeros();
+        let mut out = vec![0u8; 148];
+        out[..4].copy_from_slice(b"DDS ");
+        out[4..8].copy_from_slice(&124u32.to_le_bytes());
+        out[12..16].copy_from_slice(&size.to_le_bytes());
+        out[16..20].copy_from_slice(&size.to_le_bytes());
+        out[28..32].copy_from_slice(&mips.to_le_bytes());
+        out[84..88].copy_from_slice(b"DX10");
+        out[128..132].copy_from_slice(&dxgi.to_le_bytes());
+        out[132..136].copy_from_slice(&3u32.to_le_bytes()); // TEXTURE2D
+        out[140..144].copy_from_slice(&1u32.to_le_bytes()); // une couche
+        for level in 0..mips {
+            let side = (size >> level).max(1) as usize;
+            if format.is_compressed() {
+                let blocks = side.div_ceil(4) * side.div_ceil(4);
+                for _ in 0..blocks {
+                    out.extend_from_slice(&bc1_solid(rgb));
+                }
+            } else {
+                for _ in 0..side * side {
+                    out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::solid_dds;
+    use super::*;
+
+    #[test]
+    fn reads_a_bc1_dds_with_its_mip_chain() {
+        let dds = solid_dds(Format::Bc1Srgb, 16, [255, 0, 0]);
+        let texture = TextureData::from_dds(&dds).unwrap();
+        assert_eq!(texture.format, Format::Bc1Srgb);
+        assert_eq!((texture.width, texture.height, texture.mips), (16, 16, 5));
+        // 16² : 16 blocs, 8² : 4, 4² : 1, 2² : 1, 1² : 1.
+        assert_eq!(texture.data.len(), (16 + 4 + 1 + 1 + 1) * 8);
+        assert_eq!(texture.level(2).len(), 8);
+        assert_eq!(texture.level_extent(4), (1, 1));
+    }
+
+    #[test]
+    fn decompresses_bc1_to_the_same_colour() {
+        let texture = TextureData::from_dds(&solid_dds(Format::Bc1Srgb, 8, [0, 0, 255])).unwrap();
+        let rgba = texture.decompressed();
+        assert_eq!(rgba.format, Format::Rgba8Srgb);
+        assert_eq!(rgba.mips, texture.mips);
+        assert_eq!(rgba.level(0).len(), 8 * 8 * 4);
+        assert_eq!(&rgba.level(0)[..4], &[0, 0, 255, 255]);
+        // Le niveau 2×2 (un bloc recadré) garde la couleur.
+        assert_eq!(rgba.level(2), &[0, 0, 255, 255].repeat(4)[..]);
+    }
+
+    #[test]
+    fn trimming_drops_the_largest_levels() {
+        let texture = TextureData::from_dds(&solid_dds(Format::Rgba8, 8, [1, 2, 3])).unwrap();
+        let trimmed = texture.trimmed(1, 2);
+        assert_eq!((trimmed.width, trimmed.height, trimmed.mips), (4, 4, 2));
+        assert_eq!(trimmed.data.len(), (16 + 4) * 4);
+    }
+
+    #[test]
+    fn rejects_truncated_or_foreign_files() {
+        assert_eq!(TextureData::from_dds(b"PNG...."), Err(TextureError::NotDds));
+        let mut dds = solid_dds(Format::Bc1, 8, [0, 0, 0]);
+        dds.truncate(160);
+        assert!(matches!(
+            TextureData::from_dds(&dds),
+            Err(TextureError::Data { .. })
+        ));
+        let mut odd = solid_dds(Format::Bc1, 8, [0, 0, 0]);
+        odd[128..132].copy_from_slice(&95u32.to_le_bytes()); // BC6H
+        assert!(matches!(
+            TextureData::from_dds(&odd),
+            Err(TextureError::Unsupported(_))
+        ));
+    }
+}

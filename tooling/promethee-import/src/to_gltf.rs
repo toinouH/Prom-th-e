@@ -107,7 +107,10 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
         .collect();
     report.materials = materials.len();
 
-    let primitives = primitives(&mut b, model, &material_ids, has_skin, &mut report);
+    let primitives: Vec<Value> = geometry(&mut b, model, has_skin, &mut report)
+        .into_iter()
+        .map(|part| part.primitive(Some(material_ids[&part.material])))
+        .collect();
 
     // Nœuds : 0 = racine, 1 = maillage, puis un nœud par os.
     let bone_node = |index: usize| index + 2;
@@ -172,14 +175,28 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
     (glb(&document, b.bin), report)
 }
 
-/// Primitives glTF des maillages de `model` (avec influences si `with_skin`).
-fn primitives(
-    b: &mut Builder,
-    model: &Model,
-    material_ids: &BTreeMap<u64, usize>,
-    with_skin: bool,
-    report: &mut Report,
-) -> Vec<Value> {
+/// Géométrie d'un maillage DataTool déjà écrite dans le tampon : ses
+/// accesseurs peuvent servir à plusieurs primitives (un même modèle habillé
+/// de plusieurs matériaux).
+struct Part {
+    attributes: serde_json::Map<String, Value>,
+    indices: usize,
+    /// Identifiant de matériau du `.owmdl`.
+    material: u64,
+}
+
+impl Part {
+    fn primitive(&self, material: Option<usize>) -> Value {
+        let mut primitive = json!({ "attributes": self.attributes, "indices": self.indices });
+        if let Some(material) = material {
+            primitive["material"] = json!(material);
+        }
+        primitive
+    }
+}
+
+/// Écrit les maillages de `model` (avec influences si `with_skin`).
+fn geometry(b: &mut Builder, model: &Model, with_skin: bool, report: &mut Report) -> Vec<Part> {
     let has_skin = with_skin;
     let mut primitives = Vec::new();
     for mesh in &model.meshes {
@@ -294,11 +311,11 @@ fn primitives(
             "SCALAR",
             json!({}),
         );
-        primitives.push(json!({
-            "attributes": attributes,
-            "indices": indices,
-            "material": material_ids[&mesh.material],
-        }));
+        primitives.push(Part {
+            attributes,
+            indices,
+            material: mesh.material,
+        });
     }
 
     primitives
@@ -437,53 +454,105 @@ pub struct MapReport {
     pub placements: usize,
     /// Placements dont le modèle manquait ou était illisible.
     pub missing: usize,
+    /// Matériaux glTF (avec une texture de couleur).
     pub materials: usize,
+    /// Textures embarquées.
+    pub textures: usize,
+    /// Parties de modèle sans texture de couleur (matériau absent, sans
+    /// rôle de couleur, ou texture illisible) : couleur unie.
+    pub untextured_parts: usize,
 }
 
-/// Convertit une carte en `.glb` : un maillage glTF par modèle distinct, un
-/// nœud par placement (instances). `models` : modèles lus, par chemin ; un
-/// placement dont le modèle est absent est compté dans `missing`.
-pub fn map_to_glb(
-    map: &crate::owmap::Map,
-    models: &std::collections::HashMap<String, Model>,
-) -> (Vec<u8>, MapReport) {
+/// Ce qu'une carte référence, lu depuis l'export. Les chemins sont relatifs
+/// au dossier du `.owmap`, avec des `/`, normalisés.
+#[derive(Default)]
+pub struct MapAssets {
+    /// `.owmdl` lus, par chemin.
+    pub models: std::collections::HashMap<String, Model>,
+    /// Model looks : identifiant de matériau → chemin du matériau.
+    pub looks: std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+    /// Matériau → chemin de sa texture de couleur, s'il en a une lisible.
+    pub base_colors: std::collections::HashMap<String, String>,
+    /// Textures DDS, par chemin (vérifiées).
+    pub textures: std::collections::HashMap<String, Vec<u8>>,
+}
+
+/// Convertit une carte en `.glb` : un maillage glTF par couple (modèle, model
+/// look), qui partagent la géométrie du modèle ; un nœud par placement
+/// (instances). Les textures de couleur sont embarquées en DDS (extension
+/// `MSFT_texture_dds`).
+pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapReport) {
+    use std::collections::HashMap;
     let mut b = Builder::default();
     let mut report = MapReport::default();
     let mut ignored = Report::default();
 
-    // Matériaux provisoires partagés par identifiant, dans un ordre stable.
-    let material_ids: BTreeMap<u64, usize> = models
-        .values()
-        .flat_map(|model| model.meshes.iter().map(|mesh| mesh.material))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .enumerate()
-        .map(|(index, id)| (id, index))
-        .collect();
-    let materials: Vec<Value> = material_ids
-        .keys()
-        .map(|id| json!({ "name": format!("material_{id:016X}"), "pbrMetallicRoughness": { "metallicFactor": 0.0 } }))
-        .collect();
-    report.materials = materials.len();
+    let mut geometries: HashMap<&str, Option<Vec<Part>>> = HashMap::new();
+    let mut mesh_of: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut material_of: HashMap<&str, usize> = HashMap::new();
+    let mut texture_of: HashMap<&str, usize> = HashMap::new();
+    let (mut meshes, mut nodes, mut materials, mut textures, mut images) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
-    // Un maillage par modèle, dans l'ordre de première apparition.
-    let mut mesh_of: std::collections::HashMap<&str, Option<usize>> =
-        std::collections::HashMap::new();
-    let mut meshes = Vec::new();
-    let mut nodes = Vec::new();
     for placement in &map.placements {
-        let mesh = *mesh_of.entry(placement.model.as_str()).or_insert_with(|| {
-            let model = models.get(&placement.model)?;
-            let primitives = primitives(&mut b, model, &material_ids, false, &mut ignored);
-            if primitives.is_empty() {
-                return None;
-            }
-            meshes.push(json!({ "name": placement.model, "primitives": primitives }));
-            Some(meshes.len() - 1)
-        });
-        let Some(mesh) = mesh else {
+        let parts = geometries
+            .entry(placement.model.as_str())
+            .or_insert_with(|| {
+                let model = assets.models.get(&placement.model)?;
+                let parts = geometry(&mut b, model, false, &mut ignored);
+                (!parts.is_empty()).then_some(parts)
+            });
+        let Some(parts) = parts else {
             report.missing += 1;
             continue;
+        };
+        let key = (placement.model.as_str(), placement.material.as_str());
+        let mesh = match mesh_of.get(&key) {
+            Some(mesh) => *mesh,
+            None => {
+                let look = assets.looks.get(&placement.material);
+                let mut primitives = Vec::new();
+                for part in parts.iter() {
+                    let texture_path = look
+                        .and_then(|look| look.get(&part.material))
+                        .and_then(|material| {
+                            assets
+                                .base_colors
+                                .get_key_value(material.as_str())
+                                .map(|(m, t)| (m.as_str(), t.as_str()))
+                        })
+                        .filter(|(_, texture)| assets.textures.contains_key(*texture));
+                    let material = texture_path.map(|(material, texture)| {
+                        *material_of.entry(material).or_insert_with(|| {
+                            let texture = *texture_of.entry(texture).or_insert_with(|| {
+                                let view = b.view(&assets.textures[texture], None);
+                                images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": texture }));
+                                let image = images.len() - 1;
+                                textures.push(json!({
+                                    "source": image,
+                                    "extensions": { "MSFT_texture_dds": { "source": image } },
+                                }));
+                                textures.len() - 1
+                            });
+                            materials.push(json!({
+                                "name": material,
+                                "pbrMetallicRoughness": {
+                                    "baseColorTexture": { "index": texture },
+                                    "metallicFactor": 0.0,
+                                },
+                            }));
+                            materials.len() - 1
+                        })
+                    });
+                    if material.is_none() {
+                        report.untextured_parts += 1;
+                    }
+                    primitives.push(part.primitive(material));
+                }
+                meshes.push(json!({ "name": placement.model, "primitives": primitives }));
+                mesh_of.insert(key, meshes.len() - 1);
+                meshes.len() - 1
+            }
         };
         nodes.push(json!({
             "mesh": mesh,
@@ -492,21 +561,28 @@ pub fn map_to_glb(
             "scale": placement.scale.to_array(),
         }));
     }
-    report.models = meshes.len();
+    report.models = geometries.values().filter(|g| g.is_some()).count();
     report.placements = nodes.len();
+    report.materials = materials.len();
+    report.textures = images.len();
 
     let roots: Vec<usize> = (0..nodes.len()).collect();
-    let document = json!({
+    let mut document = json!({
         "asset": { "version": "2.0", "generator": format!("promethee-import {}", env!("CARGO_PKG_VERSION")) },
         "scene": 0,
         "scenes": [{ "name": map.name, "nodes": roots }],
         "nodes": nodes,
         "meshes": meshes,
-        "materials": materials,
         "accessors": b.accessors,
         "bufferViews": b.views,
         "buffers": [{ "byteLength": b.bin.len() }],
     });
+    if !materials.is_empty() {
+        document["materials"] = json!(materials);
+        document["textures"] = json!(textures);
+        document["images"] = json!(images);
+        document["extensionsUsed"] = json!(["MSFT_texture_dds"]);
+    }
     (glb(&document, b.bin), report)
 }
 
@@ -516,13 +592,15 @@ mod map_tests {
     use crate::owmdl::{read, tests::sample_file};
     use glam::Quat;
 
-    /// Petite carte : deux modèles, trois placements (dont un modèle absent).
-    pub(crate) fn mini_map() -> (crate::owmap::Map, std::collections::HashMap<String, Model>) {
+    /// Petite carte : un modèle posé deux fois, avec deux habillages (l'un
+    /// texturé en rouge, l'autre sans matériau), et un modèle absent.
+    pub(crate) fn mini_map() -> (crate::owmap::Map, MapAssets) {
         use crate::owmap::{Map, Placement};
+        use client_assets::texture::{Format, testing::solid_dds};
         use glam::Vec3;
-        let place = |model: &str, x: f32, yaw: f32| Placement {
+        let place = |model: &str, look: &str, x: f32, yaw: f32| Placement {
             model: model.into(),
-            material: String::new(),
+            material: look.into(),
             translation: Vec3::new(x, 0.0, 0.0),
             scale: Vec3::ONE,
             rotation: Quat::from_rotation_y(yaw),
@@ -530,9 +608,19 @@ mod map_tests {
         let map = Map {
             name: "Mini".into(),
             placements: vec![
-                place("Models/quad/quad.owmdl", -2.0, 0.0),
-                place("Models/quad/quad.owmdl", 2.0, std::f32::consts::FRAC_PI_2),
-                place("Models/absent/absent.owmdl", 0.0, 0.0),
+                place(
+                    "Models/quad/quad.owmdl",
+                    "Models/quad/ModelLooks/red.owmat",
+                    -2.0,
+                    0.0,
+                ),
+                place(
+                    "Models/quad/quad.owmdl",
+                    "Models/quad/ModelLooks/plain.owmat",
+                    2.0,
+                    std::f32::consts::FRAC_PI_2,
+                ),
+                place("Models/absent/absent.owmdl", "", 0.0, 0.0),
             ],
             skipped_entities: 0,
             lights: 0,
@@ -542,29 +630,68 @@ mod map_tests {
         for mesh in &mut model.meshes {
             mesh.influences.clear();
         }
-        let models =
-            std::collections::HashMap::from([("Models/quad/quad.owmdl".to_owned(), model)]);
-        (map, models)
+        let key = model.meshes[0].material;
+        let assets = MapAssets {
+            models: [("Models/quad/quad.owmdl".to_owned(), model)].into(),
+            looks: [
+                (
+                    "Models/quad/ModelLooks/red.owmat".to_owned(),
+                    [(key, "Materials/red.owmat".to_owned())].into(),
+                ),
+                (
+                    "Models/quad/ModelLooks/plain.owmat".to_owned(),
+                    [(key, "Materials/plain.owmat".to_owned())].into(),
+                ),
+            ]
+            .into(),
+            base_colors: [(
+                "Materials/red.owmat".to_owned(),
+                "Textures/red.dds".to_owned(),
+            )]
+            .into(),
+            textures: [(
+                "Textures/red.dds".to_owned(),
+                solid_dds(Format::Bc1Srgb, 8, [255, 0, 0]),
+            )]
+            .into(),
+        };
+        (map, assets)
     }
 
     #[test]
-    fn map_becomes_instances_of_shared_meshes() {
-        let (map, models) = mini_map();
-        let (glb, report) = map_to_glb(&map, &models);
+    fn map_becomes_instances_sharing_geometry_with_their_own_looks() {
+        let (map, assets) = mini_map();
+        let (glb, report) = map_to_glb(&map, &assets);
         assert_eq!(
             report,
             MapReport {
                 models: 1,
                 placements: 2,
                 missing: 1,
-                materials: 1
+                materials: 1,
+                textures: 1,
+                untextured_parts: 1,
             }
         );
         let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
-        assert_eq!(gltf.meshes().count(), 1, "un maillage partagé");
+        let meshes: Vec<_> = gltf.meshes().collect();
+        assert_eq!(meshes.len(), 2, "un maillage par habillage");
+        let first = meshes[0].primitives().next().unwrap();
+        let second = meshes[1].primitives().next().unwrap();
+        assert_eq!(
+            first.get(&gltf::Semantic::Positions).unwrap().index(),
+            second.get(&gltf::Semantic::Positions).unwrap().index(),
+            "géométrie partagée"
+        );
+        assert_eq!(first.material().index(), Some(0));
+        assert_eq!(second.material().index(), None);
+        let image = gltf.images().next().unwrap();
+        let gltf::image::Source::View { mime_type, .. } = image.source() else {
+            panic!("image embarquée attendue");
+        };
+        assert_eq!(mime_type, client_assets::texture::DDS_MIME);
         let nodes: Vec<_> = gltf.nodes().collect();
         assert_eq!(nodes.len(), 2);
-        assert!(nodes.iter().all(|n| n.mesh().map(|m| m.index()) == Some(0)));
         let (translation, rotation, _) = nodes[1].transform().decomposed();
         assert_eq!(translation, [2.0, 0.0, 0.0]);
         assert!(
@@ -575,6 +702,7 @@ mod map_tests {
             gltf.skins().next().is_none(),
             "pas de squelette dans une carte"
         );
+        promethee_pack::inspect_glb(&glb).expect("accepté par promethee-pack");
         if let Some(path) = std::env::var_os("PROMETHEE_WRITE_FIXTURE") {
             std::fs::write(path, &glb).unwrap();
         }

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Modèle de héros ou de map : couleur de base par sommet, lumière directionnelle
-// et ambiance hémisphérique. Pas encore de textures (matériaux provisoires).
+// Modèle de héros ou de carte : couleur de base = couleur du sommet ×
+// couleur de l'instance × texture de couleur, puis lumière directionnelle et
+// ambiance hémisphérique.
+//
+// Les textures de couleur sont rangées dans des tableaux (une catégorie par
+// format et taille) : chaque instance donne la couche à lire dans le tableau
+// lié pour son lot. Une partie sans texture lit une couche blanche.
 
 struct FrameParams
 {
@@ -18,16 +23,24 @@ struct FrameParams
 
 ConstantBuffer<FrameParams> frame;
 
+// Tableau de textures de couleur du lot (groupe 1).
+[[vk::binding(0, 1)]] Texture2DArray<float4> baseColors;
+[[vk::binding(1, 1)]] SamplerState baseColorSampler;
+
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
     [[vk::location(1)]] float3 normal : NORMAL;
     [[vk::location(2)]] float3 color : COLOR;
-    // Par instance : matrice modèle en colonnes (sans échelle non uniforme).
-    [[vk::location(3)]] float4 modelCol0 : MODEL0;
-    [[vk::location(4)]] float4 modelCol1 : MODEL1;
-    [[vk::location(5)]] float4 modelCol2 : MODEL2;
-    [[vk::location(6)]] float4 modelCol3 : MODEL3;
+    [[vk::location(3)]] float2 uv : TEXCOORD0;
+    // Par instance : matrice modèle en colonnes (sans échelle non uniforme),
+    // couleur du matériau et couche de sa texture.
+    [[vk::location(4)]] float4 modelCol0 : MODEL0;
+    [[vk::location(5)]] float4 modelCol1 : MODEL1;
+    [[vk::location(6)]] float4 modelCol2 : MODEL2;
+    [[vk::location(7)]] float4 modelCol3 : MODEL3;
+    // rgb = couleur, a = couche (entier exact en flottant).
+    [[vk::location(8)]] float4 material : MATERIAL;
 };
 
 struct VertexOutput
@@ -35,6 +48,7 @@ struct VertexOutput
     float4 position : SV_Position;
     float3 normal : NORMAL;
     float3 color : COLOR;
+    float3 uvLayer : TEXCOORD0;
 };
 
 [shader("vertex")]
@@ -52,7 +66,8 @@ VertexOutput vertexMain(VertexInput input)
     output.normal = input.modelCol0.xyz * input.normal.x
         + input.modelCol1.xyz * input.normal.y
         + input.modelCol2.xyz * input.normal.z;
-    output.color = input.color;
+    output.color = input.color * input.material.rgb;
+    output.uvLayer = float3(input.uv, input.material.a);
     return output;
 }
 
@@ -64,6 +79,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol.
     float sky = normal.y * 0.5 + 0.5;
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
-    float3 lit = input.color * (frame.lightColor.rgb * diffuse + ambient);
+    float3 albedo = baseColors.Sample(baseColorSampler, input.uvLayer).rgb;
+    float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     return float4(lit, 1.0);
 }

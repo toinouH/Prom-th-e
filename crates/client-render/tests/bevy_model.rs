@@ -16,13 +16,13 @@ use bevy::camera::RenderTarget;
 use bevy::math::{Mat4, Vec3};
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
-use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::render_resource::{TextureFormat, TextureUsages, WgpuFeatures};
 use bevy::render::settings::{Backends, WgpuSettings};
 use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::winit::WinitPlugin;
-use client_assets::model::ModelMesh;
-use client_assets::model::load_glb;
-use client_render::{ModelCamera, ModelInstance, ModelScene, PrometheeRenderPlugin};
+use client_assets::model::{MeshPart, ModelMesh, Vertex, load_glb};
+use client_assets::texture::{Format, TextureData, testing::solid_dds};
+use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial, PrometheeRenderPlugin};
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
 const WARMUP_FRAMES: u32 = 5;
@@ -46,6 +46,16 @@ fn mannequin() -> ModelMesh {
 
 /// Rend la scène dans une image, sans fenêtre ; `None` sans adaptateur.
 fn render(scene: ModelScene, camera: ModelCamera, dump: &str) -> Option<Vec<[u8; 4]>> {
+    render_without(scene, camera, dump, WgpuFeatures::empty())
+}
+
+/// Comme [`render`], avec des fonctions du GPU désactivées.
+fn render_without(
+    scene: ModelScene,
+    camera: ModelCamera,
+    dump: &str,
+    disabled: WgpuFeatures,
+) -> Option<Vec<[u8; 4]>> {
     if !common::adapter_available() {
         assert!(
             !require_gpu(),
@@ -68,6 +78,7 @@ fn render(scene: ModelScene, camera: ModelCamera, dump: &str) -> Option<Vec<[u8;
             .set(RenderPlugin {
                 render_creation: WgpuSettings {
                     backends: Some(Backends::from_env().unwrap_or_default()),
+                    disabled_features: Some(disabled),
                     ..default()
                 }
                 .into(),
@@ -135,9 +146,8 @@ fn bevy_pass_draws_instances_side_by_side() {
     let scene = ModelScene {
         instances: [-offset, offset]
             .into_iter()
-            .map(|x| ModelInstance {
-                mesh: mesh.clone(),
-                transform: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+            .map(|x| {
+                ModelInstance::new(mesh.clone(), Mat4::from_translation(Vec3::new(x, 0.0, 0.0)))
             })
             .collect(),
     };
@@ -158,6 +168,107 @@ fn bevy_pass_draws_instances_side_by_side() {
         left > 0 && right > 0,
         "une instance de chaque côté ({left} / {right})"
     );
+}
+
+/// Carré de 1 m de côté, face à +Z, UV de 0 à 1, sommets blancs.
+fn textured_quad() -> ModelMesh {
+    let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+    ModelMesh {
+        vertices: corners
+            .iter()
+            .map(|&[x, y]| Vertex {
+                position: [x, y, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                color: [1.0; 3],
+                uv: [x + 0.5, 0.5 - y],
+            })
+            .collect(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        parts: vec![MeshPart {
+            first_index: 0,
+            index_count: 6,
+        }],
+        bounds: [[-0.5, -0.5, 0.0], [0.5, 0.5, 0.0]],
+    }
+}
+
+/// Trois carrés du même maillage, chacun avec sa texture : rouge et bleu
+/// (BC1, même tableau), vert (RGBA8, autre tableau), et un quatrième sans
+/// texture, en couleur unie. Couvre les tableaux par catégorie, la couche
+/// par instance, et la décompression si le GPU n'a pas les formats BC.
+#[test]
+fn bevy_pass_draws_textures_per_instance() {
+    textures_per_instance(WgpuFeatures::empty(), "textures-instances");
+}
+
+/// Même scène sur un GPU privé des formats BC : textures décompressées.
+#[test]
+fn bevy_pass_decompresses_textures_without_bc_support() {
+    textures_per_instance(
+        WgpuFeatures::TEXTURE_COMPRESSION_BC,
+        "textures-instances-sans-bc",
+    );
+}
+
+fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
+    let texture = |format, rgb| {
+        Some(Arc::new(
+            TextureData::from_dds(&solid_dds(format, 16, rgb)).expect("DDS de test"),
+        ))
+    };
+    let materials = [
+        (texture(Format::Bc1Srgb, [255, 0, 0]), [1.0; 3]),
+        (texture(Format::Bc1Srgb, [0, 0, 255]), [1.0; 3]),
+        (texture(Format::Rgba8Srgb, [0, 255, 0]), [1.0; 3]),
+        (None, [1.0, 1.0, 0.0]),
+    ];
+    let mesh = Arc::new(textured_quad());
+    let scene = ModelScene {
+        instances: materials
+            .into_iter()
+            .enumerate()
+            .map(|(i, (base_color, color))| ModelInstance {
+                mesh: mesh.clone(),
+                transform: Mat4::from_translation(Vec3::new(i as f32 * 1.2 - 1.8, 0.0, 0.0)),
+                materials: Some(Arc::from([PartMaterial { color, base_color }])),
+            })
+            .collect(),
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render_without(scene, camera, dump, disabled) else {
+        return;
+    };
+    // Couleur dominante au centre de chaque carré.
+    let row = SIZE / 2;
+    let centers: Vec<[u8; 4]> = (0..4)
+        .map(|i| {
+            // Demi-largeur visible à 6 m avec 40° de champ : 6 × tan 20°.
+            let half = 6.0 * 20f32.to_radians().tan();
+            let x = (i as f32 * 1.2 - 1.8) / half * 0.5 + 0.5;
+            pixel(&pixels, ((x * SIZE as f32) as u32).min(SIZE - 1), row)
+        })
+        .collect();
+    eprintln!("centres : {centers:?}");
+    let dominant = |p: [u8; 4]| {
+        let [r, g, b, _] = p.map(u16::from);
+        if r > 2 * g.max(b) && r > 40 {
+            'r'
+        } else if g > 2 * r.max(b) && g > 40 {
+            'g'
+        } else if b > 2 * r.max(g) && b > 40 {
+            'b'
+        } else if r > 40 && g > 40 && b < r / 2 && b < g / 2 {
+            'y'
+        } else {
+            '?'
+        }
+    };
+    let seen: String = centers.iter().map(|p| dominant(*p)).collect();
+    assert_eq!(seen, "rbgy", "couleurs des carrés : {centers:?}");
 }
 
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans

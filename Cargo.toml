@@ -34,6 +34,8 @@ publish = false
 [workspace.dependencies]
 # Bevy fournit l'ECS, les assets, l'interface et le debug ; le rendu du jeu est en Slang.
 bevy = { version = "0.20.1", default-features = false }
+# Décompression BC (secours quand le GPU ne lit pas les textures compressées).
+bcdec_rs = "0.2.1"
 # Ajouté pour le backend OpenGL natif (secours des vieux GPU), que `bevy` n'expose pas.
 bevy_render = { version = "0.20.1", features = ["gles"] }
 # Même version majeure que le naga utilisé par le wgpu de Bevy 0.20, pour valider pareil.

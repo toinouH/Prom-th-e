@@ -7,6 +7,7 @@
 //! déchiffrement, ni clés. Formats décrits dans `FORMATS.md`.
 
 pub mod owmap;
+pub mod owmat;
 pub mod owmdl;
 mod reader;
 pub mod to_gltf;

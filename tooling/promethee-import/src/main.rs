@@ -76,7 +76,7 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
     let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
     let map = owmap::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
     let base = input.parent().unwrap_or(std::path::Path::new("."));
-    let mut models = std::collections::HashMap::new();
+    let mut assets = to_gltf::MapAssets::default();
     let mut unreadable = 0;
     let paths: std::collections::BTreeSet<&str> =
         map.placements.iter().map(|p| p.model.as_str()).collect();
@@ -95,7 +95,7 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
             .and_then(|bytes| owmdl::read(&bytes).map_err(|e| e.to_string()))
         {
             Ok(model) => {
-                models.insert((*relative).to_owned(), model);
+                assets.models.insert((*relative).to_owned(), model);
             }
             Err(error) => {
                 unreadable += 1;
@@ -105,15 +105,33 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
             }
         }
     }
-    let (glb, report) = to_gltf::map_to_glb(&map, &models);
+    let materials = read_materials(base, &map, &mut assets);
+    let (glb, report) = to_gltf::map_to_glb(&map, &assets);
     println!(
-        "{} : carte « {} », {} modèle(s), {} placement(s), {} matériau(x) provisoire(s)",
+        "{} : carte « {} », {} modèle(s), {} placement(s)",
         input.display(),
         map.name,
         report.models,
         report.placements,
-        report.materials
     );
+    println!(
+        "  matériaux : {} model look(s), {} matériau(x) lus, {} avec texture de couleur ; \
+         {} texture(s) embarquée(s) ; {} partie(s) de modèle en couleur unie",
+        materials.looks,
+        materials.materials,
+        report.materials,
+        report.textures,
+        report.untextured_parts
+    );
+    for problem in materials.problems.iter().take(5) {
+        println!("  {problem}");
+    }
+    if materials.problems.len() > 5 {
+        println!(
+            "  … et {} autre(s) problème(s) de matériau",
+            materials.problems.len() - 5
+        );
+    }
     if unreadable > 0 || report.missing > 0 {
         println!(
             "  {unreadable} modèle(s) absent(s) ou illisible(s), {} placement(s) ignoré(s)",
@@ -133,6 +151,99 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
         return Err("aucun placement exploitable dans la carte".to_owned());
     }
     Ok(glb)
+}
+
+/// Bilan de la lecture des matériaux d'une carte.
+#[derive(Default)]
+struct MaterialsRead {
+    looks: usize,
+    materials: usize,
+    problems: Vec<String>,
+}
+
+/// Lit les model looks des placements, leurs matériaux et les textures de
+/// couleur (DDS) que ceux-ci désignent. Un fichier absent ou illisible est
+/// signalé ; la partie concernée sera en couleur unie.
+fn read_materials(
+    base: &std::path::Path,
+    map: &owmap::Map,
+    assets: &mut to_gltf::MapAssets,
+) -> MaterialsRead {
+    use promethee_import::owmat::{self, Owmat};
+    let mut bilan = MaterialsRead::default();
+    let read = |relative: &str| -> Result<Owmat, String> {
+        let path = base.join(relative);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{} : {e}", path.display()))?;
+        owmat::read(&bytes).map_err(|e| format!("{} : {e}", path.display()))
+    };
+    let looks: std::collections::BTreeSet<&str> = map
+        .placements
+        .iter()
+        .map(|p| p.material.as_str())
+        .filter(|look| !look.is_empty())
+        .collect();
+    let mut material_paths = std::collections::BTreeSet::new();
+    for look_path in looks {
+        match read(look_path) {
+            Ok(Owmat::ModelLook(look)) => {
+                bilan.looks += 1;
+                let dir = owmat::parent(look_path);
+                let mut entries = std::collections::HashMap::new();
+                for (key, relative) in look.materials {
+                    if let Some(material) = owmat::join(dir, &relative) {
+                        material_paths.insert(material.clone());
+                        entries.insert(key, material);
+                    }
+                }
+                assets.looks.insert(look_path.to_owned(), entries);
+            }
+            Ok(Owmat::Material(_)) => bilan
+                .problems
+                .push(format!("{look_path} : matériau au lieu d'un model look")),
+            Err(error) => bilan.problems.push(format!("model look ignoré : {error}")),
+        }
+    }
+    for material_path in material_paths {
+        match read(&material_path) {
+            Ok(Owmat::Material(material)) => {
+                bilan.materials += 1;
+                let Some(texture) = material
+                    .base_color()
+                    .and_then(|relative| owmat::join(owmat::parent(&material_path), relative))
+                else {
+                    continue;
+                };
+                if !assets.textures.contains_key(&texture) {
+                    let path = base.join(&texture);
+                    let checked =
+                        std::fs::read(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                client_assets::texture::TextureData::from_dds(&bytes)
+                                    .map(|_| bytes)
+                                    .map_err(|e| e.to_string())
+                            });
+                    match checked {
+                        Ok(bytes) => {
+                            assets.textures.insert(texture.clone(), bytes);
+                        }
+                        Err(error) => {
+                            bilan
+                                .problems
+                                .push(format!("texture ignorée : {} ({error})", path.display()));
+                            continue;
+                        }
+                    }
+                }
+                assets.base_colors.insert(material_path, texture);
+            }
+            Ok(Owmat::ModelLook(_)) => bilan.problems.push(format!(
+                "{material_path} : model look au lieu d'un matériau"
+            )),
+            Err(error) => bilan.problems.push(format!("matériau ignoré : {error}")),
+        }
+    }
+    bilan
 }
 
 fn run(output: Output, input: PathBuf) -> Result<(), String> {

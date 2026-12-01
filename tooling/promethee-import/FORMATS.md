@@ -104,11 +104,43 @@ Pour chaque détail : chemin du modèle (`string`), chemin du `.owmat` (`string`
 
 Lumières, sons et effets suivent : ils sont ignorés pour l'instant.
 
+Le second chemin de chaque objet ou détail est celui d'un **model look** (`.owmat`, voir ci-dessous) : l'habillage de ce placement. Un même modèle peut avoir plusieurs habillages dans la carte.
+
+## OWMAT 3.x (matériau, model look)
+
+Écrit à côté des modèles. Les textures sont exportées en DDS avec `--convert-textures-type=dds` : le format d'origine du GPU (BC1, BC4, BC5, BC7…) et ses mipmaps sont conservés.
+
+| Champ | Type | Notes |
+| --- | --- | --- |
+| version majeure, mineure | `u16`, `u16` | 3.x seulement |
+| type | `u32` | 0 = matériau, 1 = model look |
+
+**Model look** (type 1) : nombre d'entrées (`i64`), puis pour chacune l'identifiant de matériau (`u64`, celui que porte un maillage du `.owmdl`) et le chemin du matériau (`string`, relatif au model look).
+
+**Matériau** (type 0) :
+
+- nombre de textures (`i64`), nombre de paramètres (`i64`), index du shader du jeu (`u32`) ;
+- pour chaque texture : chemin (`string`, relatif au matériau) et rôle (`u32`) ;
+- pour chaque paramètre : identifiant (`u32`), taille (`i32`), octets. Non lus.
+
+DataTool ne nomme pas les rôles. Ceux établis sur un export de la 2.25 (742 matériaux) :
+
+| Rôle | Formats observés | Interprétation |
+| --- | --- | --- |
+| `0xAD10F602` | BC1 sRGB, BC7 sRGB | couleur de base (lue) |
+| `0x169615AA` | BC5 | normales |
+| `0x20AF06CE` | BC1 linéaire | paramètres de surface (à confirmer) |
+| `0xC6D17199` | BC4 | masque à un canal (à confirmer) |
+| `0x28AC4354`, `0x220BF945` | BC1 sRGB, BC5 | seconde couche couleur et normales (shader `0x24`) |
+
+Certains shaders (`0x22`, `0x28`, `0x32`) n'ont pas de texture de couleur à ce rôle : leurs parties restent en couleur unie.
+
 ## Conversion d'une carte en glTF
 
-- Un maillage par modèle distinct (lu une seule fois), un nœud par placement : la carte reste instanciée, comme dans le jeu.
-- Un modèle manquant ou illisible est signalé et ses placements sont omis ; l'import continue.
-- Pas encore de matériaux de carte, de lumières ni de collisions.
+- La géométrie de chaque modèle est écrite une seule fois. Il y a un maillage glTF par couple (modèle, model look), dont les primitives partagent ces accesseurs et ne diffèrent que par le matériau. Il y a un nœud par placement : la carte reste instanciée, comme dans le jeu.
+- Chaque matériau qui a une texture de couleur lisible devient un matériau glTF (`baseColorTexture`). La texture DDS est embarquée telle quelle : image `image/vnd-ms.dds` et extension [`MSFT_texture_dds`](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Vendor/MSFT_texture_dds). Le champ `source` de la texture pointe aussi vers le DDS, puisque le paquet n'a pas de PNG de repli.
+- Un modèle, un model look, un matériau ou une texture manquants ou illisibles sont signalés ; la partie concernée reste en couleur unie et l'import continue.
+- Pas encore de normales, de lumières ni de collisions.
 
 ## Conversion en glTF (promethee-import v0)
 
