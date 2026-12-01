@@ -134,8 +134,10 @@ DataTool ne nomme pas les rôles. Ceux établis sur un export de la 2.25 (742 ma
 | `0x20AF06CE` | BC1 linéaire | paramètres de surface (à confirmer) |
 | `0xC6D17199` | BC4 | masque à un canal (à confirmer) |
 | `0x28AC4354`, `0x220BF945` | BC1 sRGB, BC5 | seconde couche couleur et normales (shader `0x24`) |
+| `0x665648E9` | BC1 sRGB, BC7 sRGB | couleur de base du shader `0x22` (sol, terrain ; lue si `0xAD10F602` manque) |
+| `0x218568E4`, `0xE03234D0` | BC5, BC4 | normales et masque du shader `0x22` |
 
-Certains shaders (`0x22`, `0x28`, `0x32`) n'ont pas de texture de couleur à ce rôle : leurs parties restent en couleur unie.
+Les shaders `0x26`, `0x32` et `0x38` (quelques dizaines de parties) n'ont pas encore de rôle de couleur identifié : leurs parties restent en couleur unie.
 
 ## Conversion d'une carte en glTF
 

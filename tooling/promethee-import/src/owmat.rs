@@ -16,8 +16,13 @@
 
 use crate::reader::{ReadResult, Reader};
 
-/// Rôle de la texture de couleur de base (albédo).
+/// Rôle de la texture de couleur de base (albédo) des shaders principaux.
 pub const ROLE_BASE_COLOR: u32 = 0xAD10_F602;
+
+/// Rôles de couleur de base, par ordre de préférence : celui des shaders
+/// principaux, puis celui du shader `0x22` (sol et terrain : 1 507 parties de
+/// la Practice Range, BC1 ou BC7 sRGB).
+pub const BASE_COLOR_ROLES: [u32; 2] = [ROLE_BASE_COLOR, 0x6656_48E9];
 
 /// Entrées au plus dans un `.owmat` (garde-fou).
 pub const MAX_ENTRIES: usize = 4096;
@@ -40,10 +45,12 @@ pub struct Material {
 impl Material {
     /// Texture de couleur de base, si le matériau en a une.
     pub fn base_color(&self) -> Option<&str> {
-        self.textures
-            .iter()
-            .find(|(_, role)| *role == ROLE_BASE_COLOR)
-            .map(|(path, _)| path.as_str())
+        BASE_COLOR_ROLES.iter().find_map(|wanted| {
+            self.textures
+                .iter()
+                .find(|(_, role)| role == wanted)
+                .map(|(path, _)| path.as_str())
+        })
     }
 }
 
@@ -186,6 +193,21 @@ mod tests {
         assert_eq!(material.shader, 0x21);
         assert_eq!(material.textures.len(), 2);
         assert_eq!(material.base_color(), Some("../Textures/color.dds"));
+    }
+
+    #[test]
+    fn falls_back_to_the_terrain_colour_role() {
+        let data = writer::material(
+            0x22,
+            &[
+                ("../Textures/n.dds", 0x2185_68E4),
+                ("../Textures/c.dds", 0x6656_48E9),
+            ],
+        );
+        let Owmat::Material(material) = read(&data).unwrap() else {
+            panic!("matériau attendu");
+        };
+        assert_eq!(material.base_color(), Some("../Textures/c.dds"));
     }
 
     #[test]
