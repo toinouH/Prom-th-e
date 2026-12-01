@@ -78,7 +78,8 @@ fn main() {
     let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
     let shown = load_hero(&library, hero, &mut notes);
     let map = options.map.as_deref().unwrap_or(&config.preview.map);
-    let map = load_map(&library, map, options.map_floor, &mut notes);
+    let filter = map_filter(options.map_hide.as_deref(), &mut notes);
+    let map = load_map(&library, map, options.map_floor, &filter, &mut notes);
     let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
         Err(error) => {
@@ -206,6 +207,28 @@ fn session_config(
     })
 }
 
+/// Lit `--map-hide` : « untextured » et des index de shader (0x.. ou décimal).
+fn map_filter(spec: Option<&str>, notes: &mut Vec<String>) -> sim::MapFilter {
+    let mut filter = sim::MapFilter::default();
+    for item in spec
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+    {
+        let shader = match item.strip_prefix("0x").or_else(|| item.strip_prefix("0X")) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => item.parse().ok(),
+        };
+        match (item, shader) {
+            ("untextured", _) => filter.untextured = true,
+            (_, Some(shader)) => filter.shaders.push(shader),
+            _ => notes.push(format!("--map-hide : « {item} » ignoré")),
+        }
+    }
+    filter
+}
+
 /// Hauteur libre exigée au-dessus du sol d'apparition, en mètres.
 const SPAWN_CLEARANCE: f32 = 2.2;
 
@@ -215,6 +238,7 @@ fn load_map(
     library: &Library,
     name: &str,
     floor: Option<f32>,
+    filter: &sim::MapFilter,
     notes: &mut Vec<String>,
 ) -> Option<sim::MapScene> {
     if name.is_empty() {
@@ -269,7 +293,30 @@ fn load_map(
                     None => "pas de sol sous l'origine : carte laissée telle quelle".to_owned(),
                 }
             ));
-            Some(sim::MapScene::new(scene, -ground.unwrap_or(0.0)))
+            // Parties sans texture de couleur, par shader du jeu : pour
+            // repérer ce qu'il faudra rendre autrement (décalques, terrain…).
+            let mut untextured = std::collections::BTreeMap::<String, usize>::new();
+            for (look, _) in &scene.instances {
+                for material in &scene.looks[*look].materials {
+                    let key = match material.and_then(|m| scene.materials.get(m)) {
+                        Some(m) if m.base_color.is_some() => continue,
+                        Some(m) => m.shader.map_or("?".to_owned(), |s| format!("0x{s:X}")),
+                        None => "sans matériau".to_owned(),
+                    };
+                    *untextured.entry(key).or_default() += 1;
+                }
+            }
+            if !untextured.is_empty() {
+                notes.push(format!(
+                    "parties sans texture de couleur, par shader : {}",
+                    untextured
+                        .iter()
+                        .map(|(k, n)| format!("{k} ×{n}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Some(sim::MapScene::new(scene, -ground.unwrap_or(0.0), filter))
         }
         Err(error) => {
             notes.push(format!("{} illisible : {error}", path.display()));

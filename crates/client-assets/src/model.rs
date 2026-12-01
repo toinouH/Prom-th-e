@@ -161,6 +161,8 @@ pub const MAX_INSTANCES: usize = 500_000;
 pub struct SceneMaterial {
     /// Indice dans [`SceneModel::textures`].
     pub base_color: Option<usize>,
+    /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
+    pub shader: Option<u32>,
 }
 
 /// Une géométrie habillée : un maillage glTF.
@@ -335,7 +337,13 @@ pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
                 texture_of.insert(image.index(), index);
                 index
             });
-        scene.materials.push(SceneMaterial { base_color });
+        let shader = material
+            .extras()
+            .as_ref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+            .and_then(|extras| extras.get("owShader")?.as_u64())
+            .and_then(|shader| u32::try_from(shader).ok());
+        scene.materials.push(SceneMaterial { base_color, shader });
     }
 
     // Géométries, reconnues à leurs accesseurs : plusieurs maillages glTF
@@ -676,6 +684,7 @@ mod tests {
         assert_eq!(scene.textures.len(), 1);
         assert_eq!(scene.skipped_textures, 0);
         let red = scene.looks[scene.instances[0].0].materials[0].expect("matériau");
+        assert_eq!(scene.materials[red].shader, Some(0x21));
         let texture = &scene.textures[scene.materials[red].base_color.expect("texture")];
         assert_eq!(texture.format, crate::texture::Format::Bc1Srgb);
         assert_eq!(scene.looks[scene.instances[1].0].materials, [None]);

@@ -53,6 +53,8 @@ pub struct PartMaterial {
     pub color: [f32; 3],
     /// Texture de couleur ; partagée entre les instances.
     pub base_color: Option<Arc<TextureData>>,
+    /// Partie non dessinée (matériau pas encore pris en charge).
+    pub hidden: bool,
 }
 
 /// Un modèle placé dans la scène.
@@ -131,11 +133,13 @@ impl ModelCamera {
         camera
     }
 
-    /// Matrice vue-projection pour une vue de proportions `aspect`
-    /// (profondeur 0..1 de wgpu).
+    /// Matrice vue-projection pour une vue de proportions `aspect`.
+    /// Profondeur inversée : `near` → 1, `far` → 0. Avec un tampon en
+    /// flottants 32 bits, la précision reste presque constante avec la
+    /// distance (pas de scintillement des surfaces proches au loin).
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let view = look_at_mat4(self.eye, self.target, Vec3::Y);
-        let projection = perspective(self.fov_y, aspect.max(1e-3), self.near, self.far);
+        let projection = perspective(self.fov_y, aspect.max(1e-3), self.far, self.near);
         projection * view
     }
 }
@@ -360,7 +364,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
             depth_stencil: Some(DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Less),
+                depth_compare: Some(CompareFunction::Greater),
                 stencil: default(),
                 bias: default(),
             }),
@@ -449,6 +453,9 @@ fn upload_scene(
                 .materials
                 .as_ref()
                 .and_then(|materials| materials.get(part));
+            if material.is_some_and(|m| m.hidden) {
+                continue;
+            }
             let color = material.map_or([1.0; 3], |m| m.color);
             let slot = material
                 .and_then(|m| m.base_color.as_ref())
@@ -604,7 +611,7 @@ fn draw_model(
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &model_view.depth,
                 depth_ops: Some(Operations {
-                    load: LoadOp::Clear(1.0),
+                    load: LoadOp::Clear(0.0),
                     store: StoreOp::Discard,
                 }),
                 stencil_ops: None,

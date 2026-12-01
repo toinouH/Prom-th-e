@@ -168,20 +168,36 @@ pub struct MapScene {
     pub instances: Vec<ModelInstance>,
 }
 
+/// Parties de carte à ne pas dessiner.
+#[derive(Clone, Debug, Default)]
+pub struct MapFilter {
+    /// Matériaux lus mais sans texture de couleur.
+    pub untextured: bool,
+    /// Matériaux de ces shaders du jeu.
+    pub shaders: Vec<u32>,
+}
+
 impl MapScene {
-    pub fn new(scene: client_assets::model::SceneModel, offset: f32) -> Self {
+    pub fn new(scene: client_assets::model::SceneModel, offset: f32, filter: &MapFilter) -> Self {
         let meshes: Vec<Arc<ModelMesh>> = scene.meshes.into_iter().map(Arc::new).collect();
         let textures: Vec<Arc<client_assets::texture::TextureData>> =
             scene.textures.into_iter().map(Arc::new).collect();
         // Partie sans matériau : gris neutre ; avec texture : blanc × texture.
         let material = |index: Option<usize>| match index.and_then(|i| scene.materials.get(i)) {
             Some(material) => PartMaterial {
-                color: [1.0; 3],
+                color: if material.base_color.is_some() {
+                    [1.0; 3]
+                } else {
+                    [0.8; 3]
+                },
                 base_color: material.base_color.map(|t| textures[t].clone()),
+                hidden: (filter.untextured && material.base_color.is_none())
+                    || material.shader.is_some_and(|s| filter.shaders.contains(&s)),
             },
             None => PartMaterial {
                 color: [0.8; 3],
                 base_color: None,
+                hidden: false,
             },
         };
         let looks: Vec<(Arc<ModelMesh>, Arc<[PartMaterial]>)> = scene

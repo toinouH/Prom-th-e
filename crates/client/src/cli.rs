@@ -13,6 +13,9 @@ options :
   --hero <nom>     héros de resources/heroes/ à afficher (passe avant [preview])
   --no-hero        affiche le triangle de démonstration au lieu d'un héros
   --map <nom>      carte de resources/maps/ où jouer (passe avant [preview] map)
+  --map-hide <liste>
+                   parties de carte à masquer : « untextured » (matériaux sans
+                   texture de couleur) et/ou des shaders du jeu, ex. 0x28,0x32
   --map-floor <y>  hauteur (mètres, repère de la carte) du sol où apparaître,
                    à la place du choix automatique (voir le journal)
   --orbit          visionneuse : la caméra tourne autour du héros, sans le piloter
@@ -33,6 +36,7 @@ pub struct Options {
     pub hero: Option<String>,
     pub map: Option<String>,
     pub map_floor: Option<f32>,
+    pub map_hide: Option<String>,
     pub connect: Option<String>,
     pub name: Option<String>,
     pub runtime: Option<String>,
@@ -84,6 +88,10 @@ where
             "--map" => {
                 let name = iter.next().ok_or(CliError::MissingValue("--map"))?;
                 options.map = Some(name.clone());
+            }
+            "--map-hide" => {
+                let value = iter.next().ok_or(CliError::MissingValue("--map-hide"))?;
+                options.map_hide = Some(value.clone());
             }
             "--map-floor" => {
                 let value = iter.next().ok_or(CliError::MissingValue("--map-floor"))?;

@@ -454,7 +454,7 @@ pub struct MapReport {
     pub placements: usize,
     /// Placements dont le modèle manquait ou était illisible.
     pub missing: usize,
-    /// Matériaux glTF (avec une texture de couleur).
+    /// Matériaux glTF (lus, avec ou sans texture de couleur).
     pub materials: usize,
     /// Textures embarquées.
     pub textures: usize,
@@ -471,6 +471,8 @@ pub struct MapAssets {
     pub models: std::collections::HashMap<String, Model>,
     /// Model looks : identifiant de matériau → chemin du matériau.
     pub looks: std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+    /// Matériaux lus → index de leur shader.
+    pub shaders: std::collections::HashMap<String, u32>,
     /// Matériau → chemin de sa texture de couleur, s'il en a une lisible.
     pub base_colors: std::collections::HashMap<String, String>,
     /// Textures DDS, par chemin (vérifiées).
@@ -513,38 +515,45 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
                 let look = assets.looks.get(&placement.material);
                 let mut primitives = Vec::new();
                 for part in parts.iter() {
-                    let texture_path = look
+                    // Matériau lu : un matériau glTF (avec sa texture de couleur
+                    // si elle est lisible) et l'index de son shader en extras.
+                    let material = look
                         .and_then(|look| look.get(&part.material))
-                        .and_then(|material| {
-                            assets
-                                .base_colors
-                                .get_key_value(material.as_str())
-                                .map(|(m, t)| (m.as_str(), t.as_str()))
-                        })
-                        .filter(|(_, texture)| assets.textures.contains_key(*texture));
-                    let material = texture_path.map(|(material, texture)| {
-                        *material_of.entry(material).or_insert_with(|| {
-                            let texture = *texture_of.entry(texture).or_insert_with(|| {
-                                let view = b.view(&assets.textures[texture], None);
-                                images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": texture }));
-                                let image = images.len() - 1;
-                                textures.push(json!({
-                                    "source": image,
-                                    "extensions": { "MSFT_texture_dds": { "source": image } },
+                        .and_then(|path| assets.shaders.get_key_value(path.as_str()))
+                        .map(|(path, shader)| {
+                            *material_of.entry(path.as_str()).or_insert_with(|| {
+                                let texture = assets
+                                    .base_colors
+                                    .get(path)
+                                    .filter(|t| assets.textures.contains_key(t.as_str()))
+                                    .map(|texture| {
+                                        *texture_of.entry(texture.as_str()).or_insert_with(|| {
+                                            let view = b.view(&assets.textures[texture], None);
+                                            images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": texture }));
+                                            let image = images.len() - 1;
+                                            textures.push(json!({
+                                                "source": image,
+                                                "extensions": { "MSFT_texture_dds": { "source": image } },
+                                            }));
+                                            textures.len() - 1
+                                        })
+                                    });
+                                let mut pbr = json!({ "metallicFactor": 0.0 });
+                                if let Some(texture) = texture {
+                                    pbr["baseColorTexture"] = json!({ "index": texture });
+                                }
+                                materials.push(json!({
+                                    "name": path,
+                                    "pbrMetallicRoughness": pbr,
+                                    "extras": { "owShader": shader },
                                 }));
-                                textures.len() - 1
-                            });
-                            materials.push(json!({
-                                "name": material,
-                                "pbrMetallicRoughness": {
-                                    "baseColorTexture": { "index": texture },
-                                    "metallicFactor": 0.0,
-                                },
-                            }));
-                            materials.len() - 1
-                        })
+                                materials.len() - 1
+                            })
+                        });
+                    let textured = material.is_some_and(|m| {
+                        materials[m]["pbrMetallicRoughness"]["baseColorTexture"].is_object()
                     });
-                    if material.is_none() {
+                    if !textured {
                         report.untextured_parts += 1;
                     }
                     primitives.push(part.primitive(material));
@@ -644,6 +653,7 @@ mod map_tests {
                 ),
             ]
             .into(),
+            shaders: [("Materials/red.owmat".to_owned(), 0x21)].into(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),
                 "Textures/red.dds".to_owned(),

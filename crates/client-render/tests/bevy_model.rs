@@ -230,7 +230,11 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
             .map(|(i, (base_color, color))| ModelInstance {
                 mesh: mesh.clone(),
                 transform: Mat4::from_translation(Vec3::new(i as f32 * 1.2 - 1.8, 0.0, 0.0)),
-                materials: Some(Arc::from([PartMaterial { color, base_color }])),
+                materials: Some(Arc::from([PartMaterial {
+                    color,
+                    base_color,
+                    hidden: false,
+                }])),
             })
             .collect(),
     };

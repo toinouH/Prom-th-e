@@ -225,6 +225,9 @@ fn read_materials(
         match read(&material_path) {
             Ok(Owmat::Material(material)) => {
                 bilan.materials += 1;
+                assets
+                    .shaders
+                    .insert(material_path.clone(), material.shader);
                 let Some(texture) = material
                     .base_color()
                     .and_then(|relative| locate(base, &material_path, relative))
