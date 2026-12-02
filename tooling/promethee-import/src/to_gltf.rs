@@ -739,6 +739,23 @@ mod map_tests {
     }
 
     #[test]
+    fn map_collision_holds_every_placed_triangle() {
+        let (map, assets) = mini_map();
+        let (glb, _) = map_to_glb(&map, &assets);
+        let collision = map_collision(&glb).unwrap();
+        let model = &assets.models["Models/quad/quad.owmdl"];
+        let per_model: usize = model.meshes.iter().map(|m| m.triangles.len()).sum();
+        assert_eq!(
+            collision.triangles().len(),
+            per_model * 2,
+            "deux placements"
+        );
+        let back =
+            promethee_sim::collision::CollisionMesh::from_bytes(&collision.to_bytes()).unwrap();
+        assert_eq!(back.triangles(), collision.triangles());
+    }
+
+    #[test]
     fn hero_gets_the_materials_and_textures_of_its_model_look() {
         let (_, assets) = mini_map();
         let model = &assets.models["Models/quad/quad.owmdl"];
@@ -815,4 +832,36 @@ mod map_tests {
             std::fs::write(path, &glb).unwrap();
         }
     }
+}
+
+/// Géométrie de collision d'une carte, tirée de son `.glb` : tous les
+/// triangles de toutes les instances, dans le repère de la carte, avec les
+/// sommets identiques fusionnés. Même géométrie que l'affichage.
+pub fn map_collision(glb: &[u8]) -> Result<promethee_sim::collision::CollisionMesh, String> {
+    let scene = client_assets::model::load_glb_scene(glb).map_err(|e| e.to_string())?;
+    let mut vertices: Vec<[f32; 3]> = Vec::new();
+    let mut index_of: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
+    let mut triangles = Vec::new();
+    for (look, transform) in &scene.instances {
+        let mesh = &scene.meshes[scene.looks[*look].mesh];
+        let world: Vec<u32> = mesh
+            .vertices
+            .iter()
+            .map(|v| {
+                let p = transform
+                    .transform_point3(glam::Vec3::from(v.position))
+                    .to_array();
+                *index_of.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                    vertices.push(p);
+                    (vertices.len() - 1) as u32
+                })
+            })
+            .collect();
+        for t in mesh.indices.as_chunks::<3>().0 {
+            triangles.push(t.map(|i| world[i as usize]));
+        }
+    }
+    Ok(promethee_sim::collision::CollisionMesh::new(
+        vertices, triangles,
+    ))
 }

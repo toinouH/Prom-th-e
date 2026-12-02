@@ -19,6 +19,7 @@ workspace = true
 client-assets = { workspace = true }
 glam = { workspace = true }
 promethee-pack = { workspace = true }
+promethee-sim = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 

@@ -118,6 +118,8 @@ pub struct Package {
     pub manifest: Manifest,
     pub summary: Summary,
     model: Vec<u8>,
+    /// Autres fichiers du paquet (chemin relatif, octets).
+    extra: Vec<(String, Vec<u8>)>,
 }
 
 /// Valide un `.glb` et prépare le paquet correspondant.
@@ -148,10 +150,34 @@ pub fn pack_glb(kind: PackageKind, name: &str, glb: Vec<u8>) -> Result<Package, 
         manifest,
         summary,
         model: glb,
+        extra: Vec::new(),
     })
 }
 
 impl Package {
+    /// Ajoute un fichier au paquet (par exemple la collision d'une carte).
+    pub fn add_file(
+        &mut self,
+        path: &str,
+        kind: AssetKind,
+        side: Side,
+        bytes: Vec<u8>,
+    ) -> Result<(), PackError> {
+        self.manifest.entries.push(Entry {
+            path: path.to_owned(),
+            kind,
+            side,
+            size: bytes.len() as u64,
+            sha256: ContentHash::of(&bytes),
+        });
+        if let Err(error) = self.manifest.validate() {
+            self.manifest.entries.pop();
+            return Err(error.into());
+        }
+        self.extra.push((path.to_owned(), bytes));
+        Ok(())
+    }
+
     /// Dossier du paquet sous `resources`.
     pub fn directory(&self, resources: &Path) -> PathBuf {
         resources.join(self.kind.directory()).join(&self.name)
@@ -168,6 +194,13 @@ impl Package {
         std::fs::create_dir_all(&dir).map_err(io(&dir))?;
         let model = dir.join(MODEL_FILE);
         std::fs::write(&model, &self.model).map_err(io(&model))?;
+        for (path, bytes) in &self.extra {
+            let file = dir.join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).map_err(io(parent))?;
+            }
+            std::fs::write(&file, bytes).map_err(io(&file))?;
+        }
         let manifest = dir.join(MANIFEST_FILE);
         let json = serde_json::to_string_pretty(&self.manifest).expect("manifeste sérialisable");
         std::fs::write(&manifest, json + "\n").map_err(io(&manifest))?;

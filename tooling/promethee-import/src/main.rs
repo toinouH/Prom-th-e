@@ -72,7 +72,10 @@ fn is_map(path: &std::path::Path) -> bool {
 }
 
 /// Lit une carte et les modèles qu'elle place, et la convertit.
-fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
+/// Chemin de la géométrie de collision dans le paquet d'une carte.
+const COLLISION_FILE: &str = "collision.bin";
+
+fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
     let map = owmap::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
     let base = input.parent().unwrap_or(std::path::Path::new("."));
@@ -154,7 +157,14 @@ fn import_map(input: &std::path::Path) -> Result<Vec<u8>, String> {
     if report.placements == 0 {
         return Err("aucun placement exploitable dans la carte".to_owned());
     }
-    Ok(glb)
+    let collision = to_gltf::map_collision(&glb)?;
+    println!(
+        "  collision : {} triangles, {} sommets, hiérarchie de profondeur {}",
+        collision.triangles().len(),
+        collision.vertices().len(),
+        collision.depth()
+    );
+    Ok((glb, collision.to_bytes()))
 }
 
 /// Résout `relative`, écrit dans le fichier `from` (chemins relatifs à
@@ -274,8 +284,8 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         {
             return Err("une carte .owmap s'importe avec --kind map".to_owned());
         }
-        let glb = import_map(&input)?;
-        return write_output(output, glb);
+        let (glb, collision) = import_map(&input)?;
+        return write_output(output, glb, Some(collision));
     }
     let data = std::fs::read(&input).map_err(|e| format!("{} : {e}", input.display()))?;
     let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
@@ -319,17 +329,28 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     if report.meshes_with_colors_skipped > 0 {
         println!("  seconde série de couleurs de sommets pas exportée");
     }
-    write_output(output, glb)
+    write_output(output, glb, None)
 }
 
-fn write_output(output: Output, glb: Vec<u8>) -> Result<(), String> {
+fn write_output(output: Output, glb: Vec<u8>, collision: Option<Vec<u8>>) -> Result<(), String> {
     match output {
         Output::Glb(path) => {
             std::fs::write(&path, glb).map_err(|e| format!("{} : {e}", path.display()))?;
             println!("glTF écrit : {}", path.display());
         }
         Output::Package { kind, name, out } => {
-            let package = pack_glb(kind, &name, glb).map_err(|e| e.to_string())?;
+            let mut package = pack_glb(kind, &name, glb).map_err(|e| e.to_string())?;
+            if let Some(collision) = collision {
+                // Côté « client » : le joueur en a besoin pour la prédiction.
+                package
+                    .add_file(
+                        COLLISION_FILE,
+                        client_assets::AssetKind::Collision,
+                        client_assets::Side::Client,
+                        collision,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             let dir = package.write(&out).map_err(|e| e.to_string())?;
             println!(
                 "paquet {} écrit dans {}",

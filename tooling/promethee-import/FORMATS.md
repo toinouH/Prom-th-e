@@ -148,7 +148,8 @@ L'en-tête d'un `.owmdl` donne le chemin de son premier model look, relatif au d
 - La géométrie de chaque modèle est écrite une seule fois. Il y a un maillage glTF par couple (modèle, model look), dont les primitives partagent ces accesseurs et ne diffèrent que par le matériau. Il y a un nœud par placement : la carte reste instanciée, comme dans le jeu.
 - Chaque matériau qui a une texture de couleur lisible devient un matériau glTF (`baseColorTexture`). La texture DDS est embarquée telle quelle : image `image/vnd-ms.dds` et extension [`MSFT_texture_dds`](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Vendor/MSFT_texture_dds). Le champ `source` de la texture pointe aussi vers le DDS, puisque le paquet n'a pas de PNG de repli.
 - Un modèle, un model look, un matériau ou une texture manquants ou illisibles sont signalés ; la partie concernée reste en couleur unie et l'import continue.
-- Pas encore de normales, de lumières ni de collisions.
+- La géométrie de collision est tirée du `.glb` produit : tous les triangles de toutes les instances, dans le repère de la carte, avec les sommets identiques fusionnés. Elle est écrite dans `collision.bin` du paquet (format `PCOL`, décrit dans `crates/sim/src/collision.rs`). Le client et les serveurs reconstruisent la même hiérarchie de boîtes au chargement.
+- Pas encore de normales ni de lumières.
 
 ## Conversion en glTF (promethee-import v0)
 

@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: MIT
+//! Géométrie de collision d'une carte : des triangles dans le repère de la
+//! carte, et une hiérarchie de boîtes englobantes (BVH) pour ne tester que
+//! les triangles proches.
+//!
+//! Le fichier (`collision.bin` dans le paquet de la carte) ne contient que
+//! les sommets et les triangles ; la hiérarchie est reconstruite au
+//! chargement, par un algorithme déterministe : client et serveur obtiennent
+//! exactement la même, donc les mêmes résultats de requête.
+//!
+//! Format (petit-boutiste) :
+//!
+//! | Champ | Type |
+//! | --- | --- |
+//! | magie | `b"PCOL"` |
+//! | version | `u32` = 1 |
+//! | sommets | `u32` |
+//! | triangles | `u32` |
+//! | positions | `[f32; 3]` × sommets |
+//! | indices | `[u32; 3]` × triangles |
+
+/// Version du format de fichier.
+pub const FORMAT_VERSION: u32 = 1;
+/// Garde-fous contre un fichier corrompu.
+pub const MAX_VERTICES: usize = 16_000_000;
+pub const MAX_TRIANGLES: usize = 16_000_000;
+/// Triangles au plus par feuille de la hiérarchie.
+const LEAF_SIZE: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl Aabb {
+    const EMPTY: Self = Self {
+        min: [f32::INFINITY; 3],
+        max: [f32::NEG_INFINITY; 3],
+    };
+
+    fn grow(&mut self, p: [f32; 3]) {
+        self.min = [0, 1, 2].map(|k| self.min[k].min(p[k]));
+        self.max = [0, 1, 2].map(|k| self.max[k].max(p[k]));
+    }
+
+    /// Paramètres d'entrée et de sortie du rayon dans la boîte, si elle est
+    /// touchée entre 0 et `max`.
+    fn ray(&self, origin: [f32; 3], inverse: [f32; 3], max: f32) -> Option<f32> {
+        let (mut near, mut far) = (0.0f32, max);
+        for axis in 0..3 {
+            if !inverse[axis].is_finite() {
+                // Rayon parallèle à cet axe : il faut être dans la tranche.
+                if origin[axis] < self.min[axis] || origin[axis] > self.max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let a = (self.min[axis] - origin[axis]) * inverse[axis];
+            let b = (self.max[axis] - origin[axis]) * inverse[axis];
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            if lo > near {
+                near = lo;
+            }
+            if hi < far {
+                far = hi;
+            }
+            if near > far {
+                return None;
+            }
+        }
+        Some(near)
+    }
+}
+
+/// Nœud de la hiérarchie : feuille (`count > 0`, triangles
+/// `first..first + count` de `order`) ou nœud interne (enfants `first` et
+/// `first + 1`).
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    bounds: Aabb,
+    first: u32,
+    count: u32,
+}
+
+/// Point de contact d'un rayon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    /// Distance le long du rayon (direction normalisée : en mètres).
+    pub distance: f32,
+    /// Normale du triangle, normalisée, tournée vers l'origine du rayon.
+    pub normal: [f32; 3],
+    pub triangle: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CollisionError {
+    NotCollision,
+    Version(u32),
+    Truncated,
+    TooLarge,
+    BadIndex(u32),
+}
+
+impl std::fmt::Display for CollisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCollision => write!(f, "pas un fichier de collision (PCOL)"),
+            Self::Version(v) => write!(f, "version de collision {v} non prise en charge"),
+            Self::Truncated => write!(f, "fichier de collision tronqué"),
+            Self::TooLarge => write!(f, "fichier de collision trop gros"),
+            Self::BadIndex(i) => write!(f, "indice de sommet {i} hors limites"),
+        }
+    }
+}
+
+impl std::error::Error for CollisionError {}
+
+/// Triangles de collision et leur hiérarchie.
+#[derive(Clone, Debug)]
+pub struct CollisionMesh {
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    /// Triangles réordonnés par feuille.
+    order: Vec<u32>,
+    nodes: Vec<Node>,
+}
+
+impl CollisionMesh {
+    /// Construit la hiérarchie. Les triangles dégénérés (aire nulle) ou qui
+    /// citent un sommet absent sont ignorés.
+    pub fn new(vertices: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> Self {
+        let triangles: Vec<[u32; 3]> = triangles
+            .into_iter()
+            .filter(|t| t.iter().all(|i| (*i as usize) < vertices.len()))
+            .filter(|t| {
+                let [a, b, c] = t.map(|i| vertices[i as usize]);
+                length(cross(sub(b, a), sub(c, a))) > 1e-12
+            })
+            .collect();
+        let mut mesh = Self {
+            vertices,
+            triangles,
+            order: Vec::new(),
+            nodes: Vec::new(),
+        };
+        mesh.build();
+        mesh
+    }
+
+    pub fn vertices(&self) -> &[[f32; 3]] {
+        &self.vertices
+    }
+
+    pub fn triangles(&self) -> &[[u32; 3]] {
+        &self.triangles
+    }
+
+    /// Boîte englobante de toute la géométrie.
+    pub fn bounds(&self) -> Option<Aabb> {
+        self.nodes.first().map(|n| n.bounds)
+    }
+
+    /// Profondeur de la hiérarchie (pour le journal et les tests).
+    pub fn depth(&self) -> usize {
+        fn walk(nodes: &[Node], index: usize) -> usize {
+            let node = nodes[index];
+            if node.count > 0 {
+                1
+            } else {
+                1 + walk(nodes, node.first as usize).max(walk(nodes, node.first as usize + 1))
+            }
+        }
+        if self.nodes.is_empty() {
+            0
+        } else {
+            walk(&self.nodes, 0)
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + self.vertices.len() * 12 + self.triangles.len() * 12);
+        out.extend_from_slice(b"PCOL");
+        out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(self.vertices.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.triangles.len() as u32).to_le_bytes());
+        for v in &self.vertices {
+            for c in v {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for t in &self.triangles {
+            for i in t {
+                out.extend_from_slice(&i.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CollisionError> {
+        if bytes.len() < 16 || &bytes[..4] != b"PCOL" {
+            return Err(CollisionError::NotCollision);
+        }
+        let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().expect("4 octets"));
+        let version = word(4);
+        if version != FORMAT_VERSION {
+            return Err(CollisionError::Version(version));
+        }
+        let (vertices, triangles) = (word(8) as usize, word(12) as usize);
+        if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
+            return Err(CollisionError::TooLarge);
+        }
+        if bytes.len() != 16 + vertices * 12 + triangles * 12 {
+            return Err(CollisionError::Truncated);
+        }
+        let float = |i: usize| f32::from_le_bytes(bytes[i..i + 4].try_into().expect("4 octets"));
+        let positions = (0..vertices)
+            .map(|v| {
+                let at = 16 + v * 12;
+                [float(at), float(at + 4), float(at + 8)]
+            })
+            .collect();
+        let base = 16 + vertices * 12;
+        let mut indices = Vec::with_capacity(triangles);
+        for t in 0..triangles {
+            let at = base + t * 12;
+            let tri = [word(at), word(at + 4), word(at + 8)];
+            if let Some(bad) = tri.iter().find(|i| **i as usize >= vertices) {
+                return Err(CollisionError::BadIndex(*bad));
+            }
+            indices.push(tri);
+        }
+        Ok(Self::new(positions, indices))
+    }
+
+    fn corners(&self, triangle: u32) -> [[f32; 3]; 3] {
+        self.triangles[triangle as usize].map(|i| self.vertices[i as usize])
+    }
+
+    fn build(&mut self) {
+        let count = self.triangles.len();
+        self.order = (0..count as u32).collect();
+        self.nodes.clear();
+        if count == 0 {
+            return;
+        }
+        let centroids: Vec<[f32; 3]> = (0..count as u32)
+            .map(|t| {
+                let [a, b, c] = self.corners(t);
+                [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0)
+            })
+            .collect();
+        self.nodes.push(Node {
+            bounds: Aabb::EMPTY,
+            first: 0,
+            count: count as u32,
+        });
+        // Découpe en largeur d'abord, sans récursion (pas de débordement de
+        // pile sur une grande carte).
+        let mut pending = vec![0usize];
+        while let Some(index) = pending.pop() {
+            let Node { first, count, .. } = self.nodes[index];
+            let range = first as usize..(first + count) as usize;
+            let mut bounds = Aabb::EMPTY;
+            let mut centers = Aabb::EMPTY;
+            for &t in &self.order[range.clone()] {
+                for p in self.corners(t) {
+                    bounds.grow(p);
+                }
+                centers.grow(centroids[t as usize]);
+            }
+            self.nodes[index].bounds = bounds;
+            if range.len() <= LEAF_SIZE {
+                continue;
+            }
+            // Axe le plus long des centres ; découpe à la médiane, ordre
+            // stable (déterministe) à égalité.
+            let extent = [0, 1, 2].map(|k| centers.max[k] - centers.min[k]);
+            let axis = (0..3)
+                .max_by(|a, b| extent[*a].total_cmp(&extent[*b]))
+                .unwrap_or(0);
+            self.order[range.clone()].sort_by(|a, b| {
+                centroids[*a as usize][axis]
+                    .total_cmp(&centroids[*b as usize][axis])
+                    .then(a.cmp(b))
+            });
+            let half = range.len() / 2;
+            let left = self.nodes.len();
+            self.nodes.push(Node {
+                bounds: Aabb::EMPTY,
+                first,
+                count: half as u32,
+            });
+            self.nodes.push(Node {
+                bounds: Aabb::EMPTY,
+                first: first + half as u32,
+                count: (range.len() - half) as u32,
+            });
+            self.nodes[index].first = left as u32;
+            self.nodes[index].count = 0;
+            pending.push(left);
+            pending.push(left + 1);
+        }
+    }
+
+    /// Visite les triangles dont la boîte croise le rayon, du plus proche au
+    /// plus lointain (approximativement), jusqu'à `max`.
+    pub fn raycast(&self, origin: [f32; 3], direction: [f32; 3], max: f32) -> Option<RayHit> {
+        let len = length(direction);
+        if self.nodes.is_empty() || len <= 0.0 || !len.is_finite() {
+            return None;
+        }
+        let dir = scale(direction, 1.0 / len);
+        let inverse = dir.map(|d| 1.0 / d);
+        let mut best: Option<RayHit> = None;
+        let mut limit = max;
+        let mut stack = vec![0usize];
+        while let Some(index) = stack.pop() {
+            let node = self.nodes[index];
+            if node.bounds.ray(origin, inverse, limit).is_none() {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
+                    let [a, b, c] = self.corners(t);
+                    if let Some(distance) = ray_triangle(origin, dir, a, b, c)
+                        && distance <= limit
+                        && best.is_none_or(|h| {
+                            distance < h.distance || (distance == h.distance && t < h.triangle)
+                        })
+                    {
+                        let mut normal = normalize(cross(sub(b, a), sub(c, a)));
+                        if dot(normal, dir) > 0.0 {
+                            normal = scale(normal, -1.0);
+                        }
+                        limit = distance;
+                        best = Some(RayHit {
+                            distance,
+                            normal,
+                            triangle: t,
+                        });
+                    }
+                }
+            } else {
+                stack.push(node.first as usize);
+                stack.push(node.first as usize + 1);
+            }
+        }
+        best
+    }
+
+    /// Hauteurs de tous les triangles traversés par la verticale `(x, z)`,
+    /// de bas en haut, avec l'orientation de leur face (`true` : vers le
+    /// haut, d'après le sens trigonométrique des sommets).
+    pub fn vertical_hits(&self, x: f32, z: f32) -> Vec<(f32, bool)> {
+        let mut hits = Vec::new();
+        let mut stack = if self.nodes.is_empty() {
+            vec![]
+        } else {
+            vec![0usize]
+        };
+        while let Some(index) = stack.pop() {
+            let node = self.nodes[index];
+            let b = node.bounds;
+            if x < b.min[0] || x > b.max[0] || z < b.min[2] || z > b.max[2] {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
+                    let [a, b, c] = self.corners(t);
+                    if let Some(y) = vertical_hit(a, b, c, x, z) {
+                        hits.push((y, cross(sub(b, a), sub(c, a))[1] > 0.0));
+                    }
+                }
+            } else {
+                stack.push(node.first as usize);
+                stack.push(node.first as usize + 1);
+            }
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hits
+    }
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn length(a: [f32; 3]) -> f32 {
+    dot(a, a).sqrt()
+}
+fn normalize(a: [f32; 3]) -> [f32; 3] {
+    let len = length(a);
+    if len > 0.0 { scale(a, 1.0 / len) } else { a }
+}
+
+/// Möller–Trumbore, sans élimination des faces arrière.
+fn ray_triangle(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+) -> Option<f32> {
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let p = cross(dir, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(origin, a);
+    let u = dot(s, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(dir, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = dot(e2, q) * inv;
+    (t >= 0.0).then_some(t)
+}
+
+/// Intersection de la verticale `(x, z)` avec le triangle, s'il la coupe.
+fn vertical_hit(a: [f32; 3], b: [f32; 3], c: [f32; 3], x: f32, z: f32) -> Option<f32> {
+    let d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
+    let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
+    let l3 = 1.0 - l1 - l2;
+    (l1 >= 0.0 && l2 >= 0.0 && l3 >= 0.0).then(|| l1 * a[1] + l2 * b[1] + l3 * c[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un sol de 10 × 10 m à y = 0 (face vers le haut) et un plafond à 3 m.
+    fn room() -> CollisionMesh {
+        let vertices = vec![
+            [-5.0, 0.0, -5.0],
+            [5.0, 0.0, -5.0],
+            [5.0, 0.0, 5.0],
+            [-5.0, 0.0, 5.0],
+            [-5.0, 3.0, -5.0],
+            [5.0, 3.0, -5.0],
+            [5.0, 3.0, 5.0],
+            [-5.0, 3.0, 5.0],
+        ];
+        // Sol : sens trigonométrique vu d'en haut ; plafond : inverse.
+        let triangles = vec![[0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7]];
+        CollisionMesh::new(vertices, triangles)
+    }
+
+    #[test]
+    fn rays_hit_the_nearest_triangle() {
+        let mesh = room();
+        let down = mesh
+            .raycast([1.0, 1.5, 1.0], [0.0, -1.0, 0.0], 100.0)
+            .unwrap();
+        assert!((down.distance - 1.5).abs() < 1e-6);
+        assert_eq!(down.normal, [0.0, 1.0, 0.0]);
+        let up = mesh
+            .raycast([1.0, 1.5, 1.0], [0.0, 2.0, 0.0], 100.0)
+            .unwrap();
+        assert!((up.distance - 1.5).abs() < 1e-6);
+        assert_eq!(up.normal, [0.0, -1.0, 0.0]);
+        assert_eq!(mesh.raycast([1.0, 1.5, 1.0], [0.0, -1.0, 0.0], 1.0), None);
+        assert_eq!(mesh.raycast([9.0, 1.5, 1.0], [0.0, -1.0, 0.0], 100.0), None);
+    }
+
+    #[test]
+    fn vertical_hits_report_floors_and_ceilings() {
+        let hits = room().vertical_hits(0.5, -0.5);
+        assert_eq!(hits, vec![(0.0, true), (3.0, false)]);
+    }
+
+    #[test]
+    fn round_trips_through_bytes_and_rejects_bad_files() {
+        let mesh = room();
+        let bytes = mesh.to_bytes();
+        let back = CollisionMesh::from_bytes(&bytes).unwrap();
+        assert_eq!(back.vertices(), mesh.vertices());
+        assert_eq!(back.triangles(), mesh.triangles());
+        assert_eq!(
+            CollisionMesh::from_bytes(b"PNG.....").unwrap_err(),
+            CollisionError::NotCollision
+        );
+        assert_eq!(
+            CollisionMesh::from_bytes(&bytes[..bytes.len() - 1]).unwrap_err(),
+            CollisionError::Truncated
+        );
+        let mut bad = bytes.clone();
+        let last = bad.len() - 4;
+        bad[last..].copy_from_slice(&99u32.to_le_bytes());
+        assert_eq!(
+            CollisionMesh::from_bytes(&bad).unwrap_err(),
+            CollisionError::BadIndex(99)
+        );
+    }
+
+    #[test]
+    fn hierarchy_matches_brute_force_on_a_large_grid() {
+        // Grille de 60 × 60 cases légèrement bosselée : 7 200 triangles.
+        let n = 60;
+        let mut vertices = Vec::new();
+        for z in 0..=n {
+            for x in 0..=n {
+                let h = ((x * 7 + z * 13) % 5) as f32 * 0.1;
+                vertices.push([x as f32, h, z as f32]);
+            }
+        }
+        let mut triangles = Vec::new();
+        for z in 0..n {
+            for x in 0..n {
+                let i = (z * (n + 1) + x) as u32;
+                let row = (n + 1) as u32;
+                triangles.push([i, i + row, i + row + 1]);
+                triangles.push([i, i + row + 1, i + 1]);
+            }
+        }
+        let mesh = CollisionMesh::new(vertices, triangles);
+        assert!(
+            mesh.depth() > 5 && mesh.depth() < 20,
+            "profondeur {}",
+            mesh.depth()
+        );
+        for k in 0..200 {
+            let origin = [
+                (k * 37 % 600) as f32 / 10.0,
+                5.0,
+                (k * 53 % 600) as f32 / 10.0,
+            ];
+            let dir = [
+                ((k % 7) as f32 - 3.0) * 0.1,
+                -1.0,
+                ((k % 5) as f32 - 2.0) * 0.1,
+            ];
+            let fast = mesh.raycast(origin, dir, 100.0);
+            // Force brute.
+            let d = normalize(dir);
+            let slow = (0..mesh.triangles().len() as u32)
+                .filter_map(|t| {
+                    let [a, b, c] = mesh.corners(t);
+                    ray_triangle(origin, d, a, b, c).map(|dist| (dist, t))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            assert_eq!(fast.map(|h| h.distance), slow.map(|s| s.0), "rayon {k}");
+        }
+    }
+
+    #[test]
+    fn degenerate_triangles_are_dropped() {
+        let mesh = CollisionMesh::new(
+            vec![[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            vec![[0, 1, 2], [0, 3, 1], [0, 1, 7]],
+        );
+        assert_eq!(mesh.triangles(), &[[0, 3, 1]]);
+    }
+}

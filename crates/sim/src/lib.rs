@@ -9,7 +9,10 @@
 //! `(-cos lacet, 0, sin lacet)`.
 //!
 //! Le sol est pour l'instant un plan à `y = 0` : pas encore de collisions
-//! avec la géométrie des maps.
+//! avec la géométrie des maps (voir [`collision`] : les requêtes existent,
+//! le mouvement ne les utilise pas encore).
+
+pub mod collision;
 
 /// Vitesse de déplacement au sol, en m/s (celle de la plupart des héros).
 pub const MOVE_SPEED: f32 = 5.5;

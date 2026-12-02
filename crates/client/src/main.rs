@@ -318,6 +318,29 @@ fn load_map(
                         .join(" ")
                 }
             ));
+            // Géométrie de collision du paquet (cartes importées depuis
+            // l'ajout de collision.bin) : pas encore utilisée par le
+            // mouvement, vérifiée et résumée ici.
+            let collision_path = package.file("collision.bin");
+            if collision_path.is_file() {
+                match std::fs::read(&collision_path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        promethee_sim::collision::CollisionMesh::from_bytes(&b)
+                            .map_err(|e| e.to_string())
+                    }) {
+                    Ok(collision) => notes.push(format!(
+                        "collision : {} triangles, hiérarchie de profondeur {}",
+                        collision.triangles().len(),
+                        collision.depth()
+                    )),
+                    Err(error) => {
+                        notes.push(format!("{} illisible : {error}", collision_path.display()))
+                    }
+                }
+            } else {
+                notes.push("collision : absente du paquet (carte à réimporter)".to_owned());
+            }
             let ground = floor.or_else(|| scene.spawn_floor(0.0, 0.0, SPAWN_CLEARANCE));
             // Diagnostic : surfaces presque confondues sous l'origine, avec
             // le modèle, la partie et le matériau de chacune.
