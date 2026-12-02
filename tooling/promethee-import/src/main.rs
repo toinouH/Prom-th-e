@@ -317,7 +317,7 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         );
     }
     if report.meshes_with_colors_skipped > 0 {
-        println!("  couleurs de sommets pas encore exportées");
+        println!("  seconde série de couleurs de sommets pas exportée");
     }
     write_output(output, glb)
 }

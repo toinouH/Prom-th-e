@@ -20,14 +20,15 @@ use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    Buffer, BufferBindingType, BufferDescriptor, BufferInitDescriptor, BufferUsages,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState,
-    Extent3d, Face, FragmentState, IndexFormat, LoadOp, MultisampleState, Operations,
-    PipelineCache, PrimitiveState, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, ShaderStages, SpecializedRenderPipeline,
-    SpecializedRenderPipelines, StoreOp, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+    BlendState, Buffer, BufferBindingType, BufferDescriptor, BufferInitDescriptor, BufferUsages,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
+    DepthStencilState, Extent3d, Face, FragmentState, IndexFormat, LoadOp, MultisampleState,
+    Operations, PipelineCache, PrimitiveState, RenderPassDepthStencilAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, ShaderStages,
+    SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDescriptor, TextureViewDimension, VertexAttribute, VertexFormat, VertexState,
+    VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{Msaa, ViewTarget};
@@ -55,6 +56,11 @@ pub struct PartMaterial {
     pub base_color: Option<Arc<TextureData>>,
     /// Partie non dessinée (matériau pas encore pris en charge).
     pub hidden: bool,
+    /// Couche posée sur une autre surface (terrain, marquages) : dessinée
+    /// après les surfaces opaques, mélangée selon l'alpha des sommets,
+    /// légèrement avancée et sans écrire la profondeur. Évite que les deux
+    /// surfaces confondues se disputent les pixels.
+    pub overlay: bool,
 }
 
 /// Un modèle placé dans la scène.
@@ -199,6 +205,7 @@ struct ModelPipeline {
 /// Un appel de dessin : une partie d'un maillage, ses instances, et le
 /// tableau où elles lisent leur texture.
 struct Batch {
+    overlay: bool,
     array: usize,
     mesh: usize,
     part: usize,
@@ -222,12 +229,15 @@ const INSTANCE_SIZE: u64 = 80;
 struct ModelKey {
     format: TextureFormat,
     samples: u32,
+    /// Pipeline des couches superposées.
+    overlay: bool,
 }
 
 /// Pipeline et profondeur propres à une vue.
 #[derive(Component)]
 struct ModelView {
     pipeline: CachedRenderPipelineId,
+    overlay: CachedRenderPipelineId,
     key: ModelKey,
     depth: TextureView,
     depth_size: Extent3d,
@@ -329,6 +339,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                             attribute(1, 12, VertexFormat::Float32x3),
                             attribute(2, 24, VertexFormat::Float32x3),
                             attribute(3, 36, VertexFormat::Float32x2),
+                            attribute(9, 44, VertexFormat::Float32),
                         ],
                     },
                     VertexBufferLayout {
@@ -351,7 +362,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 entry_point: Some(fragment.name.into()),
                 targets: vec![Some(ColorTargetState {
                     format: key.format,
-                    blend: None,
+                    blend: key.overlay.then_some(BlendState::ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
                 ..default()
@@ -363,10 +374,24 @@ impl SpecializedRenderPipeline for ModelPipeline {
             },
             depth_stencil: Some(DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Greater),
+                depth_write_enabled: Some(!key.overlay),
+                // Profondeur inversée : plus grand = plus proche. Une couche
+                // superposée passe à égalité et est un peu avancée.
+                depth_compare: Some(if key.overlay {
+                    CompareFunction::GreaterEqual
+                } else {
+                    CompareFunction::Greater
+                }),
                 stencil: default(),
-                bias: default(),
+                bias: if key.overlay {
+                    DepthBiasState {
+                        constant: 8,
+                        slope_scale: 1.0,
+                        clamp: 0.0,
+                    }
+                } else {
+                    default()
+                },
             }),
             multisample: MultisampleState {
                 count: key.samples,
@@ -444,7 +469,8 @@ fn upload_scene(
 
     // Instances regroupées par (tableau, maillage, partie) : un appel de
     // dessin par groupe, un changement de tableau aussi rare que possible.
-    let mut groups: BTreeMap<(usize, usize, usize), Vec<[f32; 20]>> = BTreeMap::new();
+    // Les couches superposées viennent après les surfaces opaques.
+    let mut groups: BTreeMap<(bool, usize, usize, usize), Vec<[f32; 20]>> = BTreeMap::new();
     for instance in &scene.instances {
         let mut record = [0f32; 20];
         record[..16].copy_from_slice(&instance.transform.to_cols_array());
@@ -462,8 +488,9 @@ fn upload_scene(
                 .map_or(arrays.white, |texture| arrays.slot(texture));
             record[16..19].copy_from_slice(&color);
             record[19] = slot.layer as f32;
+            let overlay = material.is_some_and(|m| m.overlay);
             groups
-                .entry((slot.array, key(&instance.mesh), part))
+                .entry((overlay, slot.array, key(&instance.mesh), part))
                 .or_default()
                 .push(record);
         }
@@ -471,9 +498,10 @@ fn upload_scene(
     pipeline.batches.clear();
     let mut bytes = Vec::with_capacity(scene.instances.len() * INSTANCE_SIZE as usize);
     let mut next = 0u32;
-    for ((array, mesh, part), records) in groups {
+    for ((overlay, array, mesh, part), records) in groups {
         let count = records.len() as u32;
         pipeline.batches.push(Batch {
+            overlay,
             array,
             mesh,
             part,
@@ -537,12 +565,21 @@ fn prepare_model(
         let key = ModelKey {
             format: target.main_texture_format(),
             samples: msaa.samples(),
+            overlay: false,
         };
         let size = target.main_texture().size();
         if current.is_some_and(|view| view.key == key && view.depth_size == size) {
             continue;
         }
         let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
+        let overlay = pipelines.specialize(
+            &pipeline_cache,
+            &pipeline,
+            ModelKey {
+                overlay: true,
+                ..key
+            },
+        );
         let depth = device
             .create_texture(&TextureDescriptor {
                 label: Some("model_depth"),
@@ -557,6 +594,7 @@ fn prepare_model(
             .create_view(&TextureViewDescriptor::default());
         commands.entity(entity).insert(ModelView {
             pipeline: id,
+            overlay,
             key,
             depth,
             depth_size: size,
@@ -583,8 +621,11 @@ fn draw_model(
     if pipeline.batches.is_empty() {
         return;
     }
-    let Some(render_pipeline) = pipeline_cache.get_render_pipeline(model_view.pipeline) else {
-        return; // pipeline encore en compilation
+    let (Some(render_pipeline), Some(overlay_pipeline)) = (
+        pipeline_cache.get_render_pipeline(model_view.pipeline),
+        pipeline_cache.get_render_pipeline(model_view.overlay),
+    ) else {
+        return; // pipelines encore en compilation
     };
 
     let size = model_view.depth_size;
@@ -622,8 +663,12 @@ fn draw_model(
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-    let (mut bound_array, mut bound_mesh) = (None, None);
+    let (mut bound_array, mut bound_mesh, mut overlays) = (None, None, false);
     for batch in &pipeline.batches {
+        if batch.overlay && !overlays {
+            pass.set_pipeline(overlay_pipeline);
+            overlays = true;
+        }
         let (Some(mesh), Some(textures)) = (
             pipeline.meshes.get(&batch.mesh),
             arrays.bind_groups.get(batch.array),

@@ -181,6 +181,7 @@ fn textured_quad() -> ModelMesh {
                 normal: [0.0, 0.0, 1.0],
                 color: [1.0; 3],
                 uv: [x + 0.5, 0.5 - y],
+                weight: 1.0,
             })
             .collect(),
         indices: vec![0, 1, 2, 0, 2, 3],
@@ -234,6 +235,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     color,
                     base_color,
                     hidden: false,
+                    overlay: false,
                 }])),
             })
             .collect(),
@@ -273,6 +275,72 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
     };
     let seen: String = centers.iter().map(|p| dominant(*p)).collect();
     assert_eq!(seen, "rbgy", "couleurs des carrés : {centers:?}");
+}
+
+/// Deux paires de carrés confondus : un dessous rouge opaque, une couche
+/// superposée bleue. À gauche la couche a un alpha de sommets de 1 (elle
+/// recouvre), à droite de 0 (le dessous reste visible). Aucun des deux ne
+/// doit dépendre du hasard de la profondeur.
+#[test]
+fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
+    let texture = |rgb| {
+        Some(Arc::new(
+            TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS de test"),
+        ))
+    };
+    let material = |rgb, overlay| {
+        Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: texture(rgb),
+            hidden: false,
+            overlay,
+        }]))
+    };
+    let solid = Arc::new(textured_quad());
+    let mut faded = textured_quad();
+    for vertex in &mut faded.vertices {
+        vertex.weight = 0.0;
+    }
+    let faded = Arc::new(faded);
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+    let instance = |mesh: &Arc<ModelMesh>, x, materials| ModelInstance {
+        mesh: mesh.clone(),
+        transform: at(x),
+        materials,
+    };
+    let scene = ModelScene {
+        instances: vec![
+            // Couches d'abord dans la liste : l'ordre de dessin ne doit pas
+            // venir de l'ordre des instances.
+            instance(&solid, -0.6, material([0, 0, 255], true)),
+            instance(&faded, 0.6, material([0, 0, 255], true)),
+            instance(&solid, -0.6, material([255, 0, 0], false)),
+            instance(&solid, 0.6, material([255, 0, 0], false)),
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 4.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "couches-superposees") else {
+        return;
+    };
+    let half = 4.0 * 20f32.to_radians().tan();
+    let sample = |x: f32| {
+        let column = ((x / half * 0.5 + 0.5) * SIZE as f32) as u32;
+        pixel(&pixels, column.min(SIZE - 1), SIZE / 2).map(u16::from)
+    };
+    let (left, right) = (sample(-0.6), sample(0.6));
+    eprintln!("gauche {left:?}, droite {right:?}");
+    assert!(
+        left[2] > 2 * left[0].max(40),
+        "couche opaque visible : {left:?}"
+    );
+    assert!(
+        right[0] > 2 * right[2].max(40),
+        "couche transparente : {right:?}"
+    );
 }
 
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans

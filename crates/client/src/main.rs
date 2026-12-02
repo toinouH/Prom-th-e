@@ -76,7 +76,11 @@ fn main() {
     let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
     let shown = load_hero(&library, hero, &mut notes);
     let map = options.map.as_deref().unwrap_or(&config.preview.map);
-    let filter = map_filter(options.map_hide.as_deref(), &mut notes);
+    let filter = map_filter(
+        options.map_hide.as_deref(),
+        options.map_overlay.as_deref(),
+        &mut notes,
+    );
     let map = load_map(&library, map, options.map_floor, &filter, &mut notes);
     let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
@@ -205,25 +209,60 @@ fn session_config(
     })
 }
 
-/// Lit `--map-hide` : « untextured » et des index de shader (0x.. ou décimal).
-fn map_filter(spec: Option<&str>, notes: &mut Vec<String>) -> sim::MapFilter {
+/// Index de shader écrit en hexadécimal (0x..) ou en décimal.
+fn parse_shader(item: &str) -> Option<u32> {
+    match item.strip_prefix("0x").or_else(|| item.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => item.parse().ok(),
+    }
+}
+
+/// Lit `--map-hide` (« untextured » et des shaders) et `--map-overlay`
+/// (des shaders, ou « none »).
+fn map_filter(
+    hide: Option<&str>,
+    overlay: Option<&str>,
+    notes: &mut Vec<String>,
+) -> sim::MapFilter {
+    let items = |spec: Option<&str>| -> Vec<String> {
+        spec.unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     let mut filter = sim::MapFilter::default();
-    for item in spec
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|i| !i.is_empty())
-    {
-        let shader = match item.strip_prefix("0x").or_else(|| item.strip_prefix("0X")) {
-            Some(hex) => u32::from_str_radix(hex, 16).ok(),
-            None => item.parse().ok(),
-        };
-        match (item, shader) {
+    for item in items(hide) {
+        match (item.as_str(), parse_shader(&item)) {
             ("untextured", _) => filter.untextured = true,
             (_, Some(shader)) => filter.shaders.push(shader),
             _ => notes.push(format!("--map-hide : « {item} » ignoré")),
         }
     }
+    filter.overlays = match overlay {
+        None => sim::DEFAULT_OVERLAYS.to_vec(),
+        Some(spec) => {
+            let mut overlays = Vec::new();
+            for item in items(Some(spec)) {
+                match parse_shader(&item) {
+                    Some(shader) => overlays.push(shader),
+                    None if item == "none" => {}
+                    None => notes.push(format!("--map-overlay : « {item} » ignoré")),
+                }
+            }
+            overlays
+        }
+    };
+    let list: Vec<String> = filter.overlays.iter().map(|s| format!("0x{s:X}")).collect();
+    notes.push(format!(
+        "couches superposées (shaders) : {}",
+        if list.is_empty() {
+            "aucune".to_owned()
+        } else {
+            list.join(", ")
+        }
+    ));
     filter
 }
 

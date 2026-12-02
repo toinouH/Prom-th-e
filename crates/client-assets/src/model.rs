@@ -30,11 +30,14 @@ pub struct Vertex {
     pub color: [f32; 3],
     /// Coordonnées de texture (`TEXCOORD_0`, origine en haut à gauche).
     pub uv: [f32; 2],
+    /// Alpha de la couleur de sommets (`COLOR_0`), 1 sans couleurs : poids
+    /// d'une couche posée sur une autre (voir `PartMaterial::overlay`).
+    pub weight: f32,
 }
 
 impl Vertex {
     /// Taille d'un sommet en octets.
-    pub const SIZE: usize = 44;
+    pub const SIZE: usize = 48;
 }
 
 /// Plage d'indices d'une primitive glTF : l'unité qui reçoit un matériau.
@@ -66,6 +69,7 @@ impl ModelMesh {
                 .chain(&vertex.normal)
                 .chain(&vertex.color)
                 .chain(&vertex.uv)
+                .chain(std::iter::once(&vertex.weight))
             {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
@@ -522,10 +526,14 @@ fn push_primitive(
         Some(uvs) => uvs.into_f32().collect(),
         None => vec![[0.0; 2]; count],
     };
-    if uvs.len() != count {
+    let weights: Vec<f32> = match reader.read_colors(0) {
+        Some(colors) => colors.into_rgba_f32().map(|c| c[3]).collect(),
+        None => vec![1.0; count],
+    };
+    if uvs.len() != count || weights.len() != count {
         return Err(ModelError::Invalid(
             name,
-            "autant de coordonnées de texture que de positions",
+            "autant de coordonnées de texture et de couleurs que de positions",
         ));
     }
 
@@ -564,6 +572,7 @@ fn push_primitive(
             normal: n.into(),
             color,
             uv: uvs[i],
+            weight: weights[i],
         });
     }
 
@@ -754,6 +763,7 @@ mod tests {
                     normal: [0.0, 1.0, 0.0],
                     color: [1.0; 3],
                     uv: [0.0; 2],
+                    weight: 1.0,
                 })
                 .to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3],

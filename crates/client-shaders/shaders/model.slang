@@ -33,6 +33,8 @@ struct VertexInput
     [[vk::location(1)]] float3 normal : NORMAL;
     [[vk::location(2)]] float3 color : COLOR;
     [[vk::location(3)]] float2 uv : TEXCOORD0;
+    // Alpha de la couleur de sommets : poids d'une couche superposée.
+    [[vk::location(9)]] float weight : WEIGHT;
     // Par instance : matrice modèle en colonnes (sans échelle non uniforme),
     // couleur du matériau et couche de sa texture.
     [[vk::location(4)]] float4 modelCol0 : MODEL0;
@@ -49,6 +51,7 @@ struct VertexOutput
     float3 normal : NORMAL;
     float3 color : COLOR;
     float3 uvLayer : TEXCOORD0;
+    float weight : WEIGHT;
 };
 
 [shader("vertex")]
@@ -68,6 +71,7 @@ VertexOutput vertexMain(VertexInput input)
         + input.modelCol2.xyz * input.normal.z;
     output.color = input.color * input.material.rgb;
     output.uvLayer = float3(input.uv, input.material.a);
+    output.weight = input.weight;
     return output;
 }
 
@@ -81,5 +85,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
     float3 albedo = baseColors.Sample(baseColorSampler, input.uvLayer).rgb;
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
-    return float4(lit, 1.0);
+    // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
+    // les surfaces opaques l'ignorent.
+    return float4(lit, saturate(input.weight));
 }

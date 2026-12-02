@@ -323,7 +323,25 @@ fn geometry(b: &mut Builder, model: &Model, with_skin: bool, report: &mut Report
                 json!(b.floats(weights, count, "VEC4", json!({}))),
             );
         }
-        if mesh.colors.iter().any(|set| !set.is_empty()) {
+        // Couleur de sommets n° 1 (RGBA) : dans les cartes, son alpha sert
+        // de poids aux couches posées sur d'autres (terrain, marquages).
+        // La seconde série n'est pas exportée.
+        if mesh.colors[0].len() == count {
+            attributes.insert(
+                "COLOR_0".into(),
+                json!(
+                    b.floats(
+                        mesh.colors[0]
+                            .iter()
+                            .flat_map(|c| c.clamp(glam::Vec4::ZERO, glam::Vec4::ONE).to_array()),
+                        count,
+                        "VEC4",
+                        json!({})
+                    )
+                ),
+            );
+        }
+        if mesh.colors[1].iter().any(|c| *c != glam::Vec4::ZERO) {
             report.meshes_with_colors_skipped += 1;
         }
         let index_bytes: Vec<u8> = mesh

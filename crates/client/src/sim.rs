@@ -175,7 +175,16 @@ pub struct MapFilter {
     pub untextured: bool,
     /// Matériaux de ces shaders du jeu.
     pub shaders: Vec<u32>,
+    /// Shaders du jeu dont les parties sont des couches superposées
+    /// (dessinées après, mélangées selon l'alpha des sommets).
+    pub overlays: Vec<u32>,
 }
+
+/// Shaders dont les parties sont, par défaut, des couches superposées. Établi
+/// sur la Practice Range : leurs maillages coïncident (à moins de 2 cm) avec
+/// des surfaces du shader 0x21 et portent un alpha de sommets variable
+/// (moyenne 0,50 et 0,55).
+pub const DEFAULT_OVERLAYS: [u32; 2] = [0x22, 0x25];
 
 impl MapScene {
     pub fn new(scene: client_assets::model::SceneModel, offset: f32, filter: &MapFilter) -> Self {
@@ -193,11 +202,15 @@ impl MapScene {
                 base_color: material.base_color.map(|t| textures[t].clone()),
                 hidden: (filter.untextured && material.base_color.is_none())
                     || material.shader.is_some_and(|s| filter.shaders.contains(&s)),
+                overlay: material
+                    .shader
+                    .is_some_and(|s| filter.overlays.contains(&s)),
             },
             None => PartMaterial {
                 color: [0.8; 3],
                 base_color: None,
                 hidden: false,
+                overlay: false,
             },
         };
         let looks: Vec<(Arc<ModelMesh>, Arc<[PartMaterial]>)> = scene
@@ -244,6 +257,7 @@ impl HeroModel {
                     color: [1.0; 3],
                     base_color: texture.map(Arc::new),
                     hidden: false,
+                    overlay: false,
                 })
                 .collect()
         });
@@ -524,6 +538,7 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
                     normal: [0.0, 1.0, 0.0],
                     color,
                     uv: [0.0; 2],
+                    weight: 1.0,
                 });
             }
             // Face vers le haut, sens antihoraire vu d'au-dessus.

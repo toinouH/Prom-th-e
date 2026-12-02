@@ -16,6 +16,9 @@ options :
   --map-hide <liste>
                    parties de carte à masquer : « untextured » (matériaux sans
                    texture de couleur) et/ou des shaders du jeu, ex. 0x28,0x32
+  --map-overlay <liste>
+                   shaders du jeu dessinés en couches superposées (défaut :
+                   0x22,0x25 ; « none » pour aucun)
   --map-floor <y>  hauteur (mètres, repère de la carte) du sol où apparaître,
                    à la place du choix automatique (voir le journal)
   --orbit          visionneuse : la caméra tourne autour du héros, sans le piloter
@@ -37,6 +40,7 @@ pub struct Options {
     pub map: Option<String>,
     pub map_floor: Option<f32>,
     pub map_hide: Option<String>,
+    pub map_overlay: Option<String>,
     pub connect: Option<String>,
     pub name: Option<String>,
     pub runtime: Option<String>,
@@ -88,6 +92,10 @@ where
             "--map" => {
                 let name = iter.next().ok_or(CliError::MissingValue("--map"))?;
                 options.map = Some(name.clone());
+            }
+            "--map-overlay" => {
+                let value = iter.next().ok_or(CliError::MissingValue("--map-overlay"))?;
+                options.map_overlay = Some(value.clone());
             }
             "--map-hide" => {
                 let value = iter.next().ok_or(CliError::MissingValue("--map-hide"))?;
