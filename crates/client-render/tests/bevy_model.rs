@@ -343,6 +343,64 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
     );
 }
 
+/// Occlusion : un carré rouge à 3 m, un carré bleu bien plus grand 1 m
+/// derrière (vue de joueur sur une carte : proche 0,05, loin 2000).
+/// Le bleu est dessiné après dans la liste ; le rouge doit rester devant
+/// partout, sans pixel bleu au milieu.
+#[test]
+fn bevy_pass_keeps_near_surfaces_in_front() {
+    let material = |rgb| {
+        Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(Arc::new(
+                TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS"),
+            )),
+            hidden: false,
+            overlay: false,
+        }]))
+    };
+    let quad = Arc::new(textured_quad());
+    let scene = ModelScene {
+        instances: vec![
+            ModelInstance {
+                mesh: quad.clone(),
+                transform: Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)),
+                materials: material([255, 0, 0]),
+            },
+            ModelInstance {
+                mesh: quad.clone(),
+                transform: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(8.0),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(0.0, 0.0, -4.0),
+                ),
+                materials: material([0, 0, 255]),
+            },
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 0.0),
+        target: Vec3::new(0.0, 0.0, -1.0),
+        near: 0.05,
+        far: 2000.0,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "occlusion") else {
+        return;
+    };
+    let mut blue_inside = 0;
+    // Le carré rouge couvre ~23 px de côté au centre.
+    for y in SIZE / 2 - 8..SIZE / 2 + 8 {
+        for x in SIZE / 2 - 8..SIZE / 2 + 8 {
+            let [r, _, b, _] = pixel(&pixels, x, y);
+            if b > r {
+                blue_inside += 1;
+            }
+        }
+    }
+    assert_eq!(blue_inside, 0, "le carré lointain passe devant le proche");
+}
+
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans
 /// le triangle de démonstration.
 fn assert_standing_figure(pixels: &[[u8; 4]]) {
