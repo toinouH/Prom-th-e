@@ -319,6 +319,43 @@ fn load_map(
                 }
             ));
             let ground = floor.or_else(|| scene.spawn_floor(0.0, 0.0, SPAWN_CLEARANCE));
+            // Diagnostic : surfaces presque confondues sous l'origine, avec
+            // le modèle, la partie et le matériau de chacune.
+            for pair in surfaces.windows(2) {
+                if pair[1].y - pair[0].y < 0.02 {
+                    let describe = |s: &model::Surface| {
+                        let look = &scene.looks[scene.instances[s.instance].0];
+                        let material = look
+                            .materials
+                            .get(s.part)
+                            .copied()
+                            .flatten()
+                            .and_then(|m| scene.materials.get(m));
+                        format!(
+                            "instance {} « {} » partie {} matériau « {} » shader {}{}",
+                            s.instance,
+                            look.name,
+                            s.part,
+                            material.map_or("aucun", |m| m.name.as_str()),
+                            material
+                                .and_then(|m| m.shader)
+                                .map_or("?".to_owned(), |s| format!("0x{s:X}")),
+                            if material.is_some_and(|m| m.base_color.is_some()) {
+                                " texturé"
+                            } else {
+                                ""
+                            },
+                        )
+                    };
+                    notes.push(format!(
+                        "surfaces confondues à {:.3} m et {:.3} m : {} / {}",
+                        pair[0].y,
+                        pair[1].y,
+                        describe(&pair[0]),
+                        describe(&pair[1])
+                    ));
+                }
+            }
             let textured = scene
                 .materials
                 .iter()

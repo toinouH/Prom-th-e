@@ -178,6 +178,8 @@ pub const MAX_INSTANCES: usize = 500_000;
 /// Matériau d'une carte : pour l'instant, sa texture de couleur.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneMaterial {
+    /// Nom du matériau glTF (chemin du matériau dans l'export).
+    pub name: String,
     /// Indice dans [`SceneModel::textures`].
     pub base_color: Option<usize>,
     /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
@@ -187,6 +189,8 @@ pub struct SceneMaterial {
 /// Une géométrie habillée : un maillage glTF.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
+    /// Nom du maillage glTF (chemin du modèle dans l'export).
+    pub name: String,
     /// Indice dans [`SceneModel::meshes`].
     pub mesh: usize,
     /// Matériau de chaque partie du maillage (indice dans `materials`).
@@ -217,13 +221,16 @@ pub struct Surface {
     pub y: f32,
     /// Face tournée vers le haut (un sol), sinon vers le bas (un plafond).
     pub up: bool,
+    /// Instance (indice dans `instances`) et partie du maillage touchées.
+    pub instance: usize,
+    pub part: usize,
 }
 
 impl SceneModel {
     /// Triangles traversés par la verticale `(x, z)`, de bas en haut.
     pub fn hits(&self, x: f32, z: f32) -> Vec<Surface> {
         let mut hits = Vec::new();
-        for &(look, transform) in &self.instances {
+        for (instance, &(look, transform)) in self.instances.iter().enumerate() {
             let mesh = &self.meshes[self.looks[look].mesh];
             // Rejet rapide : la verticale doit traverser la boîte englobante
             // (ses 8 coins transformés).
@@ -242,11 +249,19 @@ impl SceneModel {
             if x < lo.x || x > hi.x || z < lo.z || z > hi.z {
                 continue;
             }
-            for triangle in mesh.indices.as_chunks::<3>().0 {
+            for (t, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
                 let [a, b, c] = triangle.map(|i| {
                     transform.transform_point3(Vec3::from(mesh.vertices[i as usize].position))
                 });
                 if let Some(y) = vertical_hit(a, b, c, x, z) {
+                    let first = (t * 3) as u32;
+                    let part = mesh
+                        .parts
+                        .iter()
+                        .position(|p| {
+                            (p.first_index..p.first_index + p.index_count).contains(&first)
+                        })
+                        .unwrap_or(0);
                     // Orientation d'après les normales des sommets (celles du
                     // jeu), plus sûres que le sens de parcours des sommets.
                     let normal: Vec3 = triangle
@@ -254,7 +269,12 @@ impl SceneModel {
                         .map(|i| Vec3::from(mesh.vertices[*i as usize].normal))
                         .sum();
                     let up = transform.transform_vector3(normal).y > 0.0;
-                    hits.push(Surface { y, up });
+                    hits.push(Surface {
+                        y,
+                        up,
+                        instance,
+                        part,
+                    });
                 }
             }
         }
@@ -370,7 +390,11 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
             .and_then(|extras| extras.get("owShader")?.as_u64())
             .and_then(|shader| u32::try_from(shader).ok());
-        scene.materials.push(SceneMaterial { base_color, shader });
+        scene.materials.push(SceneMaterial {
+            name: material.name().unwrap_or("").to_owned(),
+            base_color,
+            shader,
+        });
     }
 
     // Géométries, reconnues à leurs accesseurs : plusieurs maillages glTF
@@ -428,7 +452,11 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
                 .map(|p| p.material().index())
                 .collect();
             look_of[gltf_mesh.index()] = Some(scene.looks.len());
-            scene.looks.push(Look { mesh, materials });
+            scene.looks.push(Look {
+                name: gltf_mesh.name().unwrap_or("").to_owned(),
+                mesh,
+                materials,
+            });
         }
     }
     for node in document.nodes() {
@@ -796,6 +824,7 @@ mod tests {
         let scene = SceneModel {
             meshes: vec![floor(0.0)],
             looks: vec![Look {
+                name: String::new(),
                 mesh: 0,
                 materials: vec![None],
             }],
@@ -823,6 +852,7 @@ mod tests {
         let mut indoor = scene.clone();
         indoor.meshes.push(ceiling);
         indoor.looks.push(Look {
+            name: String::new(),
             mesh: 1,
             materials: vec![None],
         });
