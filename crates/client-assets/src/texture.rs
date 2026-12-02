@@ -210,6 +210,54 @@ impl TextureData {
         }
     }
 
+    /// Vrai si la chaîne de mipmaps descend jusqu'à 4 pixels de côté au
+    /// plus (la plupart des DDS du jeu s'arrêtent au bloc de 4 × 4).
+    pub fn has_mip_chain(&self) -> bool {
+        let (w, h) = self.level_extent(self.mips - 1);
+        w.max(h) <= 4
+    }
+
+    /// Même texture avec une chaîne de mipmaps complète : décompressée en
+    /// RGBA8 si besoin, niveaux manquants calculés par moyenne 2 × 2.
+    /// Sans mipmaps, une texture vue de loin ou en biais scintille (chaque
+    /// pixel de l'écran tombe sur un texel au hasard).
+    pub fn with_mip_chain(&self) -> Self {
+        if self.has_mip_chain() {
+            return self.clone();
+        }
+        let base = self.decompressed();
+        let full = 32 - base.width.max(base.height).leading_zeros();
+        let mut data = base.level(0).to_vec();
+        let mut previous = data.clone();
+        for level in 1..full {
+            let (pw, ph) = base.level_extent(level - 1);
+            let (w, h) = base.level_extent(level);
+            let mut next = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    for channel in 0..4 {
+                        let mut sum = 0u32;
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let sx = (x * 2 + dx).min(pw - 1);
+                            let sy = (y * 2 + dy).min(ph - 1);
+                            sum += u32::from(previous[((sy * pw + sx) * 4 + channel) as usize]);
+                        }
+                        next.push((sum / 4) as u8);
+                    }
+                }
+            }
+            data.extend_from_slice(&next);
+            previous = next;
+        }
+        Self {
+            format: base.format,
+            width: base.width,
+            height: base.height,
+            mips: full,
+            data,
+        }
+    }
+
     /// Texture réduite : les `drop` premiers niveaux sont retirés et au plus
     /// `mips` niveaux gardés (pour ranger des textures dans une même catégorie).
     pub fn trimmed(&self, drop: u32, mips: u32) -> Self {
@@ -350,6 +398,19 @@ mod tests {
         assert_eq!(&rgba.level(0)[..4], &[0, 0, 255, 255]);
         // Le niveau 2×2 (un bloc recadré) garde la couleur.
         assert_eq!(rgba.level(2), &[0, 0, 255, 255].repeat(4)[..]);
+    }
+
+    #[test]
+    fn completes_a_texture_without_mipmaps() {
+        let full = TextureData::from_dds(&solid_dds(Format::Bc1Srgb, 16, [0, 255, 0])).unwrap();
+        assert!(full.has_mip_chain());
+        let single = full.trimmed(0, 1);
+        assert!(!single.has_mip_chain());
+        let completed = single.with_mip_chain();
+        assert_eq!(completed.format, Format::Rgba8Srgb);
+        assert_eq!(completed.mips, 5);
+        assert!(completed.has_mip_chain());
+        assert_eq!(completed.level(4), &[0, 255, 0, 255]);
     }
 
     #[test]

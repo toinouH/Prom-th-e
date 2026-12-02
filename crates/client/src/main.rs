@@ -81,7 +81,14 @@ fn main() {
         options.map_overlay.as_deref(),
         &mut notes,
     );
-    let map = load_map(&library, map, options.map_floor, &filter, &mut notes);
+    let map = load_map(
+        &library,
+        map,
+        options.map_floor,
+        options.map_uv.unwrap_or(0),
+        &filter,
+        &mut notes,
+    );
     let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
         Err(error) => {
@@ -275,6 +282,7 @@ fn load_map(
     library: &Library,
     name: &str,
     floor: Option<f32>,
+    uv_set: u32,
     filter: &sim::MapFilter,
     notes: &mut Vec<String>,
 ) -> Option<sim::MapScene> {
@@ -290,7 +298,9 @@ fn load_map(
     let path = package.file(model::MODEL_FILE);
     let scene = std::fs::read(&path)
         .map_err(|error| error.to_string())
-        .and_then(|bytes| model::load_glb_scene(&bytes).map_err(|error| error.to_string()));
+        .and_then(|bytes| {
+            model::load_glb_scene_with(&bytes, uv_set).map_err(|error| error.to_string())
+        });
     match scene {
         Ok(scene) => {
             // Sol du point d'apparition : choisi parmi les surfaces sous
@@ -329,6 +339,10 @@ fn load_map(
                     Some(y) => format!("sol choisi à {y:.2} m, ramené à 0"),
                     None => "pas de sol sous l'origine : carte laissée telle quelle".to_owned(),
                 }
+            ));
+            notes.push(format!(
+                "coordonnées de texture : jeu {uv_set} ({} primitive(s) sur la carte ont un jeu 1)",
+                scene.second_uv_set
             ));
             // Parties sans texture de couleur, par shader du jeu : pour
             // repérer ce qu'il faudra rendre autrement (décalques, terrain…).

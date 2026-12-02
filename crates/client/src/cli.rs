@@ -19,6 +19,7 @@ options :
   --map-overlay <liste>
                    shaders du jeu dessinés en couches superposées (défaut :
                    0x22,0x25 ; « none » pour aucun)
+  --map-uv <n>     jeu de coordonnées de texture des cartes (0 ou 1, défaut 0)
   --map-floor <y>  hauteur (mètres, repère de la carte) du sol où apparaître,
                    à la place du choix automatique (voir le journal)
   --orbit          visionneuse : la caméra tourne autour du héros, sans le piloter
@@ -41,6 +42,7 @@ pub struct Options {
     pub map_floor: Option<f32>,
     pub map_hide: Option<String>,
     pub map_overlay: Option<String>,
+    pub map_uv: Option<u32>,
     pub connect: Option<String>,
     pub name: Option<String>,
     pub runtime: Option<String>,
@@ -92,6 +94,15 @@ where
             "--map" => {
                 let name = iter.next().ok_or(CliError::MissingValue("--map"))?;
                 options.map = Some(name.clone());
+            }
+            "--map-uv" => {
+                let value = iter.next().ok_or(CliError::MissingValue("--map-uv"))?;
+                let set = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|set| *set <= 1)
+                    .ok_or_else(|| CliError::Number("--map-uv", value.clone()))?;
+                options.map_uv = Some(set);
             }
             "--map-overlay" => {
                 let value = iter.next().ok_or(CliError::MissingValue("--map-overlay"))?;

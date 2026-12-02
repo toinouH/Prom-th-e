@@ -25,8 +25,8 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use client_assets::texture::{Format, TextureData};
 use client_shaders::model;
 
-/// Catégorie d'un tableau : format, largeur, hauteur.
-type Category = (Format, u32, u32);
+/// Catégorie d'un tableau : format, largeur, hauteur, mipmaps.
+type Category = (Format, u32, u32, u32);
 /// Texture rangée : adresse de l'original, données à téléverser.
 type Member = (usize, Arc<TextureData>);
 
@@ -81,16 +81,23 @@ impl TextureArrays {
 
         // Catégories : (format, largeur, hauteur) → textures.
         let mut categories: BTreeMap<Category, Vec<Member>> = BTreeMap::new();
-        let mut decompressed = 0;
+        let (mut decompressed, mut completed) = (0, 0);
         for texture in &textures {
-            let usable = if texture.format.is_compressed() && !compressed {
+            let usable = if !texture.has_mip_chain() {
+                // Sans mipmaps, la texture scintillerait de loin : on
+                // complète la chaîne (en RGBA8).
+                completed += 1;
+                Arc::new(texture.with_mip_chain())
+            } else if texture.format.is_compressed() && !compressed {
                 decompressed += 1;
                 Arc::new(texture.decompressed())
             } else {
                 texture.clone()
             };
+            // Le nombre de mipmaps fait partie de la catégorie : une texture
+            // qui en a moins ne doit pas en priver les autres.
             categories
-                .entry((usable.format, usable.width, usable.height))
+                .entry((usable.format, usable.width, usable.height, usable.mips))
                 .or_default()
                 .push((key(texture), usable));
         }
@@ -102,15 +109,14 @@ impl TextureArrays {
             data: vec![255; 4 * 4 * 4],
         });
         categories
-            .entry((white.format, white.width, white.height))
+            .entry((white.format, white.width, white.height, white.mips))
             .or_default()
             .push((key(&white), white.clone()));
 
         let mut slots = HashMap::new();
         let mut bind_groups = Vec::new();
         let mut bytes = 0usize;
-        for ((format, width, height), members) in categories {
-            let mips = members.iter().map(|(_, t)| t.mips).min().unwrap_or(1);
+        for ((format, width, height, mips), members) in categories {
             for chunk in members.chunks(max_layers) {
                 let array = bind_groups.len();
                 let texture = device.create_texture(&TextureDescriptor {
@@ -203,11 +209,14 @@ impl TextureArrays {
             textures.len(),
             bind_groups.len(),
             bytes as f64 / (1024.0 * 1024.0),
-            if decompressed > 0 {
-                format!(", {decompressed} décompressée(s) (GPU sans formats BC)")
-            } else {
-                String::new()
-            }
+            [
+                (completed > 0).then(|| format!(", {completed} complétée(s) en mipmaps (RGBA8)")),
+                (decompressed > 0)
+                    .then(|| format!(", {decompressed} décompressée(s) (GPU sans formats BC)")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<String>()
         );
         let mut sources = textures;
         sources.push(white);

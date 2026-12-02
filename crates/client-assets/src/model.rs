@@ -161,6 +161,7 @@ pub fn load_glb_textured(
                 skin_matrices.as_deref(),
                 node_matrix,
                 None,
+                0,
             )?;
             if mesh.parts.len() > parts {
                 textures.push(base_color_texture(&primitive.material(), blob, &mut cache));
@@ -203,6 +204,8 @@ pub struct SceneModel {
     pub textures: Vec<TextureData>,
     /// Textures illisibles ou d'un format non pris en charge (ignorées).
     pub skipped_textures: usize,
+    /// Primitives qui ont un second jeu de coordonnées de texture.
+    pub second_uv_set: usize,
     /// (indice dans `looks`, repère du maillage → repère de la scène)
     pub instances: Vec<(usize, Mat4)>,
 }
@@ -318,6 +321,12 @@ fn vertical_hit(a: Vec3, b: Vec3, c: Vec3, x: f32, z: f32) -> Option<f32> {
 /// Lit un `.glb` en gardant ses instances, ses matériaux et ses textures
 /// (cartes).
 pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
+    load_glb_scene_with(bytes, 0)
+}
+
+/// Comme [`load_glb_scene`], en lisant les coordonnées de texture du jeu
+/// `uv_set` (`TEXCOORD_<n>`, repli sur le jeu 0 s'il manque).
+pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, ModelError> {
     let gltf = Gltf::from_slice(bytes)?;
     let blob = gltf.blob.as_deref();
     let document = &gltf.document;
@@ -393,7 +402,11 @@ pub fn load_glb_scene(bytes: &[u8]) -> Result<SceneModel, ModelError> {
                         None,
                         Mat4::IDENTITY,
                         Some([1.0; 3]),
+                        uv_set,
                     )?;
+                    if primitive.get(&gltf::Semantic::TexCoords(1)).is_some() {
+                        scene.second_uv_set += 1;
+                    }
                 }
                 total += mesh.vertices.len();
                 if total > MAX_VERTICES {
@@ -481,6 +494,7 @@ fn finish(mut mesh: ModelMesh) -> Result<ModelMesh, ModelError> {
 
 /// Ajoute une primitive à `mesh`, transformée par `node_matrix` ou, avec un
 /// squelette, par le skinning en pose de référence.
+#[expect(clippy::too_many_arguments, reason = "lecture d'une primitive glTF")]
 fn push_primitive(
     mesh: &mut ModelMesh,
     primitive: &gltf::Primitive<'_>,
@@ -489,6 +503,7 @@ fn push_primitive(
     skin_matrices: Option<&[Mat4]>,
     node_matrix: Mat4,
     color: Option<[f32; 3]>,
+    uv_set: u32,
 ) -> Result<(), ModelError> {
     let name = name.to_owned();
     if primitive.mode() != gltf::mesh::Mode::Triangles {
@@ -522,7 +537,10 @@ fn push_primitive(
         None if primitive.material().index().is_some() => [base[0], base[1], base[2]],
         None => DEFAULT_COLOR,
     };
-    let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+    let uvs: Vec<[f32; 2]> = match reader
+        .read_tex_coords(uv_set)
+        .or_else(|| reader.read_tex_coords(0))
+    {
         Some(uvs) => uvs.into_f32().collect(),
         None => vec![[0.0; 2]; count],
     };
