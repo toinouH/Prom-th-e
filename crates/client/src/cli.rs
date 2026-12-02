@@ -17,8 +17,8 @@ options :
                    parties de carte à masquer : « untextured » (matériaux sans
                    texture de couleur) et/ou des shaders du jeu, ex. 0x28,0x32
   --map-overlay <liste>
-                   shaders du jeu dessinés en couches superposées (défaut :
-                   0x22,0x25 ; « none » pour aucun)
+                   shaders du jeu dessinés en couches superposées, mélangées
+                   selon l'alpha des sommets (défaut : aucun)
   --map-uv <n>     jeu de coordonnées de texture des cartes (0 ou 1, défaut 0)
   --map-floor <y>  hauteur (mètres, repère de la carte) du sol où apparaître,
                    à la place du choix automatique (voir le journal)

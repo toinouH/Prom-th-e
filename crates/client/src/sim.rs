@@ -180,11 +180,11 @@ pub struct MapFilter {
     pub overlays: Vec<u32>,
 }
 
-/// Shaders dont les parties sont, par défaut, des couches superposées. Établi
-/// sur la Practice Range : leurs maillages coïncident (à moins de 2 cm) avec
-/// des surfaces du shader 0x21 et portent un alpha de sommets variable
-/// (moyenne 0,50 et 0,55).
-pub const DEFAULT_OVERLAYS: [u32; 2] = [0x22, 0x25];
+/// Shaders dont les parties sont, par défaut, des couches superposées :
+/// aucun. 0x22 et 0x25 l'étaient pour corriger un grain qui venait en fait
+/// de la lecture des tableaux de textures ; en couches, ils rendaient des
+/// rochers translucides. Le mécanisme reste pour les vrais décalques.
+pub const DEFAULT_OVERLAYS: [u32; 0] = [];
 
 impl MapScene {
     pub fn new(scene: client_assets::model::SceneModel, offset: f32, filter: &MapFilter) -> Self {
