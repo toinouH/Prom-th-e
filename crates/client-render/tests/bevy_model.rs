@@ -56,6 +56,12 @@ fn render_without(
     dump: &str,
     disabled: WgpuFeatures,
 ) -> Option<Vec<[u8; 4]>> {
+    // Un rendu à la fois dans ce processus : llvmpipe (Mesa 26) plante
+    // parfois quand plusieurs applications Bevy rendent en même temps.
+    static RENDER_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = RENDER_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !common::adapter_available() {
         assert!(
             !require_gpu(),
