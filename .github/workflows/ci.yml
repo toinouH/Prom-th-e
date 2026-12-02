@@ -102,7 +102,7 @@ jobs:
             # Depuis le workspace, comme `cargo test --workspace` : mêmes
             # fonctionnalités de Bevy, donc aucune recompilation.
             WGPU_BACKEND="$backend" cargo test --locked --workspace \
-              --test triangle_render --test bevy_triangle --test bevy_model -- --nocapture
+              --test triangle_render --test bevy_triangle --test bevy_model -- --nocapture --test-threads=1
             echo "::endgroup::"
           done
 
