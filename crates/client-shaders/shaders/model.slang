@@ -50,7 +50,13 @@ struct VertexOutput
     float4 position : SV_Position;
     float3 normal : NORMAL;
     float3 color : COLOR;
-    float3 uvLayer : TEXCOORD0;
+    float2 uv : TEXCOORD0;
+    // Couche du tableau de textures : constante par instance, transmise sans
+    // interpolation. Interpolée, elle vaut 2,9999999 sur certains pixels,
+    // et la conversion en indice de couche (troncature dans la traduction
+    // de naga) lit alors la couche voisine : des traits d'une autre
+    // texture en travers de la surface.
+    nointerpolation float layer : LAYER;
     float weight : WEIGHT;
 };
 
@@ -70,7 +76,8 @@ VertexOutput vertexMain(VertexInput input)
         + input.modelCol1.xyz * input.normal.y
         + input.modelCol2.xyz * input.normal.z;
     output.color = input.color * input.material.rgb;
-    output.uvLayer = float3(input.uv, input.material.a);
+    output.uv = input.uv;
+    output.layer = input.material.a;
     output.weight = input.weight;
     return output;
 }
@@ -83,7 +90,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol.
     float sky = normal.y * 0.5 + 0.5;
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
-    float3 albedo = baseColors.Sample(baseColorSampler, input.uvLayer).rgb;
+    float3 albedo = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer))).rgb;
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.

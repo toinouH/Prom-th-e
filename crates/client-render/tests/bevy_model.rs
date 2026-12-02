@@ -401,6 +401,68 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
     assert_eq!(blue_inside, 0, "le carré lointain passe devant le proche");
 }
 
+/// Un grand sol vu en biais, texturé par la troisième couche d'un tableau :
+/// aucun pixel ne doit venir d'une couche voisine. Une couche interpolée
+/// (2,9999999 tronqué en 2) donnait des traits d'une autre texture.
+#[test]
+fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
+    let texture =
+        |rgb| Arc::new(TextureData::from_dds(&solid_dds(Format::Bc1Srgb, 16, rgb)).expect("DDS"));
+    let layers = [
+        texture([255, 0, 0]),
+        texture([0, 0, 255]),
+        texture([0, 255, 0]),
+    ];
+    let floor = Arc::new(textured_quad());
+    // Un carré de 1 m couché et étiré en sol de 200 m sur 200 m.
+    let transform = Mat4::from_scale_rotation_translation(
+        Vec3::new(200.0, 200.0, 1.0),
+        glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        Vec3::ZERO,
+    );
+    let instance = |base_color: &Arc<TextureData>, transform, hidden| ModelInstance {
+        mesh: floor.clone(),
+        transform,
+        materials: Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(base_color.clone()),
+            hidden,
+            overlay: false,
+        }])),
+    };
+    // Les deux autres textures sont dans la scène (même tableau) mais
+    // masquées : elles occupent les couches voisines.
+    let scene = ModelScene {
+        instances: vec![
+            instance(&layers[0], Mat4::IDENTITY, true),
+            instance(&layers[1], Mat4::IDENTITY, true),
+            instance(&layers[2], transform, false),
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 1.7, 0.0),
+        target: Vec3::new(0.0, 1.2, -5.0),
+        near: 0.05,
+        far: 2000.0,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "couche-unique") else {
+        return;
+    };
+    let mut drawn = 0;
+    for p in pixels.iter().filter(|p| !is_black(**p)) {
+        drawn += 1;
+        assert!(
+            p[1] > p[0].saturating_add(40) && p[1] > p[2].saturating_add(40),
+            "pixel d'une autre couche : {p:?}"
+        );
+    }
+    assert!(
+        drawn > (SIZE * SIZE / 4) as usize,
+        "sol trop peu visible : {drawn}"
+    );
+}
+
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans
 /// le triangle de démonstration.
 fn assert_standing_figure(pixels: &[[u8; 4]]) {
