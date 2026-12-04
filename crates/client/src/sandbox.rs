@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use client_net::game::{Command, EntityId, PlayerState};
 use client_render::ModelCamera;
-use promethee_sim::{JUMP, MAX_PITCH, step_in};
+use promethee_sim::{DESCEND, JUMP, MAX_PITCH, step_in};
 
 use crate::sim::SimulationSet;
 
@@ -43,6 +43,10 @@ pub struct PlayerInput {
     pub forward: i8,
     pub right: i8,
     pub jump: bool,
+    /// Descendre en vol (Maj gauche).
+    pub descend: bool,
+    /// Double appui sur Espace : bascule le vol.
+    pub toggle_fly: bool,
     pub yaw: f32,
     pub pitch: f32,
     pub captured: bool,
@@ -77,6 +81,8 @@ pub struct LocalPlayer {
     pub corrections: u32,
     /// Géométrie de collision, s'il y en a une.
     pub world: Option<std::sync::Arc<promethee_sim::collision::CollisionMesh>>,
+    /// Vol libre (double Espace, hors ligne).
+    pub flying: bool,
 }
 
 impl Default for LocalPlayer {
@@ -91,6 +97,7 @@ impl Default for LocalPlayer {
             correction: Vec3::ZERO,
             corrections: 0,
             world: None,
+            flying: false,
         }
     }
 }
@@ -102,13 +109,36 @@ impl LocalPlayer {
             sequence: self.next_sequence,
             forward: input.forward,
             right: input.right,
-            buttons: if input.jump { JUMP } else { 0 },
+            buttons: if input.jump { JUMP } else { 0 } | if input.descend { DESCEND } else { 0 },
             yaw: input.yaw,
             pitch: input.pitch,
         };
         self.next_sequence = self.next_sequence.wrapping_add(1);
         self.previous = self.predicted;
-        self.predicted = step_in(&self.predicted, &command, dt, self.world.as_deref());
+        // Le vol n'existe que hors ligne, dans une carte : le serveur ne le
+        // connaît pas.
+        if input.toggle_fly && self.world.is_some() {
+            self.flying = !self.flying;
+            info!(
+                "vol {}",
+                if self.flying {
+                    "activé"
+                } else {
+                    "désactivé"
+                }
+            );
+        }
+        self.predicted = match (&self.world, self.flying) {
+            (Some(world), true) => {
+                let (next, landed) = promethee_sim::step_fly(&self.predicted, &command, dt, world);
+                if landed {
+                    self.flying = false;
+                    info!("vol terminé : posé au sol");
+                }
+                next
+            }
+            _ => step_in(&self.predicted, &command, dt, self.world.as_deref()),
+        };
         self.history.push_back((command, self.predicted));
         while self.history.len() > MAX_REPLAY {
             self.history.pop_front();
@@ -209,7 +239,12 @@ fn capture_cursor(
     }
 }
 
+/// Délai maximal entre deux appuis sur Espace pour un double appui (s).
+const DOUBLE_TAP: f64 = 0.3;
+
 fn read_input(
+    time: Res<Time>,
+    mut last_space: Local<f64>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     mut input: ResMut<PlayerInput>,
@@ -225,6 +260,18 @@ fn read_input(
     input.forward = axis(KeyCode::KeyW, KeyCode::KeyS);
     input.right = axis(KeyCode::KeyD, KeyCode::KeyA);
     input.jump = keys.pressed(KeyCode::Space);
+    input.descend = keys.pressed(KeyCode::ShiftLeft);
+    // Double appui sur Espace en moins de 0,3 s : bascule le vol (lu puis
+    // remis à zéro par la prédiction).
+    if keys.just_pressed(KeyCode::Space) {
+        let now = time.elapsed_secs_f64();
+        input.toggle_fly = now - *last_space < DOUBLE_TAP;
+        *last_space = if input.toggle_fly {
+            f64::NEG_INFINITY
+        } else {
+            now
+        };
+    }
     if input.captured {
         input.yaw = (input.yaw - motion.delta.x * MOUSE_SENSITIVITY) % std::f32::consts::TAU;
         input.pitch =
@@ -234,11 +281,12 @@ fn read_input(
 
 fn predict(
     time: Res<Time>,
-    input: Res<PlayerInput>,
+    mut input: ResMut<PlayerInput>,
     mut player: ResMut<LocalPlayer>,
     mut outbox: ResMut<CommandOutbox>,
 ) {
     let command = player.predict(&input, time.delta_secs());
+    input.toggle_fly = false;
     outbox.0.push(command);
 }
 

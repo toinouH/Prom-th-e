@@ -39,8 +39,14 @@ pub const WALKABLE: f32 = 0.7;
 /// (descente de marches et de pentes sans décoller).
 pub const SNAP: f32 = 0.3;
 
-/// Bouton : saut.
+/// Bouton : saut (en vol : monter).
 pub const JUMP: u8 = 1;
+/// Bouton : descendre (en vol).
+pub const DESCEND: u8 = 2;
+/// Vitesse horizontale en vol, en m/s.
+pub const FLY_SPEED: f32 = 11.0;
+/// Vitesse verticale en vol, en m/s.
+pub const FLY_CLIMB: f32 = 8.0;
 
 /// Entrées du joueur pour un pas de simulation.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -239,6 +245,66 @@ pub fn step_in(
         }
     }
     next
+}
+
+/// Vol libre (bac à sable hors ligne, pour se placer sur une carte) : pas de
+/// gravité, saut pour monter, [`DESCEND`] pour descendre, collisions avec
+/// les murs, sols et plafonds. Renvoie aussi `true` quand le joueur se pose
+/// (descente bloquée par un sol) : le vol s'arrête alors.
+pub fn step_fly(
+    state: &PlayerState,
+    command: &Command,
+    dt: f32,
+    world: &collision::CollisionMesh,
+) -> (PlayerState, bool) {
+    let mut next = *state;
+    next.yaw = command.yaw;
+    next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    let (sin, cos) = command.yaw.sin_cos();
+    let (forward, right) = (axis(command.forward), axis(command.right));
+    let mut x = sin * forward - cos * right;
+    let mut z = cos * forward + sin * right;
+    let length = (x * x + z * z).sqrt();
+    if length > 1.0 {
+        x /= length;
+        z /= length;
+    }
+    let up = f32::from(u8::from(command.buttons & JUMP != 0))
+        - f32::from(u8::from(command.buttons & DESCEND != 0));
+    next.velocity = [x * FLY_SPEED, up * FLY_CLIMB, z * FLY_SPEED];
+    next.grounded = false;
+
+    let (dx, dz) = (next.velocity[0] * dt, next.velocity[2] * dt);
+    let distance = (dx * dx + dz * dz).sqrt();
+    let steps = ((distance / (RADIUS * 0.5)).ceil() as u32).clamp(1, 16);
+    for _ in 0..steps {
+        next.position[0] += dx / steps as f32;
+        next.position[2] += dz / steps as f32;
+        push_out_of_walls(world, &mut next.position);
+    }
+
+    let [px, py, pz] = next.position;
+    let rise = next.velocity[1] * dt;
+    let mut landed = false;
+    if rise > 0.0 {
+        match world.raycast([px, py + HEIGHT, pz], [0.0, 1.0, 0.0], rise) {
+            Some(hit) => next.position[1] = py + hit.distance,
+            None => next.position[1] = py + rise,
+        }
+    } else if rise < 0.0 {
+        // Sol sous les pieds : on se pose.
+        match world.raycast([px, py + 0.01, pz], [0.0, -1.0, 0.0], -rise + 0.01) {
+            Some(hit) if hit.normal[1] >= WALKABLE => {
+                next.position[1] = py + 0.01 - hit.distance;
+                next.velocity[1] = 0.0;
+                next.grounded = true;
+                landed = true;
+            }
+            Some(hit) => next.position[1] = py + 0.01 - hit.distance,
+            None => next.position[1] = py + rise,
+        }
+    }
+    (next, landed)
 }
 
 /// Repousse horizontalement la capsule hors des triangles qu'elle touche,
@@ -514,6 +580,50 @@ mod tests {
         }
         assert!(peak <= 2.2 - HEIGHT + 1e-3, "sommet {peak}");
         assert!(state.grounded, "{state:?}");
+    }
+
+    #[test]
+    fn flying_climbs_moves_fast_and_lands() {
+        let world = arena();
+        let mut state = PlayerState::at([0.0, 0.0, 0.0]);
+        let up = Command {
+            buttons: JUMP,
+            ..Command::default()
+        };
+        for _ in 0..15 {
+            state = step_fly(&state, &up, DT, &world).0;
+        }
+        assert!(
+            (state.position[1] - 15.0 * DT * FLY_CLIMB).abs() < 1e-3,
+            "{state:?}"
+        );
+        // Vol vers le mur (z = 5) : arrêté à son rayon, même en l'air.
+        let forward = Command {
+            forward: 127,
+            ..Command::default()
+        };
+        for _ in 0..60 {
+            state = step_fly(&state, &forward, DT, &world).0;
+        }
+        assert!(state.position[2] <= 5.0 - RADIUS + 1e-3, "{state:?}");
+        // Descente jusqu'au sol : posé.
+        let down = Command {
+            buttons: DESCEND,
+            ..Command::default()
+        };
+        let mut landed = false;
+        for _ in 0..200 {
+            let (next, done) = step_fly(&state, &down, DT, &world);
+            state = next;
+            if done {
+                landed = true;
+                break;
+            }
+        }
+        assert!(
+            landed && state.grounded && state.position[1].abs() < 1e-4,
+            "{state:?}"
+        );
     }
 
     #[test]
