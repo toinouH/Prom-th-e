@@ -267,8 +267,18 @@ fn follow_camera(
     let (sin_yaw, cos_yaw) = input.yaw.sin_cos();
     let (sin_pitch, cos_pitch) = input.pitch.sin_cos();
     let look = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
-    let mut eye = target - look * *distance;
-    eye.y = eye.y.max(0.2);
+    // Recul de la caméra, raccourci si un mur ou un plafond s'interpose
+    // (avec la géométrie de la carte), sinon gardé au-dessus des pieds.
+    let mut reach = *distance;
+    if let Some(world) = &player.world
+        && let Some(hit) = world.raycast(target.to_array(), (-look).to_array(), *distance)
+    {
+        reach = (hit.distance - CAMERA_MARGIN).max(0.1);
+    }
+    let mut eye = target - look * reach;
+    if player.world.is_none() {
+        eye.y = eye.y.max(position.y + 0.2);
+    }
     let next = ModelCamera {
         eye,
         target,
@@ -280,6 +290,9 @@ fn follow_camera(
         *camera = next;
     }
 }
+
+/// Distance gardée entre la caméra et un mur qui la raccourcit.
+const CAMERA_MARGIN: f32 = 0.2;
 
 /// Position affichée du joueur local : entre les deux derniers pas, plus
 /// l'écart de correction restant.

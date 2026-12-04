@@ -416,8 +416,8 @@ fn load_map(
                 scene.textures.len(),
                 scene.skipped_textures,
                 match ground {
-                    Some(y) if floor.is_some() => format!("sol imposé à {y:.2} m, ramené à 0"),
-                    Some(y) => format!("sol choisi à {y:.2} m, ramené à 0"),
+                    Some(y) if floor.is_some() => format!("sol imposé à {y:.2} m"),
+                    Some(y) => format!("sol choisi à {y:.2} m"),
                     None => "pas de sol sous l'origine : carte laissée telle quelle".to_owned(),
                 }
             ));
