@@ -87,7 +87,7 @@ fn main() {
         options.map_floor,
         options.map_uv.unwrap_or(0),
         &filter,
-        session_config(&options, &config, hero).is_some(),
+        is_connected(&options, &config, hero),
         &mut notes,
     );
     let backends = match choose_backends(&options, &config) {
@@ -178,6 +178,18 @@ fn choose_backends(
         Some(choice) => choice.backends(),
         None => backend::platform_default(),
     })
+}
+
+/// Vrai si le client se connectera à un serveur (jamais sur le web pour
+/// l'instant).
+fn is_connected(options: &cli::Options, config: &Config, hero: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return session_config(options, config, hero).is_some();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (options, config, hero);
+        false
+    }
 }
 
 /// Réglages de connexion, ou `None` hors ligne. Problèmes signalés sur la console
