@@ -87,6 +87,7 @@ fn main() {
         options.map_floor,
         options.map_uv.unwrap_or(0),
         &filter,
+        session_config(&options, &config, hero).is_some(),
         &mut notes,
     );
     let backends = match choose_backends(&options, &config) {
@@ -139,8 +140,11 @@ fn main() {
         app.add_plugins(network::NetworkPlugin { config: session });
     }
     app.add_plugins(sim::SimulationPlugin);
-    if let Some(map) = map {
+    if let Some((map, world)) = map {
         app.insert_resource(map);
+        if let Some(world) = world {
+            app.insert_resource(world);
+        }
     }
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
@@ -284,8 +288,9 @@ fn load_map(
     floor: Option<f32>,
     uv_set: u32,
     filter: &sim::MapFilter,
+    connected: bool,
     notes: &mut Vec<String>,
-) -> Option<sim::MapScene> {
+) -> Option<(sim::MapScene, Option<sandbox::MapWorld>)> {
     if name.is_empty() {
         return None;
     }
@@ -322,6 +327,7 @@ fn load_map(
             // l'ajout de collision.bin) : pas encore utilisée par le
             // mouvement, vérifiée et résumée ici.
             let collision_path = package.file("collision.bin");
+            let mut world = None;
             if collision_path.is_file() {
                 match std::fs::read(&collision_path)
                     .map_err(|e| e.to_string())
@@ -329,11 +335,14 @@ fn load_map(
                         promethee_sim::collision::CollisionMesh::from_bytes(&b)
                             .map_err(|e| e.to_string())
                     }) {
-                    Ok(collision) => notes.push(format!(
-                        "collision : {} triangles, hiérarchie de profondeur {}",
-                        collision.triangles().len(),
-                        collision.depth()
-                    )),
+                    Ok(collision) => {
+                        notes.push(format!(
+                            "collision : {} triangles, hiérarchie de profondeur {}",
+                            collision.triangles().len(),
+                            collision.depth()
+                        ));
+                        world = Some(std::sync::Arc::new(collision));
+                    }
                     Err(error) => {
                         notes.push(format!("{} illisible : {error}", collision_path.display()))
                     }
@@ -427,7 +436,37 @@ fn load_map(
                         .join(", ")
                 ));
             }
-            Some(sim::MapScene::new(scene, -ground.unwrap_or(0.0), filter))
+            // Hors ligne avec la collision : la carte reste dans son repère
+            // et le joueur apparaît sur le sol choisi, puis marche dans la
+            // géométrie. En ligne, le serveur (bouchon) ne connaît pas encore
+            // la carte : sol plat à 0, carte décalée pour s'y aligner.
+            match world {
+                Some(world) if !connected => {
+                    let spawn = ground.unwrap_or(0.0);
+                    notes.push(format!(
+                        "déplacements dans la géométrie de la carte, apparition à {spawn:.2} m"
+                    ));
+                    Some((
+                        sim::MapScene::new(scene, 0.0, filter),
+                        Some(sandbox::MapWorld {
+                            mesh: world,
+                            spawn: [0.0, spawn, 0.0],
+                        }),
+                    ))
+                }
+                world => {
+                    if world.is_some() {
+                        notes.push(
+                            "en ligne : le serveur n'a pas encore la collision de la carte, sol plat"
+                                .to_owned(),
+                        );
+                    }
+                    Some((
+                        sim::MapScene::new(scene, -ground.unwrap_or(0.0), filter),
+                        None,
+                    ))
+                }
+            }
         }
         Err(error) => {
             notes.push(format!("{} illisible : {error}", path.display()));

@@ -8,9 +8,10 @@
 //! le vecteur « avant » est `(sin lacet, 0, cos lacet)` et la droite
 //! `(-cos lacet, 0, sin lacet)`.
 //!
-//! Le sol est pour l'instant un plan à `y = 0` : pas encore de collisions
-//! avec la géométrie des maps (voir [`collision`] : les requêtes existent,
-//! le mouvement ne les utilise pas encore).
+//! Sans carte ([`step`]), le sol est un plan à `y = 0`. Avec la géométrie
+//! de collision d'une carte ([`step_in`]), le joueur est une capsule
+//! verticale : il se pose sur les sols, monte les marches, glisse le long
+//! des murs et se cogne aux plafonds.
 
 pub mod collision;
 
@@ -24,6 +25,19 @@ pub const GRAVITY: f32 = 12.0;
 pub const GROUND: f32 = 0.0;
 /// Limite du tangage (regarder en haut ou en bas), en radians.
 pub const MAX_PITCH: f32 = 1.5;
+
+/// Rayon de la capsule du joueur, en mètres.
+pub const RADIUS: f32 = 0.35;
+/// Hauteur de la capsule (pieds → sommet du crâne).
+pub const HEIGHT: f32 = 1.8;
+/// Hauteur de marche franchie sans sauter.
+pub const STEP_HEIGHT: f32 = 0.45;
+/// Une surface dont la normale a une composante verticale au moins égale
+/// est un sol (pente de 45° au plus).
+pub const WALKABLE: f32 = 0.7;
+/// Distance sous les pieds à laquelle un joueur au sol reste collé au sol
+/// (descente de marches et de pentes sans décoller).
+pub const SNAP: f32 = 0.3;
 
 /// Bouton : saut.
 pub const JUMP: u8 = 1;
@@ -144,11 +158,146 @@ pub fn step(state: &PlayerState, command: &Command, dt: f32) -> PlayerState {
     next
 }
 
+/// Comme [`step`], dans la géométrie de collision `world` (sans géométrie :
+/// [`step`], sol plat).
+pub fn step_in(
+    state: &PlayerState,
+    command: &Command,
+    dt: f32,
+    world: Option<&collision::CollisionMesh>,
+) -> PlayerState {
+    let Some(world) = world else {
+        return step(state, command, dt);
+    };
+    let mut next = *state;
+    next.yaw = command.yaw;
+    next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+
+    let (sin, cos) = command.yaw.sin_cos();
+    let (forward, right) = (axis(command.forward), axis(command.right));
+    let mut x = sin * forward - cos * right;
+    let mut z = cos * forward + sin * right;
+    let length = (x * x + z * z).sqrt();
+    if length > 1.0 {
+        x /= length;
+        z /= length;
+    }
+    next.velocity[0] = x * MOVE_SPEED;
+    next.velocity[2] = z * MOVE_SPEED;
+    if state.grounded && command.buttons & JUMP != 0 {
+        next.velocity[1] = JUMP_SPEED;
+        next.grounded = false;
+    } else if !state.grounded {
+        next.velocity[1] -= GRAVITY * dt;
+    }
+
+    // Horizontal, par petits pas (pas plus d'un demi-rayon) pour ne pas
+    // traverser un mur fin ; après chaque pas, la capsule est repoussée
+    // hors des murs.
+    let (dx, dz) = (next.velocity[0] * dt, next.velocity[2] * dt);
+    let distance = (dx * dx + dz * dz).sqrt();
+    let steps = ((distance / (RADIUS * 0.5)).ceil() as u32).clamp(1, 16);
+    for _ in 0..steps {
+        next.position[0] += dx / steps as f32;
+        next.position[2] += dz / steps as f32;
+        push_out_of_walls(world, &mut next.position);
+    }
+
+    // Vertical.
+    let [px, py, pz] = next.position;
+    let fall = next.velocity[1] * dt;
+    if next.velocity[1] > 0.0 {
+        // Montée : plafond au-dessus de la tête ?
+        let head = [px, py + HEIGHT, pz];
+        match world.raycast(head, [0.0, 1.0, 0.0], fall) {
+            Some(hit) => {
+                next.position[1] = py + hit.distance;
+                next.velocity[1] = 0.0;
+            }
+            None => next.position[1] = py + fall,
+        }
+        next.grounded = false;
+    } else {
+        // Descente ou marche : sol sous les pieds, cherché depuis la hauteur
+        // d'une marche (pour les monter) jusqu'à la chute de ce pas (plus un
+        // peu, au sol, pour coller aux descentes).
+        let reach = STEP_HEIGHT - fall + if state.grounded { SNAP } else { 0.0 };
+        let from = [px, py + STEP_HEIGHT, pz];
+        let ground = world
+            .raycast(from, [0.0, -1.0, 0.0], reach)
+            .filter(|hit| hit.normal[1] >= WALKABLE);
+        match ground {
+            Some(hit) => {
+                next.position[1] = py + STEP_HEIGHT - hit.distance;
+                next.velocity[1] = 0.0;
+                next.grounded = true;
+            }
+            None => {
+                next.position[1] = py + fall;
+                next.grounded = false;
+            }
+        }
+    }
+    next
+}
+
+/// Repousse horizontalement la capsule hors des triangles qu'elle touche,
+/// au-dessus de la hauteur d'une marche (le bas est le domaine du sol et des
+/// marches). Quelques passes, pour les coins.
+fn push_out_of_walls(world: &collision::CollisionMesh, position: &mut [f32; 3]) {
+    // Sphères le long de la capsule, de la hauteur de marche au sommet.
+    let low = STEP_HEIGHT + RADIUS;
+    let high = HEIGHT - RADIUS;
+    let centers = [low, (low + high) * 0.5, high];
+    for _ in 0..4 {
+        let [x, y, z] = *position;
+        let area = collision::Aabb {
+            min: [x - RADIUS, y + STEP_HEIGHT, z - RADIUS],
+            max: [x + RADIUS, y + HEIGHT, z + RADIUS],
+        };
+        let mut push = [0.0f32; 2];
+        world.for_each_near(area, |[a, b, c]| {
+            for height in centers {
+                let center = [x + push[0], y + height, z + push[1]];
+                let q = collision::closest_point_on_triangle(center, a, b, c);
+                let (hx, hz) = (center[0] - q[0], center[2] - q[2]);
+                let hd = (hx * hx + hz * hz).sqrt();
+                let dy = center[1] - q[1];
+                // Contact par le côté seulement (un sol ou un plafond touché
+                // par le dessus ou le dessous ne repousse pas sur le côté).
+                if hd < 1e-6 || (hd * hd + dy * dy) >= RADIUS * RADIUS || dy.abs() > hd {
+                    continue;
+                }
+                let depth = RADIUS - (hd * hd + dy * dy).sqrt();
+                push[0] += hx / hd * depth;
+                push[1] += hz / hd * depth;
+            }
+        });
+        if push == [0.0, 0.0] {
+            break;
+        }
+        position[0] += push[0];
+        position[2] += push[1];
+    }
+}
+
 /// Rejoue `commands` (dans l'ordre) depuis `state`.
 pub fn replay(state: &PlayerState, commands: &[Command], dt: f32) -> PlayerState {
     commands
         .iter()
         .fold(*state, |state, command| step(&state, command, dt))
+}
+
+/// Comme [`replay`], dans la géométrie de collision `world`.
+pub fn replay_in(
+    state: &PlayerState,
+    commands: &[Command],
+    dt: f32,
+    world: Option<&collision::CollisionMesh>,
+) -> PlayerState {
+    commands
+        .iter()
+        .fold(*state, |state, command| step_in(&state, command, dt, world))
 }
 
 #[cfg(test)]
@@ -228,6 +377,163 @@ mod tests {
             .collect();
         let start = PlayerState::at([1.0, 0.0, -2.0]);
         assert_eq!(replay(&start, &commands, DT), replay(&start, &commands, DT));
+    }
+
+    /// Boîte fermée (12 triangles, faces vers l'extérieur) de `min` à `max`.
+    fn boxed(
+        vertices: &mut Vec<[f32; 3]>,
+        triangles: &mut Vec<[u32; 3]>,
+        min: [f32; 3],
+        max: [f32; 3],
+    ) {
+        let base = vertices.len() as u32;
+        for i in 0..8 {
+            vertices.push([
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            ]);
+        }
+        // (bas, haut, -x, +x, -z, +z), sens trigonométrique vu de dehors.
+        for [a, b, c, d] in [
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+        ] {
+            triangles.push([base + a, base + b, base + c]);
+            triangles.push([base + a, base + c, base + d]);
+        }
+    }
+
+    /// Un sol (dalle de 40 × 40 m, dessus à y = 0), un mur à z = 5, une
+    /// marche de 0,3 m vers −x et un plafond bas vers +x.
+    fn arena() -> collision::CollisionMesh {
+        let (mut v, mut t) = (Vec::new(), Vec::new());
+        boxed(&mut v, &mut t, [-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]);
+        boxed(&mut v, &mut t, [-20.0, 0.0, 5.0], [20.0, 4.0, 6.0]);
+        boxed(&mut v, &mut t, [-20.0, 0.0, -4.0], [-3.0, 0.3, 4.0]);
+        boxed(&mut v, &mut t, [3.0, 2.2, -4.0], [20.0, 3.0, 4.0]);
+        collision::CollisionMesh::new(v, t)
+    }
+
+    fn run(
+        world: &collision::CollisionMesh,
+        start: PlayerState,
+        command: Command,
+        steps: u32,
+    ) -> PlayerState {
+        (0..steps).fold(start, |s, i| {
+            step_in(
+                &s,
+                &Command {
+                    sequence: i,
+                    ..command
+                },
+                DT,
+                Some(world),
+            )
+        })
+    }
+
+    #[test]
+    fn stands_on_the_floor_and_falls_onto_it() {
+        let world = arena();
+        let standing = run(
+            &world,
+            PlayerState::at([0.0, 0.0, 0.0]),
+            Command::default(),
+            50,
+        );
+        assert!(
+            standing.grounded && standing.position[1].abs() < 1e-5,
+            "{standing:?}"
+        );
+        let mut high = PlayerState::at([0.0, 3.0, 0.0]);
+        high.grounded = false;
+        let landed = run(&world, high, Command::default(), 200);
+        assert!(
+            landed.grounded && landed.position[1].abs() < 1e-5,
+            "{landed:?}"
+        );
+    }
+
+    #[test]
+    fn walls_stop_the_player_at_its_radius() {
+        let world = arena();
+        // Vers +Z (lacet 0) pendant 2 s : le mur commence à z = 5.
+        let forward = Command {
+            forward: 127,
+            ..Command::default()
+        };
+        let end = run(&world, PlayerState::at([0.0, 0.0, 0.0]), forward, 125);
+        assert!(end.position[2] <= 5.0 - RADIUS + 1e-3, "{:?}", end.position);
+        assert!(end.position[2] > 5.0 - RADIUS - 0.05, "{:?}", end.position);
+        // En biais : le joueur glisse le long du mur.
+        let slanted = Command {
+            forward: 127,
+            yaw: 0.5,
+            ..Command::default()
+        };
+        let slid = run(&world, PlayerState::at([0.0, 0.0, 3.0]), slanted, 60);
+        assert!(
+            slid.position[0] > 1.0 && slid.position[2] <= 5.0 - RADIUS + 1e-3,
+            "{:?}",
+            slid.position
+        );
+    }
+
+    #[test]
+    fn climbs_steps_and_hits_ceilings() {
+        let world = arena();
+        // Vers −X (droite à lacet 0 : −X) : marche de 0,3 m à x = −3.
+        let right = Command {
+            right: 127,
+            ..Command::default()
+        };
+        let up = run(&world, PlayerState::at([0.0, 0.0, 0.0]), right, 100);
+        assert!(
+            up.grounded && (up.position[1] - 0.3).abs() < 1e-4,
+            "{:?}",
+            up.position
+        );
+        // Saut sous le plafond bas (dessous à 2,2 m) vers +X : la tête s'y
+        // cogne, le joueur retombe.
+        let mut state = PlayerState::at([5.0, 0.0, 0.0]);
+        let jump = Command {
+            buttons: JUMP,
+            ..Command::default()
+        };
+        state = step_in(&state, &jump, DT, Some(&world));
+        let mut peak: f32 = 0.0;
+        for _ in 0..100 {
+            state = step_in(&state, &Command::default(), DT, Some(&world));
+            peak = peak.max(state.position[1]);
+        }
+        assert!(peak <= 2.2 - HEIGHT + 1e-3, "sommet {peak}");
+        assert!(state.grounded, "{state:?}");
+    }
+
+    #[test]
+    fn collisions_are_deterministic() {
+        let world = arena();
+        let commands: Vec<Command> = (0..400)
+            .map(|i| Command {
+                sequence: i,
+                forward: (i * 13 % 255) as i8,
+                right: (i * 7 % 255) as i8,
+                buttons: if i % 60 == 0 { JUMP } else { 0 },
+                yaw: i as f32 * 0.02,
+                pitch: 0.0,
+            })
+            .collect();
+        let start = PlayerState::at([0.0, 0.0, 0.0]);
+        let a = replay_in(&start, &commands, DT, Some(&world));
+        let rebuilt = collision::CollisionMesh::from_bytes(&world.to_bytes()).unwrap();
+        let b = replay_in(&start, &commands, DT, Some(&rebuilt));
+        assert_eq!(a, b);
     }
 
     #[test]

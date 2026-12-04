@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use client_net::game::{Command, EntityId, PlayerState};
 use client_render::ModelCamera;
-use promethee_sim::{JUMP, MAX_PITCH, step};
+use promethee_sim::{JUMP, MAX_PITCH, step_in};
 
 use crate::sim::SimulationSet;
 
@@ -52,6 +52,14 @@ pub struct PlayerInput {
 #[derive(Resource, Debug, Default)]
 pub struct CommandOutbox(pub Vec<Command>);
 
+/// Géométrie de collision où se déplace le joueur (hors ligne, sur une
+/// carte qui en a une) et son point d'apparition.
+#[derive(Resource, Clone)]
+pub struct MapWorld {
+    pub mesh: std::sync::Arc<promethee_sim::collision::CollisionMesh>,
+    pub spawn: [f32; 3],
+}
+
 /// Joueur local et sa prédiction.
 #[derive(Resource, Debug)]
 pub struct LocalPlayer {
@@ -67,6 +75,8 @@ pub struct LocalPlayer {
     pub correction: Vec3,
     /// Corrections faites (journal et tests).
     pub corrections: u32,
+    /// Géométrie de collision, s'il y en a une.
+    pub world: Option<std::sync::Arc<promethee_sim::collision::CollisionMesh>>,
 }
 
 impl Default for LocalPlayer {
@@ -80,6 +90,7 @@ impl Default for LocalPlayer {
             next_sequence: 1,
             correction: Vec3::ZERO,
             corrections: 0,
+            world: None,
         }
     }
 }
@@ -97,7 +108,7 @@ impl LocalPlayer {
         };
         self.next_sequence = self.next_sequence.wrapping_add(1);
         self.previous = self.predicted;
-        self.predicted = step(&self.predicted, &command, dt);
+        self.predicted = step_in(&self.predicted, &command, dt, self.world.as_deref());
         self.history.push_back((command, self.predicted));
         while self.history.len() > MAX_REPLAY {
             self.history.pop_front();
@@ -132,7 +143,7 @@ impl LocalPlayer {
         let mut state = *server;
         self.history.clear();
         for command in commands {
-            state = step(&state, &command, dt);
+            state = step_in(&state, &command, dt, self.world.as_deref());
             self.history.push_back((command, state));
         }
         let shift = before - Vec3::from(state.position);
@@ -156,11 +167,24 @@ impl Plugin for SandboxPlugin {
         app.init_resource::<PlayerInput>()
             .init_resource::<CommandOutbox>()
             .init_resource::<LocalPlayer>()
+            .add_systems(Startup, enter_world)
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
             .add_systems(Last, |mut outbox: ResMut<CommandOutbox>| outbox.0.clear());
     }
+}
+
+/// Sur une carte avec collision : le joueur apparaît sur son sol et s'y
+/// déplace.
+fn enter_world(world: Option<Res<MapWorld>>, mut player: ResMut<LocalPlayer>) {
+    let Some(world) = world else {
+        return;
+    };
+    let start = PlayerState::at(world.spawn);
+    player.predicted = start;
+    player.previous = start;
+    player.world = Some(world.mesh.clone());
 }
 
 fn capture_cursor(
@@ -269,7 +293,7 @@ pub fn shown_position(player: &LocalPlayer, overstep: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use promethee_sim::replay;
+    use promethee_sim::{replay, step};
 
     const DT: f32 = 0.016;
 

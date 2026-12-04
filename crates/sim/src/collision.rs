@@ -349,6 +349,32 @@ impl CollisionMesh {
         best
     }
 
+    /// Appelle `visit` avec les trois sommets de chaque triangle dont la
+    /// boîte croise `area`, dans un ordre fixe (celui de la hiérarchie).
+    pub fn for_each_near(&self, area: Aabb, mut visit: impl FnMut([[f32; 3]; 3])) {
+        let mut stack = if self.nodes.is_empty() {
+            vec![]
+        } else {
+            vec![0usize]
+        };
+        while let Some(index) = stack.pop() {
+            let node = self.nodes[index];
+            let b = node.bounds;
+            if (0..3).any(|k| area.max[k] < b.min[k] || area.min[k] > b.max[k]) {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
+                    visit(self.corners(t));
+                }
+            } else {
+                // Enfant droit empilé d'abord : le gauche est visité avant.
+                stack.push(node.first as usize + 1);
+                stack.push(node.first as usize);
+            }
+        }
+    }
+
     /// Hauteurs de tous les triangles traversés par la verticale `(x, z)`,
     /// de bas en haut, avec l'orientation de leur face (`true` : vers le
     /// haut, d'après le sens trigonométrique des sommets).
@@ -382,6 +408,47 @@ impl CollisionMesh {
     }
 }
 
+/// Point du triangle `abc` le plus proche de `p` (Ericson, « Real-Time
+/// Collision Detection », 5.1.5).
+pub fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
+    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(p, b);
+    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return add(a, scale(ab, v));
+    }
+    let cp = sub(p, c);
+    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return add(a, scale(ac, w));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return add(b, scale(sub(c, b), w));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    add(a, add(scale(ab, v), scale(ac, w)))
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
