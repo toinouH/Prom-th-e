@@ -21,7 +21,14 @@ use std::process::ExitCode;
 use promethee_import::{owmap, owmdl, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
-const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>";
+const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\noption :\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
+
+/// Table des rôles de couleur (`--roles`, sinon celle livrée).
+static ROLES: std::sync::OnceLock<promethee_import::owmat::ColorRoles> = std::sync::OnceLock::new();
+
+fn roles() -> &'static promethee_import::owmat::ColorRoles {
+    ROLES.get_or_init(promethee_import::owmat::ColorRoles::builtin)
+}
 
 enum Output {
     Package {
@@ -48,6 +55,16 @@ fn parse_args() -> Result<(Output, PathBuf), String> {
             "--name" => name = Some(value("--name")?),
             "--out" => out = Some(PathBuf::from(value("--out")?)),
             "--glb" => glb = Some(PathBuf::from(value("--glb")?)),
+            "--roles" => {
+                let path = PathBuf::from(value("--roles")?);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("{} : {e}", path.display()))?;
+                let roles = promethee_import::owmat::ColorRoles::parse(&text)
+                    .map_err(|e| format!("{} : {e}", path.display()))?;
+                ROLES
+                    .set(roles)
+                    .map_err(|_| "--roles donné deux fois".to_owned())?;
+            }
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("option inconnue : {other}")),
             other => {
@@ -133,6 +150,9 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     for problem in materials.problems.iter().take(5) {
         println!("  {problem}");
     }
+    for line in materials.unknown_report() {
+        println!("  {line}");
+    }
     if materials.problems.len() > 5 {
         println!(
             "  … et {} autre(s) problème(s) de matériau",
@@ -192,6 +212,39 @@ struct MaterialsRead {
     looks: usize,
     materials: usize,
     problems: Vec<String>,
+    /// Shaders sans rôle de couleur trouvé : nombre de matériaux, et les
+    /// rôles de leurs textures avec leur format (pour compléter la table).
+    unknown: std::collections::BTreeMap<u32, (usize, std::collections::BTreeMap<u32, String>)>,
+}
+
+impl MaterialsRead {
+    /// Lignes du rapport des shaders sans couleur.
+    fn unknown_report(&self) -> Vec<String> {
+        self.unknown
+            .iter()
+            .map(|(shader, (count, roles))| {
+                let roles: Vec<String> = roles
+                    .iter()
+                    .map(|(role, format)| format!("0x{role:08X} {format}"))
+                    .collect();
+                format!(
+                    "shader 0x{shader:X} sans rôle de couleur connu ({count} matériau(x)) : {}",
+                    roles.join(", ")
+                )
+            })
+            .collect()
+    }
+}
+
+/// Format et taille d'une texture DDS, pour le rapport.
+fn describe_texture(path: &std::path::Path) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => match client_assets::texture::TextureData::from_dds(&bytes) {
+            Ok(t) => format!("{:?} {}×{}", t.format, t.width, t.height),
+            Err(e) => format!("({e})"),
+        },
+        Err(_) => "(absente)".to_owned(),
+    }
 }
 
 /// Lit les model looks des placements, leurs matériaux et les textures de
@@ -239,9 +292,17 @@ fn read_materials<'a>(
                     .shaders
                     .insert(material_path.clone(), material.shader);
                 let Some(texture) = material
-                    .base_color()
+                    .base_color(roles())
                     .and_then(|relative| locate(base, &material_path, relative))
                 else {
+                    let entry = bilan.unknown.entry(material.shader).or_default();
+                    entry.0 += 1;
+                    for (relative, role) in &material.textures {
+                        entry.1.entry(*role).or_insert_with(|| {
+                            locate(base, &material_path, relative)
+                                .map_or("(absente)".to_owned(), |t| describe_texture(&base.join(t)))
+                        });
+                    }
                     continue;
                 };
                 if !assets.textures.contains_key(&texture) {
@@ -313,6 +374,9 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     }
     for problem in materials.problems.iter().take(5) {
         println!("  {problem}");
+    }
+    for line in materials.unknown_report() {
+        println!("  {line}");
     }
     if report.vertices_with_dropped_influences > 0 {
         println!(

@@ -1,0 +1,27 @@
+# Rôle de la texture de couleur de base dans les matériaux .owmat, par
+# shader du jeu. DataTool ne nomme pas les rôles : chaque entrée vient d'une
+# observation sur un export (formats des textures, présence dans les
+# matériaux), notée dans `source`. Un shader absent de cette table n'utilise
+# que le rôle par défaut ; sans lui, ses parties restent sans texture et
+# l'importeur les signale (rôles et formats), pour compléter la table.
+#
+# Ne jamais deviner : n'ajouter une entrée qu'après avoir vérifié le rendu.
+
+[default]
+role = "0xAD10F602"
+source = "Practice Range 2.25 (shaders 0x21, 0x24…) et Soldier: 76 (0x2B, 0x2C) : BC1 ou BC7 sRGB, présent dans presque tous les matériaux"
+
+[[shader]]
+shader = "0x22"
+role = "0x665648E9"
+source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié"
+
+[[shader]]
+shader = "0x26"
+role = "0x0403F89A"
+source = "Soldier: 76 (partie 3) et Practice Range 2.25 : seule texture sRGB de taille utile (BC1 sRGB 512 × 256) ; rendu à vérifier"
+
+[[shader]]
+shader = "0x33"
+role = "0x49E5C1E3"
+source = "Soldier: 76 (partie 2) : seule texture sRGB du matériau (BC7 sRGB 512 × 512) ; rendu à vérifier"

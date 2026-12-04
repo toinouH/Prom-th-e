@@ -9,20 +9,81 @@
 //! - **matériau** : la liste des textures, chacune avec l'identifiant de son
 //!   rôle, plus des paramètres du shader (non lus).
 //!
-//! DataTool ne nomme pas les rôles. Celui de la couleur de base
-//! ([`ROLE_BASE_COLOR`]) a été établi sur un export de la 2.25 : ses textures
-//! sont toutes en BC1 ou BC7 sRGB, présentes dans presque tous les matériaux
-//! des shaders principaux.
+//! DataTool ne nomme pas les rôles. Celui de la couleur de base dépend du
+//! shader du matériau : voir [`ColorRoles`] et `data/base-color-roles.toml`.
 
 use crate::reader::{ReadResult, Reader};
 
 /// Rôle de la texture de couleur de base (albédo) des shaders principaux.
 pub const ROLE_BASE_COLOR: u32 = 0xAD10_F602;
 
-/// Rôles de couleur de base, par ordre de préférence : celui des shaders
-/// principaux, puis celui du shader `0x22` (sol et terrain : 1 507 parties de
-/// la Practice Range, BC1 ou BC7 sRGB).
-pub const BASE_COLOR_ROLES: [u32; 2] = [ROLE_BASE_COLOR, 0x6656_48E9];
+/// Table livrée avec l'outil.
+pub const DEFAULT_ROLES: &str = include_str!("../data/base-color-roles.toml");
+
+/// Rôle de la couleur de base, par shader : une entrée par shader observé,
+/// et un rôle par défaut pour les autres.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorRoles {
+    pub default: u32,
+    pub by_shader: std::collections::BTreeMap<u32, u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RolesFile {
+    default: RoleEntry,
+    #[serde(default)]
+    shader: Vec<ShaderEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleEntry {
+    role: String,
+    #[allow(dead_code, reason = "documentation dans le fichier")]
+    source: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShaderEntry {
+    shader: String,
+    role: String,
+    #[allow(dead_code, reason = "documentation dans le fichier")]
+    source: Option<String>,
+}
+
+/// `0x…` ou décimal.
+fn number(text: &str) -> Option<u32> {
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
+impl ColorRoles {
+    /// Lit une table au format de `data/base-color-roles.toml`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: RolesFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        let default = number(&file.default.role)
+            .ok_or(format!("rôle « {} » illisible", file.default.role))?;
+        let mut by_shader = std::collections::BTreeMap::new();
+        for entry in file.shader {
+            let shader =
+                number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
+            let role = number(&entry.role).ok_or(format!("rôle « {} » illisible", entry.role))?;
+            if by_shader.insert(shader, role).is_some() {
+                return Err(format!("shader 0x{shader:X} présent deux fois"));
+            }
+        }
+        Ok(Self { default, by_shader })
+    }
+
+    /// Table livrée avec l'outil.
+    pub fn builtin() -> Self {
+        Self::parse(DEFAULT_ROLES).expect("table livrée valide")
+    }
+}
 
 /// Entrées au plus dans un `.owmat` (garde-fou).
 pub const MAX_ENTRIES: usize = 4096;
@@ -43,14 +104,19 @@ pub struct Material {
 }
 
 impl Material {
-    /// Texture de couleur de base, si le matériau en a une.
-    pub fn base_color(&self) -> Option<&str> {
-        BASE_COLOR_ROLES.iter().find_map(|wanted| {
-            self.textures
-                .iter()
-                .find(|(_, role)| role == wanted)
-                .map(|(path, _)| path.as_str())
-        })
+    /// Texture de couleur de base : rôle propre au shader s'il est dans la
+    /// table, sinon rôle par défaut.
+    pub fn base_color(&self, roles: &ColorRoles) -> Option<&str> {
+        let wanted = roles.by_shader.get(&self.shader).copied();
+        [wanted, Some(roles.default)]
+            .into_iter()
+            .flatten()
+            .find_map(|wanted| {
+                self.textures
+                    .iter()
+                    .find(|(_, role)| *role == wanted)
+                    .map(|(path, _)| path.as_str())
+            })
     }
 }
 
@@ -192,22 +258,40 @@ mod tests {
         };
         assert_eq!(material.shader, 0x21);
         assert_eq!(material.textures.len(), 2);
-        assert_eq!(material.base_color(), Some("../Textures/color.dds"));
+        assert_eq!(
+            material.base_color(&ColorRoles::builtin()),
+            Some("../Textures/color.dds")
+        );
     }
 
     #[test]
-    fn falls_back_to_the_terrain_colour_role() {
-        let data = writer::material(
-            0x22,
-            &[
-                ("../Textures/n.dds", 0x2185_68E4),
-                ("../Textures/c.dds", 0x6656_48E9),
-            ],
-        );
-        let Owmat::Material(material) = read(&data).unwrap() else {
+    fn colour_role_depends_on_the_shader() {
+        let roles = ColorRoles::builtin();
+        let textures = [
+            ("../Textures/n.dds", 0x2185_68E4),
+            ("../Textures/c.dds", 0x6656_48E9),
+        ];
+        let Owmat::Material(terrain) = read(&writer::material(0x22, &textures)).unwrap() else {
             panic!("matériau attendu");
         };
-        assert_eq!(material.base_color(), Some("../Textures/c.dds"));
+        assert_eq!(terrain.base_color(&roles), Some("../Textures/c.dds"));
+        // Même rôle dans un shader non listé : pas de couleur devinée.
+        let Owmat::Material(other) = read(&writer::material(0x40, &textures)).unwrap() else {
+            panic!("matériau attendu");
+        };
+        assert_eq!(other.base_color(&roles), None);
+    }
+
+    #[test]
+    fn role_tables_are_checked() {
+        let roles = ColorRoles::builtin();
+        assert_eq!(roles.default, ROLE_BASE_COLOR);
+        assert_eq!(roles.by_shader.get(&0x33), Some(&0x49E5_C1E3));
+        assert!(ColorRoles::parse("[default]\nrole = \"zz\"").is_err());
+        let twice = "[default]\nrole = \"1\"\n[[shader]]\nshader = \"2\"\nrole = \"3\"\n\
+                     [[shader]]\nshader = \"2\"\nrole = \"4\"";
+        assert!(ColorRoles::parse(twice).is_err());
+        assert!(ColorRoles::parse("[default]\nrole = \"1\"\nautre = 2").is_err());
     }
 
     #[test]
