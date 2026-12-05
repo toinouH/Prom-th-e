@@ -166,6 +166,114 @@ pub fn transform(state: &EntityState) -> Mat4 {
 #[derive(Resource, Clone)]
 pub struct MapScene {
     pub instances: Vec<ModelInstance>,
+    /// Pour l'inspection (touche F1) : nom du modèle de chaque instance et
+    /// description du matériau de chacune de ses parties.
+    pub labels: Vec<Arc<(String, Vec<String>)>>,
+}
+
+/// Ce que vise un rayon dans la carte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapPick {
+    pub distance: f32,
+    pub instance: usize,
+    pub part: usize,
+}
+
+impl MapScene {
+    /// Partie de la carte la plus proche le long du rayon (force brute avec
+    /// rejet par boîte englobante : pour l'inspection, pas pour chaque
+    /// image). Les parties masquées sont ignorées.
+    pub fn pick(&self, origin: Vec3, direction: Vec3) -> Option<MapPick> {
+        let direction = direction.normalize_or_zero();
+        let mut best: Option<MapPick> = None;
+        for (index, instance) in self.instances.iter().enumerate() {
+            let inverse = instance.transform.inverse();
+            let o = inverse.transform_point3(origin);
+            let d = inverse.transform_vector3(direction);
+            let [min, max] = instance.mesh.bounds.map(Vec3::from);
+            if !ray_hits_box(o, d, min, max) {
+                continue;
+            }
+            for (part, range) in instance.mesh.parts.iter().enumerate() {
+                if instance
+                    .materials
+                    .as_ref()
+                    .and_then(|m| m.get(part))
+                    .is_some_and(|m| m.hidden)
+                {
+                    continue;
+                }
+                let first = range.first_index as usize;
+                let indices = &instance.mesh.indices[first..first + range.index_count as usize];
+                for triangle in indices.as_chunks::<3>().0 {
+                    let [a, b, c] = triangle.map(|i| {
+                        instance.transform.transform_point3(Vec3::from(
+                            instance.mesh.vertices[i as usize].position,
+                        ))
+                    });
+                    if let Some(t) = ray_triangle(origin, direction, a, b, c)
+                        && best.as_ref().is_none_or(|p| t < p.distance)
+                    {
+                        best = Some(MapPick {
+                            distance: t,
+                            instance: index,
+                            part,
+                        });
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Description lisible d'un résultat de [`MapScene::pick`].
+    pub fn describe(&self, pick: &MapPick) -> String {
+        let label = &self.labels[pick.instance];
+        format!(
+            "à {:.1} m : instance {} « {} », partie {} : {}",
+            pick.distance,
+            pick.instance,
+            label.0,
+            pick.part,
+            label.1.get(pick.part).map_or("?", String::as_str)
+        )
+    }
+}
+
+fn ray_hits_box(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> bool {
+    let (mut near, mut far) = (0.0f32, f32::INFINITY);
+    for axis in 0..3 {
+        let (o, d) = (origin[axis], direction[axis]);
+        if d.abs() < 1e-12 {
+            if o < min[axis] || o > max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((min[axis] - o) / d, (max[axis] - o) / d);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+        if near > far {
+            return false;
+        }
+    }
+    true
+}
+
+/// Möller–Trumbore, faces des deux côtés.
+fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let s = origin - a;
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = dir.dot(q) / det;
+    let t = e2.dot(q) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t >= 0.0).then_some(t)
 }
 
 /// Parties de carte à ne pas dessiner.
@@ -224,7 +332,40 @@ impl MapScene {
             })
             .collect();
         let shift = Mat4::from_translation(Vec3::new(0.0, offset, 0.0));
+        let look_labels: Vec<Arc<(String, Vec<String>)>> = scene
+            .looks
+            .iter()
+            .map(|look| {
+                let parts = look
+                    .materials
+                    .iter()
+                    .map(|m| match m.and_then(|m| scene.materials.get(m)) {
+                        Some(material) => format!(
+                            "matériau « {} », shader {}, {}",
+                            material.name,
+                            material
+                                .shader
+                                .map_or("?".to_owned(), |s| format!("0x{s:X}")),
+                            material
+                                .base_color
+                                .map_or("sans texture de couleur".to_owned(), |t| {
+                                    let t = &textures[t];
+                                    format!("texture {:?} {}×{}", t.format, t.width, t.height)
+                                })
+                        ),
+                        None => "sans matériau".to_owned(),
+                    })
+                    .collect();
+                Arc::new((look.name.clone(), parts))
+            })
+            .collect();
+        let labels = scene
+            .instances
+            .iter()
+            .map(|(look, _)| look_labels[*look].clone())
+            .collect();
         Self {
+            labels,
             instances: scene
                 .instances
                 .into_iter()
@@ -715,5 +856,68 @@ mod ground_tests {
             let normal = (v(triangle[1]) - v(triangle[0])).cross(v(triangle[2]) - v(triangle[0]));
             assert!(normal.y > 0.0, "triangle tourné vers le bas");
         }
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+    use client_assets::model::{Look, MeshPart, SceneMaterial, SceneModel, Vertex};
+
+    /// Deux carrés verticaux face à −Z, à 2 m et 5 m devant l'origine.
+    fn wall_scene() -> MapScene {
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let mesh = ModelMesh {
+            vertices: corners
+                .iter()
+                .map(|&[x, y]| Vertex {
+                    position: [x, y, 0.0],
+                    normal: [0.0, 0.0, -1.0],
+                    color: [1.0; 3],
+                    uv: [0.0; 2],
+                    weight: 1.0,
+                })
+                .collect(),
+            indices: vec![0, 1, 2, 0, 2, 3],
+            parts: vec![MeshPart {
+                first_index: 0,
+                index_count: 6,
+            }],
+            bounds: [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]],
+        };
+        let scene = SceneModel {
+            meshes: vec![mesh],
+            looks: vec![Look {
+                name: "Models/mur.owmdl".into(),
+                mesh: 0,
+                materials: vec![Some(0)],
+            }],
+            materials: vec![SceneMaterial {
+                name: "Materials/peinture.owmat".into(),
+                base_color: None,
+                shader: Some(0x21),
+            }],
+            instances: vec![
+                (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),
+                (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0))),
+            ],
+            ..SceneModel::default()
+        };
+        MapScene::new(scene, 0.0, &MapFilter::default())
+    }
+
+    #[test]
+    fn picks_the_nearest_part_and_describes_it() {
+        let map = wall_scene();
+        let pick = map.pick(Vec3::ZERO, Vec3::Z).expect("un mur visé");
+        assert_eq!(pick.instance, 1);
+        assert!((pick.distance - 2.0).abs() < 1e-5);
+        let text = map.describe(&pick);
+        assert!(
+            text.contains("Models/mur.owmdl") && text.contains("shader 0x21"),
+            "{text}"
+        );
+        assert_eq!(map.pick(Vec3::ZERO, -Vec3::Z), None);
+        assert_eq!(map.pick(Vec3::new(3.0, 0.0, 0.0), Vec3::Z), None);
     }
 }

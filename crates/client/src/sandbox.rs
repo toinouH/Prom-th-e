@@ -198,10 +198,31 @@ impl Plugin for SandboxPlugin {
             .init_resource::<CommandOutbox>()
             .init_resource::<LocalPlayer>()
             .add_systems(Startup, enter_world)
+            .add_systems(Update, inspect_map)
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
             .add_systems(Last, |mut outbox: ResMut<CommandOutbox>| outbox.0.clear());
+    }
+}
+
+/// F1 : écrit dans le journal la partie de la carte visée par la caméra
+/// (modèle, matériau, shader, texture), pour identifier un défaut à l'écran.
+fn inspect_map(
+    keys: Res<ButtonInput<KeyCode>>,
+    camera: Res<ModelCamera>,
+    map: Option<Res<crate::sim::MapScene>>,
+) {
+    if !keys.just_pressed(KeyCode::F1) {
+        return;
+    }
+    let Some(map) = map else {
+        info!("inspection : pas de carte affichée");
+        return;
+    };
+    match map.pick(camera.eye, camera.target - camera.eye) {
+        Some(pick) => info!("inspection (F1) : {}", map.describe(&pick)),
+        None => info!("inspection (F1) : rien dans la visée"),
     }
 }
 
