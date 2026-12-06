@@ -8,8 +8,8 @@
 # Ne jamais deviner : n'ajouter une entrée qu'après avoir vérifié le rendu.
 #
 # `layer` (facultatif) : seconde couche de couleur, mêlée à la première par
-# l'alpha des couleurs de sommet (1 : `role`, 0 : `layer`). Le client affiche
-# pour l'instant la couche dominante de chaque partie.
+# l'alpha des couleurs de sommet et un masque. Le client affiche pour
+# l'instant la plus sombre des deux couches.
 #
 # `fallback` (facultatif) : autres rôles de couleur, essayés dans l'ordre si le
 # matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
@@ -44,7 +44,7 @@ source = "Soldier: 76 (partie 2) : seule texture sRGB du matériau (BC7 sRGB 512
 shader = "0x25"
 role = "0xB067E858"
 layer = "0xAD10F602"
-source = "Practice Range 2.25 : matériaux à deux couches (8, rochers et sols de béton). Couche 0xB067E858 : grès des rochers (7F20, BC1 sRGB 1024) mais texture presque blanche (522C) sur le béton ; couche 0xAD10F602 : l'inverse (522C sur les rochers, béton 2349/2874 sur les sols). L'alpha des couleurs de sommet les mêle : moyenne 0,56–0,60 sur les rochers, 0,35–0,41 sur les sols. Rochers vérifiés en jeu avec 0xB067E858 seul ; sol blanc avec cette seule couche"
+source = "Practice Range 2.25 : matériaux à deux couches (8, rochers et sols de béton). Couche 0xB067E858 : grès des rochers (7F20, BC1 sRGB 1024) mais texture presque blanche (522C) sur le béton ; couche 0xAD10F602 : l'inverse (522C sur les rochers, béton 2349/2874 sur les sols). L'alpha des couleurs de sommet les mêle : moyenne 0,56–0,60 sur les rochers, 0,35–0,41 sur les sols. Rochers vérifiés en jeu avec 0xB067E858 seul ; sol blanc avec cette seule couche ; la couche dominante selon l'alpha moyen se trompait sur certains rochers et toits, d'où le choix de la couche la plus sombre (la blanche, 522C, est commune)"
 
 [[shader]]
 shader = "0x23"

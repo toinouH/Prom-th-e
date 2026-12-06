@@ -310,23 +310,6 @@ pub struct MapFilter {
     pub volumes: bool,
 }
 
-/// Alpha moyen des couleurs de sommet d'une partie (`None` si vide).
-fn mean_weight(mesh: &ModelMesh, part: usize) -> Option<f32> {
-    let range = mesh.parts.get(part)?;
-    let first = range.first_index as usize;
-    let indices = mesh
-        .indices
-        .get(first..first + range.index_count as usize)?;
-    if indices.is_empty() {
-        return None;
-    }
-    let sum: f32 = indices
-        .iter()
-        .map(|&i| mesh.vertices[i as usize].weight)
-        .sum();
-    Some(sum / indices.len() as f32)
-}
-
 /// Règles d'un volume de collision, lisibles.
 fn volume_rules(rules: u8) -> String {
     use promethee_sim::collision::flags;
@@ -423,6 +406,22 @@ impl MapScene {
                     overlay: false,
                 },
             };
+        // Couche retenue des matériaux à deux couches, une fois par matériau.
+        let layered: Vec<Option<Arc<client_assets::texture::TextureData>>> = scene
+            .materials
+            .iter()
+            .map(|material| {
+                let (base, layer) = (material.base_color?, material.layer?);
+                let darker = if scene.textures[layer].mean_luminance()
+                    < scene.textures[base].mean_luminance()
+                {
+                    layer
+                } else {
+                    base
+                };
+                Some(textures[darker].clone())
+            })
+            .collect();
         let mut sheets = vec![false; scene.looks.len()];
         let looks: Vec<(Arc<ModelMesh>, Arc<[PartMaterial]>)> = scene
             .looks
@@ -433,20 +432,20 @@ impl MapScene {
                     look.materials.iter().map(|m| material(*m)).collect();
                 let mesh = &meshes[look.mesh];
                 // Matériaux à deux couches : en attendant le mélange au
-                // pixel, la couche dominante de la partie (alpha moyen des
-                // sommets : ≥ 0,5 couleur de base, sinon seconde couche).
+                // pixel, la couche la plus sombre. L'autre est une couche
+                // presque blanche (poussière) commune à tout le shader 0x25,
+                // tantôt d'un rôle, tantôt de l'autre.
                 for (part, slot) in materials.iter_mut().enumerate() {
-                    let layer = look
+                    let pick = look
                         .materials
                         .get(part)
                         .copied()
                         .flatten()
-                        .and_then(|m| scene.materials.get(m)?.layer);
-                    if let Some(layer) = layer
+                        .and_then(|m| layered[m].clone());
+                    if let Some(texture) = pick
                         && !slot.cutout
-                        && mean_weight(mesh, part).is_some_and(|w| w < 0.5)
                     {
-                        slot.base_color = Some(textures[layer].clone());
+                        slot.base_color = Some(texture);
                     }
                 }
                 if filter.decal_sheets
@@ -1138,23 +1137,22 @@ mod pick_tests {
     }
 
     #[test]
-    fn two_layer_materials_show_the_dominant_layer() {
+    fn two_layer_materials_show_the_darker_layer() {
         use client_assets::texture::{Format, TextureData, testing::solid_dds};
         let texture = |rgb| TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 4, rgb)).unwrap();
-        let shown = |weight: f32| {
+        let shown = |base: [u8; 3], layer: [u8; 3]| {
             let mut model = wall_model(0);
-            model.textures = vec![texture([200, 180, 140]), texture([250, 250, 250])];
+            model.textures = vec![texture(base), texture(layer)];
             model.materials[0].base_color = Some(0);
             model.materials[0].layer = Some(1);
-            for v in &mut model.meshes[0].vertices {
-                v.weight = weight;
-            }
             let map = MapScene::new(model, 0.0, &MapFilter::default());
             let material = &map.instances[0].materials.as_ref().unwrap()[0];
             material.base_color.as_ref().unwrap().level(0)[0]
         };
-        assert_eq!(shown(0.8), 200, "alpha haut : couleur de base");
-        assert_eq!(shown(0.2), 250, "alpha bas : seconde couche");
+        // Rocher : grès en base, poussière blanche en seconde couche.
+        assert_eq!(shown([200, 180, 140], [250, 250, 250]), 200);
+        // Sol : poussière blanche en base, béton en seconde couche.
+        assert_eq!(shown([250, 250, 250], [150, 150, 150]), 150);
     }
 
     #[test]

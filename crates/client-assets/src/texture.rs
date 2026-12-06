@@ -185,6 +185,18 @@ impl TextureData {
         let (w, h) = self.level_extent(level);
         &self.data[start..start + self.format.level_size(w, h)]
     }
+    /// Luminance moyenne (0–255) de la texture, lue sur son plus petit
+    /// niveau de mipmap (ou sur le niveau 0 sans chaîne).
+    pub fn mean_luminance(&self) -> f32 {
+        let pixels = self.decompressed();
+        let level = pixels.level(pixels.mips.saturating_sub(1));
+        let count = (level.len() / 4).max(1) as f32;
+        level
+            .chunks_exact(4)
+            .map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]))
+            .sum::<f32>()
+            / count
+    }
 
     /// Même texture en RGBA8 (sRGB si l'original l'était), pour un GPU sans
     /// formats BC. BC4 et BC5 donnent du gris et du rouge-vert.
