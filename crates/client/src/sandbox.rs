@@ -404,6 +404,54 @@ mod tests {
         }
     }
 
+    /// Sol plat de 40 × 40 m à y = 0.
+    fn floor() -> std::sync::Arc<promethee_sim::collision::CollisionMesh> {
+        std::sync::Arc::new(promethee_sim::collision::CollisionMesh::new(
+            vec![
+                [-20.0, 0.0, -20.0],
+                [20.0, 0.0, -20.0],
+                [20.0, 0.0, 20.0],
+                [-20.0, 0.0, 20.0],
+            ],
+            vec![[0, 3, 2], [0, 2, 1]],
+        ))
+    }
+
+    #[test]
+    fn double_space_flies_offline_only() {
+        let up = PlayerInput {
+            jump: true,
+            ..PlayerInput::default()
+        };
+        let toggle = PlayerInput {
+            toggle_fly: true,
+            ..up
+        };
+        // Hors ligne, dans une carte : le vol s'active et fait monter.
+        let mut player = LocalPlayer {
+            world: Some(floor()),
+            ..LocalPlayer::default()
+        };
+        player.predict(&toggle, DT);
+        assert!(player.flying);
+        for _ in 0..120 {
+            player.predict(&up, DT);
+        }
+        assert!(
+            player.flying && player.predicted.position[1] > 10.0,
+            "{:?}",
+            player.predicted
+        );
+        // En ligne : jamais de vol (le serveur ne le connaît pas).
+        let mut online = LocalPlayer {
+            world: Some(floor()),
+            online: true,
+            ..LocalPlayer::default()
+        };
+        online.predict(&toggle, DT);
+        assert!(!online.flying);
+    }
+
     #[test]
     fn agreeing_server_needs_no_correction() {
         let mut player = LocalPlayer::default();
