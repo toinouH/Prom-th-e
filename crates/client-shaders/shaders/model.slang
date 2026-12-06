@@ -43,6 +43,8 @@ struct VertexInput
     [[vk::location(7)]] float4 modelCol3 : MODEL3;
     // rgb = couleur, a = couche (entier exact en flottant).
     [[vk::location(8)]] float4 material : MATERIAL;
+    // x = seuil de découpe par l'alpha de la texture (0 : pas de découpe).
+    [[vk::location(10)]] float4 options : OPTIONS;
 };
 
 struct VertexOutput
@@ -57,6 +59,7 @@ struct VertexOutput
     // de naga) lit alors la couche voisine : des traits d'une autre
     // texture en travers de la surface.
     nointerpolation float layer : LAYER;
+    nointerpolation float cutoff : CUTOFF;
     float weight : WEIGHT;
 };
 
@@ -78,6 +81,7 @@ VertexOutput vertexMain(VertexInput input)
     output.color = input.color * input.material.rgb;
     output.uv = input.uv;
     output.layer = input.material.a;
+    output.cutoff = input.options.x;
     output.weight = input.weight;
     return output;
 }
@@ -90,7 +94,11 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol.
     float sky = normal.y * 0.5 + 0.5;
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
-    float3 albedo = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer))).rgb;
+    float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));
+    // Décalques : les pixels hors du masque ne sont pas dessinés.
+    if (texel.a < input.cutoff)
+        discard;
+    float3 albedo = texel.rgb;
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.

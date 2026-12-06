@@ -182,6 +182,10 @@ pub struct SceneMaterial {
     pub name: String,
     /// Indice dans [`SceneModel::textures`].
     pub base_color: Option<usize>,
+    /// Masque d'opacité (`extras.owOpacityTexture`) : indice dans
+    /// [`SceneModel::textures`] ; la partie est découpée selon son premier
+    /// canal.
+    pub opacity: Option<usize>,
     /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
     pub shader: Option<u32>,
 }
@@ -354,45 +358,56 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
 
     let mut scene = SceneModel::default();
 
-    // Textures de couleur des matériaux (DDS embarqués).
-    let mut texture_of = std::collections::HashMap::new();
+    // Textures des matériaux (DDS embarqués), lues une fois par image.
+    let mut texture_of: std::collections::HashMap<usize, Option<usize>> =
+        std::collections::HashMap::new();
+    let mut load_texture = |scene: &mut SceneModel, texture: gltf::Texture<'_>| {
+        let image = texture.source();
+        if let Some(index) = texture_of.get(&image.index()) {
+            return *index;
+        }
+        let data = match image.source() {
+            gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
+                view_bytes(&view, blob).and_then(|b| TextureData::from_dds(b).ok())
+            }
+            _ => None,
+        };
+        let index = match data {
+            Some(data) => {
+                scene.textures.push(data);
+                Some(scene.textures.len() - 1)
+            }
+            None => {
+                scene.skipped_textures += 1;
+                None
+            }
+        };
+        texture_of.insert(image.index(), index);
+        index
+    };
     for material in document.materials() {
         let base_color = material
             .pbr_metallic_roughness()
             .base_color_texture()
-            .and_then(|info| {
-                let image = info.texture().source();
-                if let Some(index) = texture_of.get(&image.index()) {
-                    return *index;
-                }
-                let texture = match image.source() {
-                    gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
-                        view_bytes(&view, blob).and_then(|b| TextureData::from_dds(b).ok())
-                    }
-                    _ => None,
-                };
-                let index = match texture {
-                    Some(texture) => {
-                        scene.textures.push(texture);
-                        Some(scene.textures.len() - 1)
-                    }
-                    None => {
-                        scene.skipped_textures += 1;
-                        None
-                    }
-                };
-                texture_of.insert(image.index(), index);
-                index
-            });
-        let shader = material
+            .and_then(|info| load_texture(&mut scene, info.texture()));
+        let extras: Option<serde_json::Value> = material
             .extras()
             .as_ref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+            .and_then(|raw| serde_json::from_str(raw.get()).ok());
+        // Masque d'opacité (décalques) : texture désignée par l'importeur.
+        let opacity = extras
+            .as_ref()
+            .and_then(|e| e.get("owOpacityTexture")?.as_u64())
+            .and_then(|index| document.textures().nth(index as usize))
+            .and_then(|texture| load_texture(&mut scene, texture));
+        let shader = extras
+            .as_ref()
             .and_then(|extras| extras.get("owShader")?.as_u64())
             .and_then(|shader| u32::try_from(shader).ok());
         scene.materials.push(SceneMaterial {
             name: material.name().unwrap_or("").to_owned(),
             base_color,
+            opacity,
             shader,
         });
     }

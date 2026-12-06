@@ -520,6 +520,8 @@ pub struct MapAssets {
     pub looks: std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
     /// Matériaux lus → index de leur shader.
     pub shaders: std::collections::HashMap<String, u32>,
+    /// Matériau → chemin de son masque d'opacité (décalques).
+    pub opacity: std::collections::HashMap<String, String>,
     /// Matériau → chemin de sa texture de couleur, s'il en a une lisible.
     pub base_colors: std::collections::HashMap<String, String>,
     /// Textures DDS, par chemin (vérifiées).
@@ -547,30 +549,46 @@ impl<'a> MaterialWriter<'a> {
         let texture = assets
             .base_colors
             .get(path)
-            .filter(|t| assets.textures.contains_key(t.as_str()))
-            .map(|texture| {
-                *self.texture_of.entry(texture.as_str()).or_insert_with(|| {
-                    let view = b.view(&assets.textures[texture], None);
-                    self.images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": texture }));
-                    let image = self.images.len() - 1;
-                    self.textures.push(json!({
-                        "source": image,
-                        "extensions": { "MSFT_texture_dds": { "source": image } },
-                    }));
-                    self.textures.len() - 1
-                })
-            });
+            .and_then(|texture| self.embed(b, assets, texture));
+        let mask = texture.and_then(|_| {
+            assets
+                .opacity
+                .get(path)
+                .and_then(|mask| self.embed(b, assets, mask))
+        });
         let mut pbr = json!({ "metallicFactor": 0.0 });
         if let Some(texture) = texture {
             pbr["baseColorTexture"] = json!({ "index": texture });
         }
-        self.materials.push(json!({
+        let mut material = json!({
             "name": path,
             "pbrMetallicRoughness": pbr,
             "extras": { "owShader": shader },
-        }));
+        });
+        if let Some(mask) = mask {
+            // Alpha d'un masque à part (pas celui de la texture de couleur) :
+            // noté en extras, lu par le chargeur de Prométhée.
+            material["alphaMode"] = json!("MASK");
+            material["extras"]["owOpacityTexture"] = json!(mask);
+        }
+        self.materials.push(material);
         self.of.insert(path.as_str(), self.materials.len() - 1);
         Some(self.materials.len() - 1)
+    }
+
+    /// Texture glTF de la DDS `path` (embarquée une seule fois).
+    fn embed(&mut self, b: &mut Builder, assets: &'a MapAssets, path: &str) -> Option<usize> {
+        let (path, bytes) = assets.textures.get_key_value(path)?;
+        Some(*self.texture_of.entry(path.as_str()).or_insert_with(|| {
+            let view = b.view(bytes, None);
+            self.images.push(json!({ "bufferView": view, "mimeType": client_assets::texture::DDS_MIME, "name": path }));
+            let image = self.images.len() - 1;
+            self.textures.push(json!({
+                "source": image,
+                "extensions": { "MSFT_texture_dds": { "source": image } },
+            }));
+            self.textures.len() - 1
+        }))
     }
 
     fn is_textured(&self, material: usize) -> bool {
@@ -724,6 +742,7 @@ mod map_tests {
             ]
             .into(),
             shaders: [("Materials/red.owmat".to_owned(), 0x21)].into(),
+            opacity: Default::default(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),
                 "Textures/red.dds".to_owned(),
@@ -736,6 +755,35 @@ mod map_tests {
             .into(),
         };
         (map, assets)
+    }
+
+    #[test]
+    fn decal_masks_travel_to_the_scene_loader() {
+        use client_assets::texture::{Format, testing::solid_dds};
+        let (map, mut assets) = mini_map();
+        assets
+            .opacity
+            .insert("Materials/red.owmat".into(), "Textures/mask.dds".into());
+        assets.textures.insert(
+            "Textures/mask.dds".into(),
+            solid_dds(Format::Rgba8, 8, [0, 0, 0]),
+        );
+        let (glb, report) = map_to_glb(&map, &assets);
+        assert_eq!(report.textures, 2, "couleur et masque embarqués");
+        let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
+        let material = gltf.materials().next().unwrap();
+        assert_eq!(material.alpha_mode(), gltf::material::AlphaMode::Mask);
+        let scene = client_assets::model::load_glb_scene(&glb).expect("scène lisible");
+        let material = &scene.materials[0];
+        let (base, mask) = (material.base_color.unwrap(), material.opacity.unwrap());
+        assert_ne!(base, mask);
+        let cut = scene.textures[base]
+            .with_opacity(&scene.textures[mask])
+            .expect("mêmes dimensions");
+        assert!(
+            cut.level(0).as_chunks::<4>().0.iter().all(|p| p[3] == 0),
+            "masque noir : tout découpé"
+        );
     }
 
     #[test]

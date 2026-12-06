@@ -6,6 +6,10 @@
 # l'importeur les signale (rôles et formats), pour compléter la table.
 #
 # Ne jamais deviner : n'ajouter une entrée qu'après avoir vérifié le rendu.
+#
+# `mask` (facultatif) : rôle d'un masque d'opacité ; `mask_format` limite la
+# règle aux masques de ce format. La partie est alors découpée (pixels du
+# masque sous 50 % non dessinés).
 
 [default]
 role = "0xAD10F602"
@@ -14,7 +18,9 @@ source = "Practice Range 2.25 (shaders 0x21, 0x24…) et Soldier: 76 (0x2B, 0x2C
 [[shader]]
 shader = "0x22"
 role = "0x665648E9"
-source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié"
+mask = "0x43FD6D66"
+mask_format = "BC4"
+source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié. Masque : sur le mur des sprays (000000000AD2), le BC4 1024 au rôle 0x43FD6D66 est blanc exactement sur les vignettes de la planche de couleur ; sur le terrain, ce rôle est surtout en BC1 (autre usage), d'où la limite au BC4"
 
 [[shader]]
 shader = "0x26"

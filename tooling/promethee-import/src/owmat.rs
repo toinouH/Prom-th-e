@@ -26,6 +26,9 @@ pub const DEFAULT_ROLES: &str = include_str!("../data/base-color-roles.toml");
 pub struct ColorRoles {
     pub default: u32,
     pub by_shader: std::collections::BTreeMap<u32, u32>,
+    /// Masque d'opacité par shader : rôle, et format exigé s'il y en a un
+    /// (« BC4 »…, comparé au format DDS de la texture).
+    pub masks: std::collections::BTreeMap<u32, (u32, Option<String>)>,
 }
 
 #[derive(serde::Deserialize)]
@@ -49,6 +52,8 @@ struct RoleEntry {
 struct ShaderEntry {
     shader: String,
     role: String,
+    mask: Option<String>,
+    mask_format: Option<String>,
     #[allow(dead_code, reason = "documentation dans le fichier")]
     source: Option<String>,
 }
@@ -68,6 +73,7 @@ impl ColorRoles {
         let default = number(&file.default.role)
             .ok_or(format!("rôle « {} » illisible", file.default.role))?;
         let mut by_shader = std::collections::BTreeMap::new();
+        let mut masks = std::collections::BTreeMap::new();
         for entry in file.shader {
             let shader =
                 number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
@@ -75,8 +81,22 @@ impl ColorRoles {
             if by_shader.insert(shader, role).is_some() {
                 return Err(format!("shader 0x{shader:X} présent deux fois"));
             }
+            match (entry.mask, entry.mask_format) {
+                (Some(mask), format) => {
+                    let mask = number(&mask).ok_or(format!("masque « {mask} » illisible"))?;
+                    masks.insert(shader, (mask, format));
+                }
+                (None, Some(_)) => {
+                    return Err(format!("shader 0x{shader:X} : mask_format sans mask"));
+                }
+                (None, None) => {}
+            }
         }
-        Ok(Self { default, by_shader })
+        Ok(Self {
+            default,
+            by_shader,
+            masks,
+        })
     }
 
     /// Table livrée avec l'outil.
@@ -104,6 +124,16 @@ pub struct Material {
 }
 
 impl Material {
+    /// Masque d'opacité selon la table : chemin de la texture et format
+    /// exigé (à vérifier sur le fichier).
+    pub fn opacity<'a>(&'a self, roles: &'a ColorRoles) -> Option<(&'a str, Option<&'a str>)> {
+        let (wanted, format) = roles.masks.get(&self.shader)?;
+        self.textures
+            .iter()
+            .find(|(_, role)| role == wanted)
+            .map(|(path, _)| (path.as_str(), format.as_deref()))
+    }
+
     /// Texture de couleur de base : rôle propre au shader s'il est dans la
     /// table, sinon rôle par défaut.
     pub fn base_color(&self, roles: &ColorRoles) -> Option<&str> {
@@ -287,6 +317,10 @@ mod tests {
         let roles = ColorRoles::builtin();
         assert_eq!(roles.default, ROLE_BASE_COLOR);
         assert_eq!(roles.by_shader.get(&0x33), Some(&0x49E5_C1E3));
+        assert_eq!(
+            roles.masks.get(&0x22),
+            Some(&(0x43FD_6D66, Some("BC4".to_owned())))
+        );
         assert!(ColorRoles::parse("[default]\nrole = \"zz\"").is_err());
         let twice = "[default]\nrole = \"1\"\n[[shader]]\nshader = \"2\"\nrole = \"3\"\n\
                      [[shader]]\nshader = \"2\"\nrole = \"4\"";

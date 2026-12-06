@@ -226,36 +226,33 @@ impl TextureData {
             return self.clone();
         }
         let base = self.decompressed();
-        let full = 32 - base.width.max(base.height).leading_zeros();
-        let mut data = base.level(0).to_vec();
-        let mut previous = data.clone();
-        for level in 1..full {
-            let (pw, ph) = base.level_extent(level - 1);
-            let (w, h) = base.level_extent(level);
-            let mut next = Vec::with_capacity((w * h * 4) as usize);
-            for y in 0..h {
-                for x in 0..w {
-                    for channel in 0..4 {
-                        let mut sum = 0u32;
-                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                            let sx = (x * 2 + dx).min(pw - 1);
-                            let sy = (y * 2 + dy).min(ph - 1);
-                            sum += u32::from(previous[((sy * pw + sx) * 4 + channel) as usize]);
-                        }
-                        next.push((sum / 4) as u8);
-                    }
-                }
-            }
-            data.extend_from_slice(&next);
-            previous = next;
+        rgba8_with_mips(base.format, base.width, base.height, base.level(0).to_vec())
+    }
+
+    /// Texture de couleur dont l'alpha vient du premier canal de `mask`
+    /// (masque d'opacité : décalques, autocollants), en RGBA8 avec une
+    /// chaîne de mipmaps complète. `None` si les tailles diffèrent.
+    pub fn with_opacity(&self, mask: &Self) -> Option<Self> {
+        if (self.width, self.height) != (mask.width, mask.height) {
+            return None;
         }
-        Self {
-            format: base.format,
-            width: base.width,
-            height: base.height,
-            mips: full,
-            data,
+        let colour = self.decompressed();
+        let alpha = mask.decompressed();
+        let mut level = colour.level(0).to_vec();
+        for (pixel, a) in level
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(alpha.level(0).as_chunks::<4>().0)
+        {
+            pixel[3] = a[0];
         }
+        Some(rgba8_with_mips(
+            colour.format,
+            colour.width,
+            colour.height,
+            level,
+        ))
     }
 
     /// Texture réduite : les `drop` premiers niveaux sont retirés et au plus
@@ -275,6 +272,42 @@ impl TextureData {
             mips,
             data,
         }
+    }
+}
+
+/// Texture RGBA8 (`format`) avec sa chaîne de mipmaps complète, calculée
+/// par moyenne 2 × 2 depuis le niveau 0.
+fn rgba8_with_mips(format: Format, width: u32, height: u32, level0: Vec<u8>) -> TextureData {
+    let full = 32 - width.max(height).leading_zeros();
+    let extent = |level: u32| ((width >> level).max(1), (height >> level).max(1));
+    let mut data = level0.clone();
+    let mut previous = level0;
+    for level in 1..full {
+        let (pw, ph) = extent(level - 1);
+        let (w, h) = extent(level);
+        let mut next = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                for channel in 0..4 {
+                    let mut sum = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (x * 2 + dx).min(pw - 1);
+                        let sy = (y * 2 + dy).min(ph - 1);
+                        sum += u32::from(previous[((sy * pw + sx) * 4 + channel) as usize]);
+                    }
+                    next.push((sum / 4) as u8);
+                }
+            }
+        }
+        data.extend_from_slice(&next);
+        previous = next;
+    }
+    TextureData {
+        format,
+        width,
+        height,
+        mips: full,
+        data,
     }
 }
 
@@ -411,6 +444,19 @@ mod tests {
         assert_eq!(completed.mips, 5);
         assert!(completed.has_mip_chain());
         assert_eq!(completed.level(4), &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn opacity_comes_from_the_mask() {
+        let colour = TextureData::from_dds(&solid_dds(Format::Bc1Srgb, 8, [255, 0, 0])).unwrap();
+        let mask = TextureData::from_dds(&solid_dds(Format::Rgba8, 8, [64, 0, 0])).unwrap();
+        let combined = colour.with_opacity(&mask).unwrap();
+        assert_eq!(combined.format, Format::Rgba8Srgb);
+        assert_eq!(combined.mips, 4);
+        assert_eq!(&combined.level(0)[..4], &[255, 0, 0, 64]);
+        assert_eq!(combined.level(3), &[255, 0, 0, 64]);
+        let small = TextureData::from_dds(&solid_dds(Format::Rgba8, 4, [0, 0, 0])).unwrap();
+        assert!(colour.with_opacity(&small).is_none());
     }
 
     #[test]

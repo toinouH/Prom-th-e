@@ -240,6 +240,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                 materials: Some(Arc::from([PartMaterial {
                     color,
                     base_color,
+                    cutout: false,
                     hidden: false,
                     overlay: false,
                 }])),
@@ -298,6 +299,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
         Some(Arc::from([PartMaterial {
             color: [1.0; 3],
             base_color: texture(rgb),
+            cutout: false,
             hidden: false,
             overlay,
         }]))
@@ -361,6 +363,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
             base_color: Some(Arc::new(
                 TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS"),
             )),
+            cutout: false,
             hidden: false,
             overlay: false,
         }]))
@@ -432,6 +435,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
         materials: Some(Arc::from([PartMaterial {
             color: [1.0; 3],
             base_color: Some(base_color.clone()),
+            cutout: false,
             hidden,
             overlay: false,
         }])),
@@ -471,6 +475,77 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
 
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans
 /// le triangle de démonstration.
+/// Décalque découpé : un carré vert dont le masque n'ouvre que la moitié
+/// gauche, devant un grand carré rouge. À gauche on voit le vert, à droite
+/// le rouge derrière (et non du noir).
+#[test]
+fn bevy_pass_cuts_out_decals_by_texture_alpha() {
+    let side = 16u32;
+    let mut level = Vec::new();
+    for _y in 0..side {
+        for x in 0..side {
+            level.extend_from_slice(&[0, 255, 0, if x < side / 2 { 255 } else { 0 }]);
+        }
+    }
+    let decal = Arc::new(TextureData {
+        format: Format::Rgba8Srgb,
+        width: side,
+        height: side,
+        mips: 1,
+        data: level,
+    });
+    let red = Arc::new(
+        TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, [255, 0, 0])).expect("DDS de test"),
+    );
+    let mesh = Arc::new(textured_quad());
+    let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        mesh: mesh.clone(),
+        transform,
+        materials: Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(base_color.clone()),
+            cutout,
+            hidden: false,
+            overlay: false,
+        }])),
+    };
+    let scene = ModelScene {
+        instances: vec![
+            instance(
+                &red,
+                false,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0))
+                    * Mat4::from_scale(Vec3::splat(4.0)),
+            ),
+            instance(&decal, true, Mat4::from_scale(Vec3::splat(2.0))),
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "decalque-decoupe") else {
+        return;
+    };
+    // Le carré de 2 m couvre ±1 m, soit ±0,46 de la demi-largeur visible.
+    let half = 6.0 * 20f32.to_radians().tan();
+    let at = |x: f32| {
+        let u = x / half * 0.5 + 0.5;
+        pixel(&pixels, (u * SIZE as f32) as u32, SIZE / 2)
+    };
+    let (left, right) = (at(-0.5), at(0.5));
+    eprintln!("gauche {left:?}, droite {right:?}");
+    assert!(
+        left[1] > 2 * left[0].max(left[2]),
+        "gauche verte : {left:?}"
+    );
+    assert!(
+        right[0] > 2 * right[1].max(right[2]),
+        "droite rouge (découpée) : {right:?}"
+    );
+}
+
 fn assert_standing_figure(pixels: &[[u8; 4]]) {
     let filled = |x: u32, y: u32| !is_black(pixel(pixels, x, y));
     let middle = SIZE / 2;

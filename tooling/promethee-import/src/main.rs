@@ -327,6 +327,38 @@ fn read_materials<'a>(
                         }
                     }
                 }
+                // Masque d'opacité (décalques), si la table en prévoit un
+                // pour ce shader et que le fichier a le format attendu.
+                if let Some((relative, format)) = material.opacity(roles())
+                    && let Some(mask) = locate(base, &material_path, relative)
+                {
+                    let path = base.join(&mask);
+                    let checked =
+                        std::fs::read(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                let texture = client_assets::texture::TextureData::from_dds(&bytes)
+                                    .map_err(|e| e.to_string())?;
+                                let found = format!("{:?}", texture.format);
+                                match format {
+                                    Some(wanted) if !found.eq_ignore_ascii_case(wanted) => {
+                                        Err(format!("format {found}, la table attend {wanted}"))
+                                    }
+                                    _ => Ok(bytes),
+                                }
+                            });
+                    match checked {
+                        Ok(bytes) => {
+                            assets.textures.insert(mask.clone(), bytes);
+                            assets.opacity.insert(material_path.clone(), mask);
+                        }
+                        // Format différent : autre usage du rôle, pas un masque.
+                        Err(error) if error.starts_with("format ") => {}
+                        Err(error) => bilan
+                            .problems
+                            .push(format!("masque ignoré : {} ({error})", path.display())),
+                    }
+                }
                 assets.base_colors.insert(material_path, texture);
             }
             Ok(Owmat::ModelLook(_)) => bilan.problems.push(format!(

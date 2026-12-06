@@ -298,29 +298,48 @@ impl MapScene {
     pub fn new(scene: client_assets::model::SceneModel, offset: f32, filter: &MapFilter) -> Self {
         let meshes: Vec<Arc<ModelMesh>> = scene.meshes.into_iter().map(Arc::new).collect();
         let textures: Vec<Arc<client_assets::texture::TextureData>> =
-            scene.textures.into_iter().map(Arc::new).collect();
+            scene.textures.iter().cloned().map(Arc::new).collect();
+        // Couleur de chaque matériau ; découpée par son masque d'opacité
+        // s'il en a un (décalques), une seule fois par matériau.
+        let colors: Vec<Option<(Arc<client_assets::texture::TextureData>, bool)>> = scene
+            .materials
+            .iter()
+            .map(|material| {
+                let base = material.base_color?;
+                let cut = material
+                    .opacity
+                    .and_then(|mask| scene.textures[base].with_opacity(&scene.textures[mask]));
+                Some(match cut {
+                    Some(cut) => (Arc::new(cut), true),
+                    None => (textures[base].clone(), false),
+                })
+            })
+            .collect();
         // Partie sans matériau : gris neutre ; avec texture : blanc × texture.
-        let material = |index: Option<usize>| match index.and_then(|i| scene.materials.get(i)) {
-            Some(material) => PartMaterial {
-                color: if material.base_color.is_some() {
-                    [1.0; 3]
-                } else {
-                    [0.8; 3]
+        let material =
+            |index: Option<usize>| match index.and_then(|i| Some((i, scene.materials.get(i)?))) {
+                Some((i, material)) => PartMaterial {
+                    color: if material.base_color.is_some() {
+                        [1.0; 3]
+                    } else {
+                        [0.8; 3]
+                    },
+                    base_color: colors[i].as_ref().map(|(t, _)| t.clone()),
+                    cutout: colors[i].as_ref().is_some_and(|(_, cut)| *cut),
+                    hidden: (filter.untextured && material.base_color.is_none())
+                        || material.shader.is_some_and(|s| filter.shaders.contains(&s)),
+                    overlay: material
+                        .shader
+                        .is_some_and(|s| filter.overlays.contains(&s)),
                 },
-                base_color: material.base_color.map(|t| textures[t].clone()),
-                hidden: (filter.untextured && material.base_color.is_none())
-                    || material.shader.is_some_and(|s| filter.shaders.contains(&s)),
-                overlay: material
-                    .shader
-                    .is_some_and(|s| filter.overlays.contains(&s)),
-            },
-            None => PartMaterial {
-                color: [0.8; 3],
-                base_color: None,
-                hidden: false,
-                overlay: false,
-            },
-        };
+                None => PartMaterial {
+                    color: [0.8; 3],
+                    base_color: None,
+                    cutout: false,
+                    hidden: false,
+                    overlay: false,
+                },
+            };
         let looks: Vec<(Arc<ModelMesh>, Arc<[PartMaterial]>)> = scene
             .looks
             .iter()
@@ -397,6 +416,7 @@ impl HeroModel {
                 .map(|texture| PartMaterial {
                     color: [1.0; 3],
                     base_color: texture.map(Arc::new),
+                    cutout: false,
                     hidden: false,
                     overlay: false,
                 })
@@ -895,6 +915,7 @@ mod pick_tests {
             materials: vec![SceneMaterial {
                 name: "Materials/peinture.owmat".into(),
                 base_color: None,
+                opacity: None,
                 shader: Some(0x21),
             }],
             instances: vec![

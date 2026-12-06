@@ -136,6 +136,7 @@ DataTool ne nomme pas les rôles. Ceux établis sur un export de la 2.25 (742 ma
 | `0x28AC4354`, `0x220BF945` | BC1 sRGB, BC5 | seconde couche couleur et normales (shader `0x24`) |
 | `0x665648E9` | BC1 sRGB, BC7 sRGB | couleur de base du shader `0x22` (sol, terrain) |
 | `0x218568E4`, `0xE03234D0` | BC5, BC4 | normales et masque du shader `0x22` |
+| `0x43FD6D66` | BC4 (décalques), BC1 (terrain) | en BC4 sur le shader `0x22` : masque d'opacité des décalques (vérifié sur le mur des sprays du champ de tir : blanc exactement sur les vignettes) |
 
 Le rôle de la couleur de base dépend du shader. La table [`data/base-color-roles.toml`](data/base-color-roles.toml) le donne par shader, avec la source de chaque entrée, et un rôle par défaut (`0xAD10F602`). Rien n'est deviné : un matériau dont le shader n'a pas d'entrée et qui n'a pas le rôle par défaut reste sans texture. L'importeur liste alors, pour chaque shader concerné, les rôles et formats de ses textures, de quoi compléter la table après vérification du rendu. `--roles <fichier>` remplace la table livrée.
 
@@ -147,6 +148,7 @@ L'en-tête d'un `.owmdl` donne le chemin de son premier model look, relatif au d
 
 - La géométrie de chaque modèle est écrite une seule fois. Il y a un maillage glTF par couple (modèle, model look), dont les primitives partagent ces accesseurs et ne diffèrent que par le matériau. Il y a un nœud par placement : la carte reste instanciée, comme dans le jeu.
 - Chaque matériau qui a une texture de couleur lisible devient un matériau glTF (`baseColorTexture`). La texture DDS est embarquée telle quelle : image `image/vnd-ms.dds` et extension [`MSFT_texture_dds`](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Vendor/MSFT_texture_dds). Le champ `source` de la texture pointe aussi vers le DDS, puisque le paquet n'a pas de PNG de repli.
+- Un matériau dont le shader a un masque d'opacité dans la table (`mask`, avec son format `mask_format`) et qui a cette texture au bon format embarque aussi le masque : `alphaMode` vaut `MASK` et `extras.owOpacityTexture` donne l'index de la texture du masque (l'alpha ne vient pas de la texture de couleur, d'où cette extension maison). Le client combine couleur et masque une fois par matériau et ne dessine pas les pixels sous 50 %.
 - Un modèle, un model look, un matériau ou une texture manquants ou illisibles sont signalés ; la partie concernée reste en couleur unie et l'import continue.
 - La géométrie de collision est tirée du `.glb` produit : tous les triangles de toutes les instances, dans le repère de la carte, avec les sommets identiques fusionnés. Elle est écrite dans `collision.bin` du paquet (format `PCOL`, décrit dans `crates/sim/src/collision.rs`). Le client et les serveurs reconstruisent la même hiérarchie de boîtes au chargement.
 - Pas encore de normales ni de lumières.

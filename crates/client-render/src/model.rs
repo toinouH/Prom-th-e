@@ -56,6 +56,9 @@ pub struct PartMaterial {
     pub base_color: Option<Arc<TextureData>>,
     /// Partie non dessinée (matériau pas encore pris en charge).
     pub hidden: bool,
+    /// Découpée selon l'alpha de sa texture (décalques) : les pixels sous
+    /// 50 % ne sont pas dessinés.
+    pub cutout: bool,
     /// Couche posée sur une autre surface (terrain, marquages) : dessinée
     /// après les surfaces opaques, mélangée selon l'alpha des sommets,
     /// légèrement avancée et sans écrire la profondeur. Évite que les deux
@@ -221,9 +224,13 @@ struct GpuMesh {
     parts: Vec<std::ops::Range<u32>>,
 }
 
-/// Taille d'une instance : une matrice 4×4 de `f32`, puis la couleur (rgb)
-/// et la couche de texture (a).
-const INSTANCE_SIZE: u64 = 80;
+/// Taille d'une instance : une matrice 4×4 de `f32`, la couleur (rgb) et la
+/// couche de texture (a), puis les options (seuil de découpe, 3 réservés).
+const INSTANCE_SIZE: u64 = 96;
+/// Flottants par instance.
+const INSTANCE_FLOATS: usize = INSTANCE_SIZE as usize / 4;
+/// Seuil de découpe des parties `cutout`.
+const CUTOFF: f32 = 0.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ModelKey {
@@ -345,12 +352,12 @@ impl SpecializedRenderPipeline for ModelPipeline {
                     VertexBufferLayout {
                         array_stride: INSTANCE_SIZE,
                         step_mode: VertexStepMode::Instance,
-                        // Matrice (4 colonnes) puis matériau (rgb + couche).
-                        attributes: (0..5)
+                        // Matrice (4 colonnes), matériau (rgb + couche), options.
+                        attributes: (0..6)
                             .map(|column| VertexAttribute {
                                 format: VertexFormat::Float32x4,
                                 offset: u64::from(column) * 16,
-                                shader_location: 4 + column,
+                                shader_location: if column < 5 { 4 + column } else { 10 },
                             })
                             .collect(),
                     },
@@ -470,9 +477,10 @@ fn upload_scene(
     // Instances regroupées par (tableau, maillage, partie) : un appel de
     // dessin par groupe, un changement de tableau aussi rare que possible.
     // Les couches superposées viennent après les surfaces opaques.
-    let mut groups: BTreeMap<(bool, usize, usize, usize), Vec<[f32; 20]>> = BTreeMap::new();
+    let mut groups: BTreeMap<(bool, usize, usize, usize), Vec<[f32; INSTANCE_FLOATS]>> =
+        BTreeMap::new();
     for instance in &scene.instances {
-        let mut record = [0f32; 20];
+        let mut record = [0f32; INSTANCE_FLOATS];
         record[..16].copy_from_slice(&instance.transform.to_cols_array());
         for part in 0..instance.mesh.parts.len() {
             let material = instance
@@ -488,6 +496,11 @@ fn upload_scene(
                 .map_or(arrays.white, |texture| arrays.slot(texture));
             record[16..19].copy_from_slice(&color);
             record[19] = slot.layer as f32;
+            record[20] = if material.is_some_and(|m| m.cutout) {
+                CUTOFF
+            } else {
+                0.0
+            };
             let overlay = material.is_some_and(|m| m.overlay);
             groups
                 .entry((overlay, slot.array, key(&instance.mesh), part))
