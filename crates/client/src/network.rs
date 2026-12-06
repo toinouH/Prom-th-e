@@ -91,8 +91,9 @@ fn receive_events(
                     rtt_ms.map_or("?".to_owned(), |ms| format!("{ms} ms")),
                 );
             }
-            // Déplacements : bien trop fréquents pour le journal.
-            NetEvent::Game(GameEvent::EntityMoved { .. }) => {}
+            // Déplacements et état du joueur local (une fois par frame) :
+            // bien trop fréquents pour le journal.
+            NetEvent::Game(GameEvent::EntityMoved { .. } | GameEvent::LocalPlayer { .. }) => {}
             other => info!("réseau : {other:?}"),
         }
         if let Some(text) = describe(&event) {
