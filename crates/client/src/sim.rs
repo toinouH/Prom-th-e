@@ -376,6 +376,7 @@ impl MapScene {
                     base_color: colors[i].as_ref().map(|(t, _)| t.clone()),
                     cutout: colors[i].as_ref().is_some_and(|(_, cut)| *cut),
                     hidden: (filter.untextured && material.base_color.is_none())
+                        || (filter.volumes && material.volume != 0)
                         || material.shader.is_some_and(|s| filter.shaders.contains(&s)),
                     overlay: material
                         .shader
@@ -998,6 +999,12 @@ mod pick_tests {
 
     /// Deux carrés verticaux face à −Z, à 2 m et 5 m devant l'origine.
     fn wall_scene() -> MapScene {
+        MapScene::new(wall_model(0), 0.0, &MapFilter::default())
+    }
+
+    /// Les deux murs de [`wall_scene`], leur matériau avec les règles de
+    /// volume `volume`.
+    fn wall_model(volume: u8) -> SceneModel {
         let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let mesh = ModelMesh {
             vertices: corners
@@ -1017,7 +1024,7 @@ mod pick_tests {
             }],
             bounds: [[-1.0, -1.0, 0.0], [1.0, 1.0, 0.0]],
         };
-        let scene = SceneModel {
+        SceneModel {
             meshes: vec![mesh],
             looks: vec![Look {
                 name: "Models/mur.owmdl".into(),
@@ -1029,15 +1036,35 @@ mod pick_tests {
                 base_color: None,
                 opacity: None,
                 shader: Some(0x21),
-                volume: 0,
+                volume,
             }],
             instances: vec![
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0))),
             ],
             ..SceneModel::default()
-        };
-        MapScene::new(scene, 0.0, &MapFilter::default())
+        }
+    }
+
+    #[test]
+    fn collision_volumes_are_hidden_unless_asked() {
+        let rules = promethee_sim::collision::flags::PLAYER_ONLY;
+        let hidden = MapScene::new(
+            wall_model(rules),
+            0.0,
+            &MapFilter {
+                volumes: true,
+                ..MapFilter::default()
+            },
+        );
+        assert!(
+            hidden.instances[0].materials.as_ref().unwrap()[0].hidden,
+            "volume masqué"
+        );
+        assert_eq!(hidden.pick(Vec3::ZERO, Vec3::Z), None, "F1 le traverse");
+        let shown = MapScene::new(wall_model(rules), 0.0, &MapFilter::default());
+        let pick = shown.pick(Vec3::ZERO, Vec3::Z).expect("volume visé");
+        assert!(shown.describe(&pick).contains("Player Only"));
     }
 
     #[test]
