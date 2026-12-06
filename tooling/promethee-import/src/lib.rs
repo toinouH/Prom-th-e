@@ -11,5 +11,6 @@ pub mod owmat;
 pub mod owmdl;
 mod reader;
 pub mod to_gltf;
+pub mod volumes;
 
 pub use reader::ReadError;

@@ -13,14 +13,30 @@
 //! | Champ | Type |
 //! | --- | --- |
 //! | magie | `b"PCOL"` |
-//! | version | `u32` = 1 |
+//! | version | `u32` = 2 |
 //! | sommets | `u32` |
 //! | triangles | `u32` |
 //! | positions | `[f32; 3]` × sommets |
 //! | indices | `[u32; 3]` × triangles |
+//! | règles | `u8` × triangles (voir [`flags`]) |
+//!
+//! La version 1, sans règles, est encore lue (toutes les règles à 0).
 
 /// Version du format de fichier.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+
+/// Règles d'un triangle, venues des volumes de collision du jeu (surfaces
+/// invisibles étiquetées « Player Only », « No Walk »…).
+pub mod flags {
+    /// On ne peut pas s'y tenir debout, quelle que soit la pente : on glisse.
+    pub const NO_WALK: u8 = 1;
+    /// Ne bloque que les joueurs (les tirs passent). Pas encore utilisé.
+    pub const PLAYER_ONLY: u8 = 2;
+    /// Le grappin ne s'y accroche pas. Pas encore utilisé.
+    pub const NO_GRAPPLE: u8 = 4;
+    /// Toutes les règles connues.
+    pub const ALL: u8 = NO_WALK | PLAYER_ONLY | NO_GRAPPLE;
+}
 /// Garde-fous contre un fichier corrompu.
 pub const MAX_VERTICES: usize = 16_000_000;
 pub const MAX_TRIANGLES: usize = 16_000_000;
@@ -121,6 +137,8 @@ impl std::error::Error for CollisionError {}
 pub struct CollisionMesh {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
+    /// Règles de chaque triangle ([`flags`]).
+    flags: Vec<u8>,
     /// Triangles réordonnés par feuille.
     order: Vec<u32>,
     nodes: Vec<Node>,
@@ -130,17 +148,28 @@ impl CollisionMesh {
     /// Construit la hiérarchie. Les triangles dégénérés (aire nulle) ou qui
     /// citent un sommet absent sont ignorés.
     pub fn new(vertices: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> Self {
-        let triangles: Vec<[u32; 3]> = triangles
+        let flags = vec![0; triangles.len()];
+        Self::with_flags(vertices, triangles, flags)
+    }
+
+    /// Comme [`CollisionMesh::new`], avec les règles de chaque triangle
+    /// (`flags[i]` pour `triangles[i]` ; manquantes : 0, bits inconnus
+    /// ignorés).
+    pub fn with_flags(vertices: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>, flags: Vec<u8>) -> Self {
+        let (triangles, flags): (Vec<[u32; 3]>, Vec<u8>) = triangles
             .into_iter()
-            .filter(|t| t.iter().all(|i| (*i as usize) < vertices.len()))
-            .filter(|t| {
+            .zip(flags.into_iter().chain(std::iter::repeat(0)))
+            .filter(|(t, _)| t.iter().all(|i| (*i as usize) < vertices.len()))
+            .filter(|(t, _)| {
                 let [a, b, c] = t.map(|i| vertices[i as usize]);
                 length(cross(sub(b, a), sub(c, a))) > 1e-12
             })
-            .collect();
+            .map(|(t, f)| (t, f & flags::ALL))
+            .unzip();
         let mut mesh = Self {
             vertices,
             triangles,
+            flags,
             order: Vec::new(),
             nodes: Vec::new(),
         };
@@ -154,6 +183,18 @@ impl CollisionMesh {
 
     pub fn triangles(&self) -> &[[u32; 3]] {
         &self.triangles
+    }
+
+    /// Règles de chaque triangle, dans l'ordre de [`CollisionMesh::triangles`].
+    pub fn flags(&self) -> &[u8] {
+        &self.flags
+    }
+
+    /// Peut-on se tenir debout là où le rayon a touché : pente assez douce
+    /// (`min_up` : composante verticale minimale de la normale) et pas de
+    /// règle [`flags::NO_WALK`].
+    pub fn walkable(&self, hit: &RayHit, min_up: f32) -> bool {
+        hit.normal[1] >= min_up && self.flags[hit.triangle as usize] & flags::NO_WALK == 0
     }
 
     /// Boîte englobante de toute la géométrie.
@@ -179,7 +220,7 @@ impl CollisionMesh {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(16 + self.vertices.len() * 12 + self.triangles.len() * 12);
+        let mut out = Vec::with_capacity(16 + self.vertices.len() * 12 + self.triangles.len() * 13);
         out.extend_from_slice(b"PCOL");
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         out.extend_from_slice(&(self.vertices.len() as u32).to_le_bytes());
@@ -194,6 +235,7 @@ impl CollisionMesh {
                 out.extend_from_slice(&i.to_le_bytes());
             }
         }
+        out.extend_from_slice(&self.flags);
         out
     }
 
@@ -203,14 +245,15 @@ impl CollisionMesh {
         }
         let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().expect("4 octets"));
         let version = word(4);
-        if version != FORMAT_VERSION {
+        if !(1..=FORMAT_VERSION).contains(&version) {
             return Err(CollisionError::Version(version));
         }
         let (vertices, triangles) = (word(8) as usize, word(12) as usize);
         if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
             return Err(CollisionError::TooLarge);
         }
-        if bytes.len() != 16 + vertices * 12 + triangles * 12 {
+        let flag_bytes = if version >= 2 { triangles } else { 0 };
+        if bytes.len() != 16 + vertices * 12 + triangles * 12 + flag_bytes {
             return Err(CollisionError::Truncated);
         }
         let float = |i: usize| f32::from_le_bytes(bytes[i..i + 4].try_into().expect("4 octets"));
@@ -230,7 +273,9 @@ impl CollisionMesh {
             }
             indices.push(tri);
         }
-        Ok(Self::new(positions, indices))
+        let start = base + triangles * 12;
+        let flags = bytes[start..start + flag_bytes].to_vec();
+        Ok(Self::with_flags(positions, indices, flags))
     }
 
     fn corners(&self, triangle: u32) -> [[f32; 3]; 3] {
@@ -574,8 +619,8 @@ mod tests {
             CollisionError::Truncated
         );
         let mut bad = bytes.clone();
-        let last = bad.len() - 4;
-        bad[last..].copy_from_slice(&99u32.to_le_bytes());
+        let last = bad.len() - mesh.triangles().len() - 4;
+        bad[last..last + 4].copy_from_slice(&99u32.to_le_bytes());
         assert_eq!(
             CollisionMesh::from_bytes(&bad).unwrap_err(),
             CollisionError::BadIndex(99)
@@ -630,6 +675,30 @@ mod tests {
                 .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             assert_eq!(fast.map(|h| h.distance), slow.map(|s| s.0), "rayon {k}");
         }
+    }
+
+    #[test]
+    fn flags_round_trip_and_forbid_walking() {
+        let room = room();
+        let mesh = CollisionMesh::with_flags(
+            room.vertices().to_vec(),
+            room.triangles().to_vec(),
+            vec![flags::NO_WALK | flags::PLAYER_ONLY, 0, 0x80, 0],
+        );
+        assert_eq!(mesh.flags(), &[3, 0, 0, 0], "bits inconnus ignorés");
+        let back = CollisionMesh::from_bytes(&mesh.to_bytes()).unwrap();
+        assert_eq!(back.flags(), mesh.flags());
+        // Triangle 0 (règle NO_WALK) et triangle 1 (sans) du même sol plat.
+        let on = |x: f32, z: f32| mesh.raycast([x, 1.0, z], [0.0, -1.0, 0.0], 5.0).unwrap();
+        let (a, b) = (on(-2.0, 2.0), on(2.0, -2.0));
+        assert_eq!((a.triangle, b.triangle), (0, 1));
+        assert!(!mesh.walkable(&a, 0.7));
+        assert!(mesh.walkable(&b, 0.7));
+        // Version 1 (sans règles) toujours lue.
+        let mut v1 = room.to_bytes();
+        v1.truncate(v1.len() - room.triangles().len());
+        v1[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(CollisionMesh::from_bytes(&v1).unwrap().flags(), &[0; 4]);
     }
 
     #[test]

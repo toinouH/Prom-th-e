@@ -30,6 +30,13 @@ fn roles() -> &'static promethee_import::owmat::ColorRoles {
     ROLES.get_or_init(promethee_import::owmat::ColorRoles::builtin)
 }
 
+/// Volumes de collision connus (`data/collision-volumes.toml`).
+fn volumes() -> &'static promethee_import::volumes::Volumes {
+    static VOLUMES: std::sync::OnceLock<promethee_import::volumes::Volumes> =
+        std::sync::OnceLock::new();
+    VOLUMES.get_or_init(promethee_import::volumes::Volumes::builtin)
+}
+
 enum Output {
     Package {
         kind: PackageKind,
@@ -147,6 +154,12 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
         report.textures,
         report.untextured_parts
     );
+    if materials.volumes > 0 {
+        println!(
+            "  volumes de collision : {} matériau(x) reconnu(s) (invisibles en jeu, gardés dans la collision avec leurs règles)",
+            materials.volumes
+        );
+    }
     for problem in materials.problems.iter().take(5) {
         println!("  {problem}");
     }
@@ -211,6 +224,8 @@ fn locate(base: &std::path::Path, from: &str, relative: &str) -> Option<String> 
 struct MaterialsRead {
     looks: usize,
     materials: usize,
+    /// Matériaux de volumes de collision (surfaces invisibles).
+    volumes: usize,
     problems: Vec<String>,
     /// Shaders sans rôle de couleur trouvé : nombre de matériaux, et les
     /// rôles de leurs textures avec leur format (pour compléter la table).
@@ -305,6 +320,12 @@ fn read_materials<'a>(
                     }
                     continue;
                 };
+                // Volume de collision (surface invisible en jeu) ?
+                let rules = volumes().rules(&texture);
+                if rules != 0 {
+                    assets.volumes.insert(material_path.clone(), rules);
+                    bilan.volumes += 1;
+                }
                 if !assets.textures.contains_key(&texture) {
                     let path = base.join(&texture);
                     let checked =

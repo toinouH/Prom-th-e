@@ -522,6 +522,9 @@ pub struct MapAssets {
     pub shaders: std::collections::HashMap<String, u32>,
     /// Matériau → chemin de son masque d'opacité (décalques).
     pub opacity: std::collections::HashMap<String, String>,
+    /// Matériau → règles de collision d'un volume invisible
+    /// (`promethee_sim::collision::flags`).
+    pub volumes: std::collections::HashMap<String, u8>,
     /// Matériau → chemin de sa texture de couleur, s'il en a une lisible.
     pub base_colors: std::collections::HashMap<String, String>,
     /// Textures DDS, par chemin (vérifiées).
@@ -565,6 +568,10 @@ impl<'a> MaterialWriter<'a> {
             "pbrMetallicRoughness": pbr,
             "extras": { "owShader": shader },
         });
+        if let Some(rules) = assets.volumes.get(path) {
+            // Volume de collision : invisible en jeu, règles pour la collision.
+            material["extras"]["owVolume"] = json!(rules);
+        }
         if let Some(mask) = mask {
             // Alpha d'un masque à part (pas celui de la texture de couleur) :
             // noté en extras, lu par le chargeur de Prométhée.
@@ -743,6 +750,7 @@ mod map_tests {
             .into(),
             shaders: [("Materials/red.owmat".to_owned(), 0x21)].into(),
             opacity: Default::default(),
+            volumes: Default::default(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),
                 "Textures/red.dds".to_owned(),
@@ -784,6 +792,26 @@ mod map_tests {
             cut.level(0).as_chunks::<4>().0.iter().all(|p| p[3] == 0),
             "masque noir : tout découpé"
         );
+    }
+
+    #[test]
+    fn collision_volumes_keep_their_rules() {
+        use promethee_sim::collision::flags;
+        let (map, mut assets) = mini_map();
+        let rules = flags::NO_WALK | flags::PLAYER_ONLY;
+        assets.volumes.insert("Materials/red.owmat".into(), rules);
+        let (glb, _) = map_to_glb(&map, &assets);
+        let scene = client_assets::model::load_glb_scene(&glb).expect("scène lisible");
+        assert_eq!(scene.materials[0].volume, rules);
+        let collision = map_collision(&glb).unwrap();
+        // Placement « red » : règles ; placement « plain » : aucune.
+        let per_model = collision.triangles().len() / 2;
+        let marked = collision.flags().iter().filter(|f| **f == rules).count();
+        assert_eq!(marked, per_model, "{:?}", collision.flags());
+        assert_eq!(collision.flags().len() - marked, per_model);
+        let back =
+            promethee_sim::collision::CollisionMesh::from_bytes(&collision.to_bytes()).unwrap();
+        assert_eq!(back.flags(), collision.flags());
     }
 
     #[test]
@@ -890,8 +918,10 @@ pub fn map_collision(glb: &[u8]) -> Result<promethee_sim::collision::CollisionMe
     let mut vertices: Vec<[f32; 3]> = Vec::new();
     let mut index_of: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
     let mut triangles = Vec::new();
+    let mut flags = Vec::new();
     for (look, transform) in &scene.instances {
-        let mesh = &scene.meshes[scene.looks[*look].mesh];
+        let look = &scene.looks[*look];
+        let mesh = &scene.meshes[look.mesh];
         let world: Vec<u32> = mesh
             .vertices
             .iter()
@@ -905,11 +935,24 @@ pub fn map_collision(glb: &[u8]) -> Result<promethee_sim::collision::CollisionMe
                 })
             })
             .collect();
-        for t in mesh.indices.as_chunks::<3>().0 {
-            triangles.push(t.map(|i| world[i as usize]));
+        for (part, range) in mesh.parts.iter().enumerate() {
+            // Règles des volumes de collision, par matériau.
+            let rules = look
+                .materials
+                .get(part)
+                .copied()
+                .flatten()
+                .and_then(|m| scene.materials.get(m))
+                .map_or(0, |m| m.volume);
+            let first = range.first_index as usize;
+            let indices = &mesh.indices[first..first + range.index_count as usize];
+            for t in indices.as_chunks::<3>().0 {
+                triangles.push(t.map(|i| world[i as usize]));
+                flags.push(rules);
+            }
         }
     }
-    Ok(promethee_sim::collision::CollisionMesh::new(
-        vertices, triangles,
+    Ok(promethee_sim::collision::CollisionMesh::with_flags(
+        vertices, triangles, flags,
     ))
 }

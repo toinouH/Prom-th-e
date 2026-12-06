@@ -188,6 +188,9 @@ pub struct SceneMaterial {
     pub opacity: Option<usize>,
     /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
     pub shader: Option<u32>,
+    /// Règles d'un volume de collision (`extras.owVolume`, bits de
+    /// `promethee_sim::collision::flags`) : surface invisible en jeu. 0 sinon.
+    pub volume: u8,
 }
 
 /// Une géométrie habillée : un maillage glTF.
@@ -404,11 +407,17 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .as_ref()
             .and_then(|extras| extras.get("owShader")?.as_u64())
             .and_then(|shader| u32::try_from(shader).ok());
+        let volume = extras
+            .as_ref()
+            .and_then(|extras| extras.get("owVolume")?.as_u64())
+            .and_then(|rules| u8::try_from(rules).ok())
+            .unwrap_or(0);
         scene.materials.push(SceneMaterial {
             name: material.name().unwrap_or("").to_owned(),
             base_color,
             opacity,
             shader,
+            volume,
         });
     }
 

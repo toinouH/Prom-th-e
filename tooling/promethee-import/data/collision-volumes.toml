@@ -1,0 +1,22 @@
+# Volumes de collision du jeu : surfaces invisibles en jeu, mais visibles
+# dans l'export avec une texture d'étiquettes (« Player Only », « No Walk »…).
+# Elles sont reconnues à leur texture de couleur (nom du fichier DDS, index
+# hexadécimal), masquées à l'affichage et gardées dans la collision avec
+# leurs règles :
+#
+# - `no_walk` : on ne s'y tient pas debout, on glisse ;
+# - `player_only` : ne bloque que les joueurs (les tirs passent) ;
+# - `no_grapple` : le grappin ne s'y accroche pas.
+#
+# Les règles sont celles écrites sur la texture. N'ajouter une entrée
+# qu'après avoir lu la texture.
+
+[[volume]]
+texture = "0x1B8D"
+rules = ["player_only", "no_walk", "no_grapple"]
+source = "Practice Range 2.25 : modèle 00000000078C, model look 0000000010D2 (24 placements) ; damier vert et violet « Player Only / No Walk / No Grapple »"
+
+[[volume]]
+texture = "0x1BA4"
+rules = ["player_only"]
+source = "Practice Range 2.25 : modèle 00000000078C, model look 0000000006B7 (11 placements, murs invisibles) ; damier bleu et rouge « Player Only »"

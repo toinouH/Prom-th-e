@@ -35,6 +35,11 @@ pub const STEP_HEIGHT: f32 = 0.45;
 /// Une surface dont la normale a une composante verticale au moins égale
 /// est un sol (pente de 45° au plus).
 pub const WALKABLE: f32 = 0.7;
+/// Vitesse verticale maximale d'une glissade (m/s).
+pub const MAX_SLIDE: f32 = 20.0;
+/// Marge sous la hauteur des pieds où une surface « No Walk » est encore
+/// considérée sous eux (arrondis de la glissade).
+const SLIDE_TOLERANCE: f32 = 0.05;
 /// Distance sous les pieds à laquelle un joueur au sol reste collé au sol
 /// (descente de marches et de pentes sans décoller).
 pub const SNAP: f32 = 0.3;
@@ -229,22 +234,61 @@ pub fn step_in(
         // peu, au sol, pour coller aux descentes).
         let reach = STEP_HEIGHT - fall + if state.grounded { SNAP } else { 0.0 };
         let from = [px, py + STEP_HEIGHT, pz];
-        let ground = world
-            .raycast(from, [0.0, -1.0, 0.0], reach)
-            .filter(|hit| hit.normal[1] >= WALKABLE);
-        match ground {
-            Some(hit) => {
+        match world.raycast(from, [0.0, -1.0, 0.0], reach) {
+            Some(hit) if world.walkable(&hit, WALKABLE) => {
                 next.position[1] = py + STEP_HEIGHT - hit.distance;
                 next.velocity[1] = 0.0;
                 next.grounded = true;
             }
-            None => {
+            // Surface où l'on ne tient pas (règle « No Walk »), sous les
+            // pieds : on glisse dessus au lieu de la traverser. Les pentes
+            // trop raides restent à la chute et à la poussée des murs.
+            Some(hit)
+                if hit.distance >= STEP_HEIGHT - SLIDE_TOLERANCE
+                    && world.flags()[hit.triangle as usize] & collision::flags::NO_WALK != 0 =>
+            {
+                slide(world, &mut next, hit, py + STEP_HEIGHT - hit.distance, dt);
+            }
+            _ => {
                 next.position[1] = py + fall;
                 next.grounded = false;
             }
         }
     }
     next
+}
+
+/// Glissade sur une surface où l'on ne tient pas, posée à la hauteur
+/// `surface` : la gravité projetée sur son plan accélère le joueur vers le
+/// bas de la pente. `velocity[1]` porte la vitesse verticale de la
+/// glissade d'un pas à l'autre ; la part horizontale en découle.
+fn slide(
+    world: &collision::CollisionMesh,
+    next: &mut PlayerState,
+    hit: collision::RayHit,
+    surface: f32,
+    dt: f32,
+) {
+    let [nx, ny, nz] = hit.normal;
+    let tilt = 1.0 - ny * ny;
+    next.grounded = false;
+    if tilt < 1e-4 {
+        // Presque à plat : rien ne fait glisser, on reste posé.
+        next.position[1] = surface;
+        next.velocity[1] = 0.0;
+        return;
+    }
+    // Gravité projetée : composante verticale −G·(1 − ny²).
+    let vy = (next.velocity[1].min(0.0) - GRAVITY * tilt * dt).max(-MAX_SLIDE);
+    let along = -vy * ny / tilt;
+    let (dx, dz) = (along * nx * dt, along * nz * dt);
+    next.position[0] += dx;
+    next.position[2] += dz;
+    push_out_of_walls(world, &mut next.position);
+    // Hauteur de la surface au point de départ : plus bas sur la pente, elle
+    // est retrouvée au pas suivant par le rayon vers le sol.
+    next.position[1] = surface;
+    next.velocity[1] = vy;
 }
 
 /// Vol libre (bac à sable hors ligne, pour se placer sur une carte) : pas de
@@ -294,7 +338,7 @@ pub fn step_fly(
     } else if rise < 0.0 {
         // Sol sous les pieds : on se pose.
         match world.raycast([px, py + 0.01, pz], [0.0, -1.0, 0.0], -rise + 0.01) {
-            Some(hit) if hit.normal[1] >= WALKABLE => {
+            Some(hit) if world.walkable(&hit, WALKABLE) => {
                 next.position[1] = py + 0.01 - hit.distance;
                 next.velocity[1] = 0.0;
                 next.grounded = true;
@@ -549,6 +593,59 @@ mod tests {
             "{:?}",
             slid.position
         );
+    }
+
+    /// Rampe de 20 m de large, pente de 20° descendant vers +X, de x = −10
+    /// (y ≈ 3,6) à x = 10 (y = −3,6), avec une règle donnée.
+    fn ramp(rule: u8) -> collision::CollisionMesh {
+        let drop = 10.0 * 20f32.to_radians().tan();
+        let vertices = vec![
+            [-10.0, drop, -10.0],
+            [10.0, -drop, -10.0],
+            [10.0, -drop, 10.0],
+            [-10.0, drop, 10.0],
+        ];
+        // Faces vers le haut (sens trigonométrique vu d'en haut).
+        collision::CollisionMesh::with_flags(vertices, vec![[0, 3, 2], [0, 2, 1]], vec![rule; 2])
+    }
+
+    #[test]
+    fn no_walk_surfaces_make_the_player_slide() {
+        let height = |x: f32| -x * 20f32.to_radians().tan();
+        let mut start = PlayerState::at([0.0, 1.0, 0.0]);
+        start.grounded = false;
+        // Sans règle, la pente de 20° se tient.
+        let walk = run(&ramp(0), start, Command::default(), 100);
+        assert!(walk.grounded, "{walk:?}");
+        assert!(walk.position[0].abs() < 1e-4, "{walk:?}");
+        // « No Walk » : posé dessus sans la traverser, jamais debout, et
+        // emporté vers le bas de la pente.
+        let world = ramp(collision::flags::NO_WALK);
+        let mut state = start;
+        let mut lowest_gap = f32::MAX;
+        for _ in 0..60 {
+            state = step_in(&state, &Command::default(), DT, Some(&world));
+            if state.position[0] < 9.0 {
+                lowest_gap = lowest_gap.min(state.position[1] - height(state.position[0]));
+                assert!(!state.grounded, "{state:?}");
+            }
+        }
+        assert!(lowest_gap > -0.2, "traverse la surface de {lowest_gap}");
+        assert!(
+            state.position[0] > 2.0,
+            "glisse vers +X : {:?}",
+            state.position
+        );
+        // On ne saute pas depuis une surface « No Walk ».
+        let jump = Command {
+            buttons: JUMP,
+            ..Command::default()
+        };
+        let mut on = start;
+        for _ in 0..30 {
+            on = step_in(&on, &jump, DT, Some(&world));
+        }
+        assert!(on.velocity[1] <= 0.0, "{on:?}");
     }
 
     #[test]

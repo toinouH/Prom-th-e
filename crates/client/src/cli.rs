@@ -16,8 +16,9 @@ options :
   --map-hide <liste>
                    parties de carte à masquer : « untextured » (matériaux sans
                    texture de couleur), « decal-sheets » (planches de décalques
-                   superposés) et/ou des shaders du jeu, ex. 0x28,0x32 ;
-                   « none » : rien (défaut : decal-sheets)
+                   superposés), « volumes » (volumes de collision, invisibles
+                   en jeu) et/ou des shaders du jeu, ex. 0x28,0x32 ;
+                   « none » : rien (défaut : decal-sheets,volumes)
   --map-overlay <liste>
                    shaders du jeu dessinés en couches superposées, mélangées
                    selon l'alpha des sommets (défaut : aucun)

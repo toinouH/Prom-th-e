@@ -290,6 +290,23 @@ pub struct MapFilter {
     pub overlays: Vec<u32>,
     /// Masque les planches de décalques (voir [`is_decal_sheet`]).
     pub decal_sheets: bool,
+    /// Masque les volumes de collision (surfaces invisibles en jeu).
+    pub volumes: bool,
+}
+
+/// Règles d'un volume de collision, lisibles.
+fn volume_rules(rules: u8) -> String {
+    use promethee_sim::collision::flags;
+    let names: Vec<&str> = [
+        (flags::PLAYER_ONLY, "Player Only"),
+        (flags::NO_WALK, "No Walk"),
+        (flags::NO_GRAPPLE, "No Grapple"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| rules & bit != 0)
+    .map(|(_, name)| name)
+    .collect();
+    names.join(", ")
 }
 
 /// Une « planche de décalques » : un modèle dont plusieurs parties sont des
@@ -401,6 +418,11 @@ impl MapScene {
                     .materials
                     .iter()
                     .map(|m| match m.and_then(|m| scene.materials.get(m)) {
+                        Some(material) if material.volume != 0 => format!(
+                            "volume de collision « {} », règles {}",
+                            material.name,
+                            volume_rules(material.volume)
+                        ),
                         Some(material) => format!(
                             "matériau « {} », shader {}, {}",
                             material.name,
@@ -1007,6 +1029,7 @@ mod pick_tests {
                 base_color: None,
                 opacity: None,
                 shader: Some(0x21),
+                volume: 0,
             }],
             instances: vec![
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),

@@ -263,15 +263,17 @@ fn map_filter(
             .map(str::to_owned)
             .collect()
     };
-    // Sans --map-hide : planches de décalques masquées.
+    // Sans --map-hide : planches de décalques et volumes de collision masqués.
     let mut filter = sim::MapFilter {
         decal_sheets: hide.is_none(),
+        volumes: hide.is_none(),
         ..Default::default()
     };
     for item in items(hide) {
         match (item.as_str(), parse_shader(&item)) {
             ("untextured", _) => filter.untextured = true,
             ("decal-sheets", _) => filter.decal_sheets = true,
+            ("volumes", _) => filter.volumes = true,
             ("none", _) => {}
             (_, Some(shader)) => filter.shaders.push(shader),
             _ => notes.push(format!("--map-hide : « {item} » ignoré")),
