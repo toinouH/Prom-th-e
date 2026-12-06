@@ -60,6 +60,25 @@ pub struct Config {
     /// Bots qui tournent en cercle autour de l'origine (héros `bot_hero`).
     pub bots: u16,
     pub bot_hero: String,
+    /// Géométrie de collision de la carte (`collision.bin` de son paquet) :
+    /// les joueurs y sont simulés, comme dans la prédiction du client.
+    /// `None` : sol plat à y = 0.
+    pub collision: Option<Arc<promethee_sim::collision::CollisionMesh>>,
+}
+
+impl Config {
+    /// Empreinte annoncée aux clients (0 : sol plat).
+    pub fn collision_checksum(&self) -> u64 {
+        self.collision.as_ref().map_or(0, |mesh| mesh.checksum())
+    }
+
+    /// Hauteur du sol à la verticale de `(x, z)` (0 sans géométrie).
+    pub fn floor(&self, x: f32, z: f32) -> Option<f32> {
+        match &self.collision {
+            None => Some(0.0),
+            Some(mesh) => mesh.spawn_floor(x, z, promethee_sim::collision::SPAWN_CLEARANCE),
+        }
+    }
 }
 
 impl Default for Config {
@@ -73,6 +92,7 @@ impl Default for Config {
             tick: FRAME,
             bots: 1,
             bot_hero: "mannequin".to_owned(),
+            collision: None,
         }
     }
 }
@@ -127,6 +147,8 @@ pub(crate) struct Shared {
     pub game_schemas: Schemas,
     pub config: Config,
     pub game_port: u16,
+    /// Empreinte de la géométrie de collision, calculée une fois.
+    pub collision_checksum: u64,
     pub seats: Mutex<Vec<Seat>>,
     pub steps: Sender<Step>,
     pub stop: AtomicBool,
@@ -165,6 +187,7 @@ impl Bouchon {
             lobby_schemas: parse(LOBBY_SCHEMAS)?,
             game_schemas: parse(GAME_SCHEMAS)?,
             game_port: game.port(),
+            collision_checksum: config.collision_checksum(),
             config,
             seats: Mutex::new(Vec::new()),
             steps: steps_tx,
@@ -212,6 +235,9 @@ impl Drop for Bouchon {
 pub fn bots(config: &Config, frame: u32) -> Vec<client_net::orpheus::world::SyntheticEntity> {
     use client_net::game::{Appearance, EntityState};
     let time = frame as f32 * config.tick.as_secs_f32();
+    // Sur une carte : à la hauteur du sol de l'origine (les bots ne
+    // marchent pas dans la géométrie).
+    let height = config.floor(0.0, 0.0).unwrap_or(0.0);
     let speed = std::f32::consts::TAU / BOT_LAP.as_secs_f32();
     (0..config.bots)
         .map(|index| {
@@ -224,7 +250,7 @@ pub fn bots(config: &Config, frame: u32) -> Vec<client_net::orpheus::world::Synt
                     skin: None,
                 },
                 state: EntityState {
-                    position: [BOT_RADIUS * angle.cos(), 0.0, BOT_RADIUS * angle.sin()],
+                    position: [BOT_RADIUS * angle.cos(), height, BOT_RADIUS * angle.sin()],
                     // Direction de marche (-sin, 0, cos) = rotation de +Z de `-angle` autour de Y.
                     yaw: (-angle.sin()).atan2(angle.cos()),
                 },

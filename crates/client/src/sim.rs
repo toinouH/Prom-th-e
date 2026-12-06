@@ -171,6 +171,8 @@ pub struct MapScene {
     pub labels: Vec<Arc<(String, Vec<String>)>>,
     /// Instances de planches de décalques masquées (voir [`is_decal_sheet`]).
     pub hidden_sheets: usize,
+    /// Décalage vertical appliqué à toute la carte.
+    pub offset: f32,
 }
 
 /// Ce que vise un rayon dans la carte.
@@ -182,6 +184,20 @@ pub struct MapPick {
 }
 
 impl MapScene {
+    /// Décale toute la carte verticalement de `offset` (au lieu du
+    /// décalage actuel).
+    pub fn set_offset(&mut self, offset: f32) {
+        let delta = offset - self.offset;
+        if delta == 0.0 {
+            return;
+        }
+        let shift = Mat4::from_translation(Vec3::new(0.0, delta, 0.0));
+        for instance in &mut self.instances {
+            instance.transform = shift * instance.transform;
+        }
+        self.offset = offset;
+    }
+
     /// Partie de la carte la plus proche le long du rayon (force brute avec
     /// rejet par boîte englobante : pour l'inspection, pas pour chaque
     /// image). Les parties masquées sont ignorées.
@@ -456,6 +472,7 @@ impl MapScene {
         Self {
             labels,
             hidden_sheets,
+            offset,
             instances: scene
                 .instances
                 .into_iter()
@@ -565,6 +582,10 @@ fn apply_game_events(
     mut entities: Query<(Entity, &mut NetEntity)>,
     mut index: Local<HashMap<EntityId, Entity>>,
     mut local: Option<ResMut<LocalPlayer>>,
+    (world, mut map): (
+        Option<Res<crate::sandbox::MapWorld>>,
+        Option<ResMut<MapScene>>,
+    ),
 ) {
     let now = real.elapsed_secs_f64();
     // Entités apparues dans ce lot : créées à la fin, pour que leurs premiers
@@ -585,6 +606,37 @@ fn apply_game_events(
                 clock.set_tick(tick);
             }
             GameEvent::MapLoad { map } => info!("simulation : map {map:016X}"),
+            GameEvent::WorldGeometry { collision } => {
+                let same = world
+                    .as_ref()
+                    .filter(|world| collision != 0 && world.checksum == collision);
+                match (&same, &world) {
+                    (Some(_), _) => info!(
+                        "simulation : le serveur simule dans la collision de la carte \
+                         (empreinte {collision:016X}) : prédiction dans la carte"
+                    ),
+                    (None, Some(world)) if collision != 0 => warn!(
+                        "simulation : le serveur a une autre collision ({collision:016X}, \
+                         la carte : {:016X}) : sol plat, prédiction corrigée en continu",
+                        world.checksum
+                    ),
+                    (None, _) if collision != 0 => warn!(
+                        "simulation : le serveur simule dans une carte ({collision:016X}) \
+                         que ce client n'affiche pas : prédiction corrigée en continu"
+                    ),
+                    _ => info!("simulation : sol plat côté serveur"),
+                }
+                if let Some(local) = local.as_mut() {
+                    local.world = same.map(|world| world.mesh.clone());
+                }
+                if let (Some(map), Some(world)) = (map.as_mut(), &world) {
+                    map.set_offset(if same.is_some() {
+                        0.0
+                    } else {
+                        world.flat_offset
+                    });
+                }
+            }
             GameEvent::EntitySpawned { id, appearance } => {
                 if let Some(net) = fresh.get_mut(&id) {
                     net.appearance = appearance;
@@ -1044,6 +1096,24 @@ mod pick_tests {
             ],
             ..SceneModel::default()
         }
+    }
+
+    #[test]
+    fn map_offset_moves_every_instance_once() {
+        let mut map = wall_scene();
+        let before: Vec<Vec3> = map
+            .instances
+            .iter()
+            .map(|i| i.transform.w_axis.truncate())
+            .collect();
+        map.set_offset(-3.0);
+        map.set_offset(-3.0);
+        map.set_offset(-2.0);
+        for (instance, start) in map.instances.iter().zip(before) {
+            let now = instance.transform.w_axis.truncate();
+            assert!((now - start - Vec3::new(0.0, -2.0, 0.0)).length() < 1e-5);
+        }
+        assert_eq!(map.offset, -2.0);
     }
 
     #[test]

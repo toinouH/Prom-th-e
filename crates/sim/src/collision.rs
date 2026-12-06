@@ -40,6 +40,8 @@ pub mod flags {
 /// Garde-fous contre un fichier corrompu.
 pub const MAX_VERTICES: usize = 16_000_000;
 pub const MAX_TRIANGLES: usize = 16_000_000;
+/// Hauteur libre exigée au-dessus d'un sol d'apparition, en mètres.
+pub const SPAWN_CLEARANCE: f32 = 2.2;
 /// Triangles au plus par feuille de la hiérarchie.
 const LEAF_SIZE: usize = 4;
 
@@ -424,6 +426,14 @@ impl CollisionMesh {
     /// de bas en haut, avec l'orientation de leur face (`true` : vers le
     /// haut, d'après le sens trigonométrique des sommets).
     pub fn vertical_hits(&self, x: f32, z: f32) -> Vec<(f32, bool)> {
+        self.vertical_hits_with_flags(x, z)
+            .into_iter()
+            .map(|(y, up, _)| (y, up))
+            .collect()
+    }
+
+    /// Comme [`CollisionMesh::vertical_hits`], avec les règles du triangle.
+    pub fn vertical_hits_with_flags(&self, x: f32, z: f32) -> Vec<(f32, bool, u8)> {
         let mut hits = Vec::new();
         let mut stack = if self.nodes.is_empty() {
             vec![]
@@ -440,7 +450,11 @@ impl CollisionMesh {
                 for &t in &self.order[node.first as usize..(node.first + node.count) as usize] {
                     let [a, b, c] = self.corners(t);
                     if let Some(y) = vertical_hit(a, b, c, x, z) {
-                        hits.push((y, cross(sub(b, a), sub(c, a))[1] > 0.0));
+                        hits.push((
+                            y,
+                            cross(sub(b, a), sub(c, a))[1] > 0.0,
+                            self.flags[t as usize],
+                        ));
                     }
                 }
             } else {
@@ -448,8 +462,48 @@ impl CollisionMesh {
                 stack.push(node.first as usize + 1);
             }
         }
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
         hits
+    }
+
+    /// Hauteur du sol où apparaître à la verticale de `(x, z)`, parmi les
+    /// surfaces tournées vers le haut, où l'on peut se tenir (pas
+    /// [`flags::NO_WALK`]) et qui laissent au moins `clearance` mètres libres :
+    /// le plus haut sol sous un plafond (l'intérieur d'un bâtiment plutôt
+    /// que son toit), sinon le plus haut sol à l'air libre. Même règle que
+    /// le client pour une carte affichée ; ici sur la géométrie de collision,
+    /// que client et serveur partagent.
+    pub fn spawn_floor(&self, x: f32, z: f32, clearance: f32) -> Option<f32> {
+        let hits = self.vertical_hits_with_flags(x, z);
+        let mut best: Option<(f32, bool)> = None;
+        for (i, &(y, up, rules)) in hits.iter().enumerate() {
+            if !up || rules & flags::NO_WALK != 0 {
+                continue;
+            }
+            let above = hits[i + 1..].iter().find(|a| a.0 > y + 0.01);
+            if above.is_some_and(|a| a.0 - y < clearance) {
+                continue;
+            }
+            let indoor = above.is_some_and(|a| !a.1);
+            // Le plus haut intérieur l'emporte ; à défaut le plus haut sol.
+            best = match best {
+                Some((_, true)) if !indoor => best,
+                _ => Some((y, indoor)),
+            };
+        }
+        best.map(|(y, _)| y)
+    }
+
+    /// Empreinte du fichier (FNV-1a 64 bits de [`CollisionMesh::to_bytes`]) :
+    /// client et serveur vérifient ainsi qu'ils simulent dans la même
+    /// géométrie. Jamais 0 (réservé à « sol plat »).
+    pub fn checksum(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in self.to_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash.max(1)
     }
 }
 
@@ -699,6 +753,29 @@ mod tests {
         v1.truncate(v1.len() - room.triangles().len());
         v1[4..8].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(CollisionMesh::from_bytes(&v1).unwrap().flags(), &[0; 4]);
+    }
+
+    #[test]
+    fn spawn_prefers_indoor_walkable_floors() {
+        // Pièce (sol 0, plafond 3), et un toit à 3 sous lequel… le plafond :
+        // l'intérieur (0) l'emporte sur le dessus du plafond s'il était un sol.
+        let room = room();
+        assert_eq!(room.spawn_floor(1.0, 1.0, 2.2), Some(0.0));
+        assert_eq!(room.spawn_floor(1.0, 1.0, 3.5), None, "trop bas de plafond");
+        // Sol « No Walk » : pas un point d'apparition.
+        let slippery = CollisionMesh::with_flags(
+            room.vertices().to_vec(),
+            room.triangles().to_vec(),
+            vec![flags::NO_WALK; 4],
+        );
+        assert_eq!(slippery.spawn_floor(1.0, 1.0, 2.2), None);
+        assert_ne!(room.checksum(), slippery.checksum());
+        assert_eq!(
+            room.checksum(),
+            CollisionMesh::from_bytes(&room.to_bytes())
+                .unwrap()
+                .checksum()
+        );
     }
 
     #[test]

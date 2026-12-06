@@ -73,14 +73,14 @@ runtime = 'C:\chemin\runtime-104319'  # vide : variable ORPHEUS_RUNTIME_DIR
 
 ### Sans le jeu : le serveur bouchon
 
-[`tooling/orpheus-bouchon`](tooling/orpheus-bouchon/) est un serveur cleanroom qui parle juste assez du protocole 1.74 pour tout le parcours de connexion (lobby, Practice Range, lien UDP à 62,5 Hz, ping, entrée en jeu), avec des **schémas synthétiques** écrits pour le projet. Aucune entité n'est simulée. Son « monde » est au format synthétique `PBW1` : des bots qui tournent en cercle (`--bots`, `--bot-hero`), au pas de simulation choisi (`--tick-hz`, 62,5 Hz par défaut). Il sert aux tests (`cargo test -p orpheus-bouchon` y connecte le vrai client) et aux essais sans Overwatch :
+[`tooling/orpheus-bouchon`](tooling/orpheus-bouchon/) est un serveur cleanroom qui parle juste assez du protocole 1.74 pour tout le parcours de connexion (lobby, Practice Range, lien UDP à 62,5 Hz, ping, entrée en jeu), avec des **schémas synthétiques** écrits pour le projet. Il simule le joueur avec la même fonction que la prédiction du client, sur un sol plat ou dans la géométrie de collision d'une carte (`--collision resources/maps/<carte>/collision.bin`, dont il annonce l'empreinte : le client ne prédit dans la carte que si c'est la même). Son « monde » est au format synthétique `PBW3` : des bots qui tournent en cercle (`--bots`, `--bot-hero`), au pas de simulation choisi (`--tick-hz`, 62,5 Hz par défaut). Il sert aux tests (`cargo test -p orpheus-bouchon` y connecte le vrai client) et aux essais sans Overwatch :
 
 ```sh
 orpheus-bouchon --bind 127.0.0.1
 promethee --connect 127.0.0.1 --runtime runtime-bouchon
 ```
 
-Les snapshots de bureau contiennent `tools/orpheus-bouchon` et `runtime-bouchon/` ; sous Windows, `essai-bouchon.bat` lance les deux et écrit le journal du client dans `journal-bouchon.txt`. Ses schémas ne valent que face au bouchon : un vrai ORPHEUS demande le runtime généré depuis le jeu.
+Les snapshots de bureau contiennent `tools/orpheus-bouchon` et `runtime-bouchon/` ; sous Windows, `essai-bouchon.bat [backend] [héros] [carte]` lance les deux (avec la collision de la carte si son paquet en a une) et écrit le journal du client dans `journal-bouchon.txt`. Ses schémas ne valent que face au bouchon : un vrai ORPHEUS demande le runtime généré depuis le jeu.
 
 ### Simulation et entités
 

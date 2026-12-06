@@ -30,6 +30,10 @@ options :
   --tick-hz <hz>        pas de simulation annoncé (défaut 62.5, comme la 1.74)
   --bots <n>            bots qui tournent en cercle (défaut 1, 0 = aucun)
   --bot-hero <nom>      héros des bots (défaut mannequin)
+  --collision <fichier> géométrie de collision de la carte (collision.bin de
+                        son paquet, ex. resources/maps/practice-range/) : les
+                        joueurs y sont simulés ; défaut : sol plat. Le client
+                        doit afficher la même carte (--map)
   -h, --help            affiche cette aide";
 
 fn parse() -> Result<Option<Config>, String> {
@@ -75,6 +79,13 @@ fn parse() -> Result<Option<Config>, String> {
                     .map_err(|e| format!("--bots : {e}"))?;
             }
             "--bot-hero" => config.bot_hero = value("--bot-hero")?,
+            "--collision" => {
+                let path = value("--collision")?;
+                let bytes = std::fs::read(&path).map_err(|e| format!("{path} : {e}"))?;
+                let mesh = promethee_sim::collision::CollisionMesh::from_bytes(&bytes)
+                    .map_err(|e| format!("{path} : {e}"))?;
+                config.collision = Some(std::sync::Arc::new(mesh));
+            }
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -121,6 +132,19 @@ fn main() -> ExitCode {
         }
     };
     let (tick, bots, bot_hero) = (config.tick, config.bots, config.bot_hero.clone());
+    match &config.collision {
+        Some(mesh) => println!(
+            "orpheus-bouchon : collision de {} triangles (empreinte {:016X}), apparition à {}",
+            mesh.triangles().len(),
+            config.collision_checksum(),
+            config
+                .floor(0.0, 0.0)
+                .map_or("? (pas de sol sous l'origine)".to_owned(), |y| format!(
+                    "{y:.2} m"
+                ))
+        ),
+        None => println!("orpheus-bouchon : sol plat (pas de --collision)"),
+    }
     let bouchon = match Bouchon::start(config) {
         Ok(bouchon) => bouchon,
         Err(error) => {

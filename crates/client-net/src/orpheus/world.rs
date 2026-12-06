@@ -6,10 +6,12 @@
 //! un vrai ORPHEUS, ces octets sont comptés puis ignorés.
 //!
 //! Le serveur bouchon y place à la place un **monde synthétique**, écrit pour
-//! ce projet, reconnaissable à son en-tête `PBW2` (aligné sur un octet) :
+//! ce projet, reconnaissable à son en-tête `PBW3` (aligné sur un octet) :
 //!
 //! ```text
-//! "PBW2" ; pas de simulation en µs (u32) ;
+//! "PBW3" ; pas de simulation en µs (u32) ;
+//! géométrie de collision où le serveur simule (u64 : empreinte de son
+//!   `collision.bin`, 0 = sol plat à y = 0) ;
 //! joueur local présent (u8) ; s'il l'est : id (u32), dernière commande
 //!   traitée (u32), position (3 f32), vitesse (3 f32), lacet, tangage (f32),
 //!   au sol (u8) ;
@@ -27,6 +29,8 @@
 //! commandes (promethee_sim::Command, 15 octets chacune), par numéro croissant
 //! ```
 //!
+//! `PBW2` (le même sans la géométrie, donc sol plat) est encore lu.
+//!
 //! Chaque frame décrit toutes les entités : une entité absente a disparu. Le
 //! format suit la frame, perdue ou non ; il n'a pas besoin d'être fiable.
 //! Tous les nombres sont petit-boutistes.
@@ -37,7 +41,9 @@ use std::time::Duration;
 use super::game::WorldSink;
 use crate::game::{Appearance, Command, EntityId, EntityState, GameEvent, PlayerState};
 
-pub const MAGIC: &[u8; 4] = b"PBW2";
+pub const MAGIC: &[u8; 4] = b"PBW3";
+/// Version précédente, sans géométrie de collision.
+pub const MAGIC_V2: &[u8; 4] = b"PBW2";
 pub const COMMANDS_MAGIC: &[u8; 4] = b"PBC1";
 /// Commandes au plus par bloc (les plus récentes non acquittées).
 pub const MAX_COMMANDS: usize = 16;
@@ -65,12 +71,14 @@ pub struct SyntheticLocal {
 /// Encode le monde synthétique (côté bouchon).
 pub fn encode(
     tick: Duration,
+    collision: u64,
     local: Option<&SyntheticLocal>,
     entities: &[SyntheticEntity],
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(60 + entities.len() * 40);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&(tick.as_micros().min(u128::from(u32::MAX)) as u32).to_le_bytes());
+    bytes.extend_from_slice(&collision.to_le_bytes());
     match local {
         None => bytes.push(0),
         Some(local) => {
@@ -109,14 +117,20 @@ pub fn encode(
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyntheticFrame {
     pub tick: Duration,
+    /// Empreinte de la géométrie de collision du serveur (0 : sol plat).
+    pub collision: u64,
     pub local: Option<SyntheticLocal>,
     pub entities: Vec<SyntheticEntity>,
 }
 
 /// Décode un monde synthétique ; `None` si ce n'en est pas un ou s'il est tronqué.
 pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
-    let mut reader = Reader(bytes.strip_prefix(MAGIC.as_slice())?);
+    let (mut reader, v3) = match bytes.strip_prefix(MAGIC.as_slice()) {
+        Some(rest) => (Reader(rest), true),
+        None => (Reader(bytes.strip_prefix(MAGIC_V2.as_slice())?), false),
+    };
     let tick = Duration::from_micros(u64::from(reader.u32()?));
+    let collision = if v3 { reader.u64()? } else { 0 };
     let local = match reader.u8()? {
         0 => None,
         1 => {
@@ -170,6 +184,7 @@ pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
     }
     Some(SyntheticFrame {
         tick,
+        collision,
         local,
         entities,
     })
@@ -230,6 +245,9 @@ impl<'a> Reader<'a> {
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
     fn f32(&mut self) -> Option<f32> {
         Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
@@ -245,6 +263,7 @@ pub struct WorldDecoder {
     pub ignored_frames: u64,
     pub ignored_bytes: u64,
     tick: Option<Duration>,
+    collision: Option<u64>,
     known: BTreeSet<EntityId>,
     appearances: std::collections::BTreeMap<EntityId, Appearance>,
 }
@@ -261,6 +280,12 @@ impl WorldDecoder {
             self.tick = Some(world.tick);
             self.events
                 .push(GameEvent::SimulationRate { tick: world.tick });
+        }
+        if self.collision != Some(world.collision) {
+            self.collision = Some(world.collision);
+            self.events.push(GameEvent::WorldGeometry {
+                collision: world.collision,
+            });
         }
         if let Some(local) = world.local {
             self.events.push(GameEvent::LocalPlayer {
@@ -343,17 +368,24 @@ mod tests {
                 grounded: false,
             },
         };
-        let bytes = encode(Duration::from_millis(8), Some(&local), &entities);
+        let bytes = encode(Duration::from_millis(8), 0x1234, Some(&local), &entities);
         let frame = decode(&bytes).unwrap();
         assert_eq!(frame.tick, Duration::from_millis(8));
+        assert_eq!(frame.collision, 0x1234);
         assert_eq!(frame.local, Some(local));
         assert_eq!(frame.entities, entities);
         assert_eq!(
-            decode(&encode(Duration::from_millis(8), None, &[]))
+            decode(&encode(Duration::from_millis(8), 0, None, &[]))
                 .unwrap()
                 .local,
             None
         );
+        // PBW2 (sans géométrie) : sol plat.
+        let mut v2 = bytes[..8].to_vec();
+        v2[..4].copy_from_slice(MAGIC_V2);
+        v2.extend_from_slice(&bytes[16..]);
+        let old = decode(&v2).unwrap();
+        assert_eq!((old.collision, old.local), (0, Some(local)));
         assert!(decode(b"monde non decode").is_none());
         assert!(decode(&bytes[..bytes.len() - 1]).is_none());
     }
@@ -381,7 +413,7 @@ mod tests {
     fn decoder_emits_rate_spawns_moves_and_despawns() {
         let mut decoder = WorldDecoder::default();
         let frame =
-            |entities: &[SyntheticEntity]| encode(Duration::from_millis(16), None, entities);
+            |entities: &[SyntheticEntity]| encode(Duration::from_millis(16), 0, None, entities);
         decoder.world(10, &frame(&[bot(1, 0.0), bot(2, 1.0)]), 0);
         decoder.world(11, &frame(&[bot(1, 0.5)]), 0);
         decoder.world(12, b"\x01monde 1.74", 8);

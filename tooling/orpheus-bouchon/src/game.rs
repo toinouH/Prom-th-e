@@ -124,7 +124,12 @@ impl Peer {
             acknowledged: self.last_command.unwrap_or(0),
             state: self.player,
         };
-        payload.raw(&world::encode(shared.config.tick, Some(&local), &entities));
+        payload.raw(&world::encode(
+            shared.config.tick,
+            shared.collision_checksum,
+            Some(&local),
+            &entities,
+        ));
         self.frame = self.frame.wrapping_add(1);
         let (sequence, datagram) = self.packet(KIND_FRAME, ACK, payload.into_bytes())?;
         for index in due {
@@ -246,7 +251,7 @@ fn receive(
                 next_reliable_in: 0,
                 parked: BTreeMap::new(),
                 loaded: false,
-                player: spawn_point(connection),
+                player: spawn_point(&shared.config, connection),
                 hero: shared.config.bot_hero.clone(),
                 last_command: None,
             };
@@ -357,10 +362,15 @@ fn receive(
     }
 }
 
-/// Point d'apparition d'un joueur : devant l'origine, un peu décalé par connexion.
-fn spawn_point(connection: u32) -> PlayerState {
+/// Point d'apparition d'un joueur : devant l'origine, un peu décalé par
+/// connexion, sur le sol de la carte (ou, s'il n'y en a pas là, sur celui
+/// de l'origine, comme le client hors ligne).
+fn spawn_point(config: &crate::Config, connection: u32) -> PlayerState {
     let offset = (connection % 8) as f32 - 3.5;
-    PlayerState::at([offset, 0.0, -5.0])
+    match config.floor(offset, -5.0) {
+        Some(y) => PlayerState::at([offset, y, -5.0]),
+        None => PlayerState::at([0.0, config.floor(0.0, 0.0).unwrap_or(0.0), 0.0]),
+    }
 }
 
 /// Applique, dans l'ordre et une seule fois, les commandes nouvelles.
@@ -376,7 +386,12 @@ fn apply_commands(peer: &mut Peer, shared: &Shared, block: world::CommandBlock) 
         {
             continue;
         }
-        peer.player = promethee_sim::step(&peer.player, &command, dt);
+        peer.player = promethee_sim::step_in(
+            &peer.player,
+            &command,
+            dt,
+            shared.config.collision.as_deref(),
+        );
         peer.last_command = Some(command.sequence);
     }
 }

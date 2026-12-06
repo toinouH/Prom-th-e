@@ -305,3 +305,118 @@ fn bouchon_moves_the_player_like_the_client_predicts() {
     client.stop();
     bouchon.stop();
 }
+
+/// Sol à 1 m de 40 × 40 m, une marche de 0,3 m de z = −3 à z = 0, un mur à
+/// z = 3 : boîtes fermées, faces vers l'extérieur.
+fn relief() -> promethee_sim::collision::CollisionMesh {
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    let mut boxed = |min: [f32; 3], max: [f32; 3]| {
+        let base = vertices.len() as u32;
+        for i in 0..8 {
+            vertices.push([
+                if i & 1 == 0 { min[0] } else { max[0] },
+                if i & 2 == 0 { min[1] } else { max[1] },
+                if i & 4 == 0 { min[2] } else { max[2] },
+            ]);
+        }
+        // Six faces, sens trigonométrique vu de l'extérieur.
+        for [a, b, c, d] in [
+            [0, 4, 6, 2], // −X
+            [1, 3, 7, 5], // +X
+            [0, 1, 5, 4], // −Y
+            [2, 6, 7, 3], // +Y
+            [0, 2, 3, 1], // −Z
+            [4, 5, 7, 6], // +Z
+        ] {
+            triangles.push([base + a, base + b, base + c]);
+            triangles.push([base + a, base + c, base + d]);
+        }
+    };
+    boxed([-20.0, 0.0, -20.0], [20.0, 1.0, 20.0]);
+    boxed([-20.0, 1.0, -3.0], [20.0, 1.3, 0.0]);
+    boxed([-20.0, 1.0, 3.0], [20.0, 4.0, 4.0]);
+    promethee_sim::collision::CollisionMesh::new(vertices, triangles)
+}
+
+/// Le bouchon simule dans la géométrie de collision de la carte et
+/// l'annonce : la prédiction du client, dans la même géométrie, tombe juste,
+/// marche et mur compris.
+#[test]
+fn bouchon_simulates_in_the_map_collision_like_the_client() {
+    use client_net::game::{Command, PlayerState};
+
+    let mesh = std::sync::Arc::new(relief());
+    let mut bouchon = Bouchon::start(Config {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        lobby_port: 0,
+        game_port: 0,
+        collision: Some(mesh.clone()),
+        ..Config::default()
+    })
+    .expect("bouchon");
+    let mut client = session::spawn(SessionConfig {
+        lobby: bouchon.lobby.to_string(),
+        name: "Relief".into(),
+        runtime: runtime(),
+        hero: "mannequin".into(),
+    });
+    let geometry = std::cell::Cell::new(None);
+    let next_local = |client: &session::SessionHandle, wanted: &dyn Fn(u32) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            assert!(Instant::now() < deadline, "pas d'état du joueur local");
+            match client.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(NetEvent::Game(GameEvent::WorldGeometry { collision })) => {
+                    geometry.set(Some(collision));
+                }
+                Ok(NetEvent::Game(GameEvent::LocalPlayer {
+                    acknowledged,
+                    state,
+                    ..
+                })) if wanted(acknowledged) => break state,
+                Ok(NetEvent::Ended { error }) => panic!("session terminée : {error:?}"),
+                _ => {}
+            }
+        }
+    };
+    let spawn: PlayerState = next_local(&client, &|_| true);
+    assert_eq!(
+        geometry.get(),
+        Some(mesh.checksum()),
+        "géométrie annoncée avant le joueur"
+    );
+    assert!(
+        (spawn.position[1] - 1.0).abs() < 1e-5 && spawn.position[2] == -5.0,
+        "apparition sur le sol de la carte : {spawn:?}"
+    );
+
+    // Deux secondes droit devant (+Z) : la marche, puis le mur.
+    let commands: Vec<Command> = (1..=125)
+        .map(|sequence| Command {
+            sequence,
+            forward: 127,
+            ..Command::default()
+        })
+        .collect();
+    // Par paquets, comme le client (au plus 16 par bloc).
+    for chunk in commands.chunks(10) {
+        for command in chunk {
+            client.commands.send(*command).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let server = next_local(&client, &|acknowledged| acknowledged == 125);
+    let predicted = promethee_sim::replay_in(&spawn, &commands, FRAME.as_secs_f32(), Some(&mesh));
+    assert_eq!(server, predicted, "serveur et prédiction divergent");
+    assert!(
+        server.position[2] > 2.0 && server.position[2] <= 3.0 - promethee_sim::RADIUS + 1e-3,
+        "arrêté par le mur : {server:?}"
+    );
+    assert!(
+        server.grounded && (server.position[1] - 1.0).abs() < 1e-4,
+        "{server:?}"
+    );
+    client.stop();
+    bouchon.stop();
+}

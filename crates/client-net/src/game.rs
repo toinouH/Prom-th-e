@@ -44,6 +44,11 @@ pub enum GameEvent {
     SimulationRate { tick: Duration },
     /// La partie commence sur cette map (GUID).
     MapLoad { map: u64 },
+    /// Géométrie où le serveur simule le joueur : empreinte de son
+    /// `collision.bin` (`CollisionMesh::checksum`), 0 pour un sol plat.
+    /// Annoncée avant le premier état du joueur local, puis à chaque
+    /// changement.
+    WorldGeometry { collision: u64 },
     /// Une entité apparaît (ou change d'apparence).
     EntitySpawned {
         id: EntityId,

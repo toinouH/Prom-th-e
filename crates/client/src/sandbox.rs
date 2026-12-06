@@ -56,12 +56,21 @@ pub struct PlayerInput {
 #[derive(Resource, Debug, Default)]
 pub struct CommandOutbox(pub Vec<Command>);
 
-/// Géométrie de collision où se déplace le joueur (hors ligne, sur une
-/// carte qui en a une) et son point d'apparition.
+/// Géométrie de collision de la carte affichée et son point d'apparition.
+///
+/// Hors ligne, le joueur s'y déplace tout de suite. En ligne, seulement si
+/// le serveur annonce la même géométrie (même empreinte) : sinon il simule
+/// sur un sol plat, et la carte est décalée de `flat_offset` pour s'y
+/// aligner.
 #[derive(Resource, Clone)]
 pub struct MapWorld {
     pub mesh: std::sync::Arc<promethee_sim::collision::CollisionMesh>,
     pub spawn: [f32; 3],
+    /// Empreinte de `mesh` ([`promethee_sim::collision::CollisionMesh::checksum`]).
+    pub checksum: u64,
+    /// Décalage vertical de la carte face à un serveur à sol plat.
+    pub flat_offset: f32,
+    pub online: bool,
 }
 
 /// Joueur local et sa prédiction.
@@ -83,6 +92,8 @@ pub struct LocalPlayer {
     pub world: Option<std::sync::Arc<promethee_sim::collision::CollisionMesh>>,
     /// Vol libre (double Espace, hors ligne).
     pub flying: bool,
+    /// Face à un serveur : pas de vol (le serveur ne le connaît pas).
+    pub online: bool,
 }
 
 impl Default for LocalPlayer {
@@ -98,6 +109,7 @@ impl Default for LocalPlayer {
             corrections: 0,
             world: None,
             flying: false,
+            online: false,
         }
     }
 }
@@ -117,7 +129,7 @@ impl LocalPlayer {
         self.previous = self.predicted;
         // Le vol n'existe que hors ligne, dans une carte : le serveur ne le
         // connaît pas.
-        if input.toggle_fly && self.world.is_some() {
+        if input.toggle_fly && self.world.is_some() && !self.online {
             self.flying = !self.flying;
             info!(
                 "vol {}",
@@ -232,6 +244,12 @@ fn enter_world(world: Option<Res<MapWorld>>, mut player: ResMut<LocalPlayer>) {
     let Some(world) = world else {
         return;
     };
+    if world.online {
+        // En ligne : le serveur place le joueur ; la géométrie n'est prise
+        // que s'il annonce la même (voir sim::apply_game_events).
+        player.online = true;
+        return;
+    }
     let start = PlayerState::at(world.spawn);
     player.predicted = start;
     player.previous = start;

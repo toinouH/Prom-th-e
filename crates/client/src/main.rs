@@ -306,7 +306,7 @@ fn map_filter(
 }
 
 /// Hauteur libre exigée au-dessus du sol d'apparition, en mètres.
-const SPAWN_CLEARANCE: f32 = 2.2;
+const SPAWN_CLEARANCE: f32 = promethee_sim::collision::SPAWN_CLEARANCE;
 
 /// Charge la carte `name` (vide : aucune) et l'aligne pour que le sol sous
 /// l'origine (point d'apparition) soit à `y = 0`, le sol de la simulation.
@@ -469,31 +469,38 @@ fn load_map(
             // géométrie. En ligne, le serveur (bouchon) ne connaît pas encore
             // la carte : sol plat à 0, carte décalée pour s'y aligner.
             match world {
-                Some(world) if !connected => {
+                Some(world) => {
                     let spawn = ground.unwrap_or(0.0);
-                    notes.push(format!(
-                        "déplacements dans la géométrie de la carte, apparition à {spawn:.2} m"
-                    ));
+                    let checksum = world.checksum();
+                    let flat_offset = -ground.unwrap_or(0.0);
+                    notes.push(if connected {
+                        format!(
+                            "en ligne : collision de la carte (empreinte {checksum:016X}) utilisée si \
+                             le serveur annonce la même, sinon sol plat"
+                        )
+                    } else {
+                        format!("déplacements dans la géométrie de la carte, apparition à {spawn:.2} m")
+                    });
                     Some((
-                        sim::MapScene::new(scene, 0.0, filter),
+                        // En ligne, sol plat jusqu'à ce que le serveur annonce sa géométrie.
+                        sim::MapScene::new(
+                            scene,
+                            if connected { flat_offset } else { 0.0 },
+                            filter,
+                        ),
                         Some(sandbox::MapWorld {
                             mesh: world,
                             spawn: [0.0, spawn, 0.0],
+                            checksum,
+                            flat_offset,
+                            online: connected,
                         }),
                     ))
                 }
-                world => {
-                    if world.is_some() {
-                        notes.push(
-                            "en ligne : le serveur n'a pas encore la collision de la carte, sol plat"
-                                .to_owned(),
-                        );
-                    }
-                    Some((
-                        sim::MapScene::new(scene, -ground.unwrap_or(0.0), filter),
-                        None,
-                    ))
-                }
+                None => Some((
+                    sim::MapScene::new(scene, -ground.unwrap_or(0.0), filter),
+                    None,
+                )),
             }
         }
         Err(error) => {
