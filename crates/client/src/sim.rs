@@ -169,6 +169,8 @@ pub struct MapScene {
     /// Pour l'inspection (touche F1) : nom du modèle de chaque instance et
     /// description du matériau de chacune de ses parties.
     pub labels: Vec<Arc<(String, Vec<String>)>>,
+    /// Instances de planches de décalques masquées (voir [`is_decal_sheet`]).
+    pub hidden_sheets: usize,
 }
 
 /// Ce que vise un rayon dans la carte.
@@ -286,6 +288,36 @@ pub struct MapFilter {
     /// Shaders du jeu dont les parties sont des couches superposées
     /// (dessinées après, mélangées selon l'alpha des sommets).
     pub overlays: Vec<u32>,
+    /// Masque les planches de décalques (voir [`is_decal_sheet`]).
+    pub decal_sheets: bool,
+}
+
+/// Une « planche de décalques » : un modèle dont plusieurs parties sont des
+/// carrés découpés, tous centrés au même point, chacun sur une autre région
+/// de la même texture (le mur des sprays du champ de tir en a 30). Le jeu
+/// n'en affiche qu'un par placement, mais l'export de DataTool ne dit pas
+/// lequel : dessinés ensemble, ils se superposent en un fouillis.
+pub fn is_decal_sheet(mesh: &ModelMesh, cutout: impl Fn(usize) -> bool) -> bool {
+    let centers: Vec<Vec3> = mesh
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(part, range)| cutout(*part) && range.index_count > 0)
+        .map(|(_, range)| {
+            let first = range.first_index as usize;
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for &i in &mesh.indices[first..first + range.index_count as usize] {
+                let p = Vec3::from(mesh.vertices[i as usize].position);
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+            (lo + hi) * 0.5
+        })
+        .collect();
+    let extent = (Vec3::from(mesh.bounds[1]) - Vec3::from(mesh.bounds[0])).length();
+    centers.len() >= 2
+        && centers
+            .iter()
+            .all(|c| c.distance(centers[0]) <= extent * 0.01)
 }
 
 /// Shaders dont les parties sont, par défaut, des couches superposées :
@@ -340,14 +372,24 @@ impl MapScene {
                     overlay: false,
                 },
             };
+        let mut sheets = vec![false; scene.looks.len()];
         let looks: Vec<(Arc<ModelMesh>, Arc<[PartMaterial]>)> = scene
             .looks
             .iter()
-            .map(|look| {
-                (
-                    meshes[look.mesh].clone(),
-                    look.materials.iter().map(|m| material(*m)).collect(),
-                )
+            .zip(&mut sheets)
+            .map(|(look, sheet)| {
+                let mut materials: Vec<PartMaterial> =
+                    look.materials.iter().map(|m| material(*m)).collect();
+                let mesh = &meshes[look.mesh];
+                if filter.decal_sheets
+                    && is_decal_sheet(mesh, |part| materials.get(part).is_some_and(|m| m.cutout))
+                {
+                    *sheet = true;
+                    for m in materials.iter_mut().filter(|m| m.cutout) {
+                        m.hidden = true;
+                    }
+                }
+                (mesh.clone(), materials.into())
             })
             .collect();
         let shift = Mat4::from_translation(Vec3::new(0.0, offset, 0.0));
@@ -383,8 +425,14 @@ impl MapScene {
             .iter()
             .map(|(look, _)| look_labels[*look].clone())
             .collect();
+        let hidden_sheets = scene
+            .instances
+            .iter()
+            .filter(|(look, _)| sheets[*look])
+            .count();
         Self {
             labels,
+            hidden_sheets,
             instances: scene
                 .instances
                 .into_iter()
@@ -883,6 +931,48 @@ mod ground_tests {
 mod pick_tests {
     use super::*;
     use client_assets::model::{Look, MeshPart, SceneMaterial, SceneModel, Vertex};
+
+    /// Carrés de demi-côté `half`, centrés en `x`, un par partie.
+    fn quads(spec: &[(f32, f32)]) -> ModelMesh {
+        let mut mesh = ModelMesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            parts: Vec::new(),
+            bounds: [[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]],
+        };
+        for &(x, half) in spec {
+            let base = mesh.vertices.len() as u32;
+            for [u, v] in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+                mesh.vertices.push(Vertex {
+                    position: [x + u * half, v * half, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    color: [1.0; 3],
+                    uv: [0.0; 2],
+                    weight: 1.0,
+                });
+            }
+            mesh.parts.push(MeshPart {
+                first_index: mesh.indices.len() as u32,
+                index_count: 6,
+            });
+            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+        mesh
+    }
+
+    #[test]
+    fn decal_sheets_are_stacked_cutout_quads() {
+        // Planche : carrés de tailles diverses, tous centrés à l'origine.
+        let sheet = quads(&[(0.0, 1.0), (0.0, 0.4), (0.0, 0.6)]);
+        assert!(is_decal_sheet(&sheet, |_| true));
+        // Sans découpe : pas des décalques.
+        assert!(!is_decal_sheet(&sheet, |_| false));
+        // Un seul décalque découpé : rien à choisir.
+        assert!(!is_decal_sheet(&sheet, |part| part == 0));
+        // Décalques côte à côte : un vrai modèle, gardé.
+        let row = quads(&[(-3.0, 1.0), (0.0, 1.0), (3.0, 1.0)]);
+        assert!(!is_decal_sheet(&row, |_| true));
+    }
 
     /// Deux carrés verticaux face à −Z, à 2 m et 5 m devant l'origine.
     fn wall_scene() -> MapScene {

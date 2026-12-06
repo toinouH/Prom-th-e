@@ -90,6 +90,14 @@ fn main() {
         is_connected(&options, &config, hero),
         &mut notes,
     );
+    if let Some((scene, _)) = &map
+        && scene.hidden_sheets > 0
+    {
+        notes.push(format!(
+            "planches de décalques masquées : {} instance(s) (DataTool n'exporte pas le décalque choisi ; --map-hide none pour les voir)",
+            scene.hidden_sheets
+        ));
+    }
     let backends = match choose_backends(&options, &config) {
         Ok(backends) => backends,
         Err(error) => {
@@ -255,10 +263,16 @@ fn map_filter(
             .map(str::to_owned)
             .collect()
     };
-    let mut filter = sim::MapFilter::default();
+    // Sans --map-hide : planches de décalques masquées.
+    let mut filter = sim::MapFilter {
+        decal_sheets: hide.is_none(),
+        ..Default::default()
+    };
     for item in items(hide) {
         match (item.as_str(), parse_shader(&item)) {
             ("untextured", _) => filter.untextured = true,
+            ("decal-sheets", _) => filter.decal_sheets = true,
+            ("none", _) => {}
             (_, Some(shader)) => filter.shaders.push(shader),
             _ => notes.push(format!("--map-hide : « {item} » ignoré")),
         }

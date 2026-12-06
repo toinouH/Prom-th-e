@@ -15,7 +15,9 @@ options :
   --map <nom>      carte de resources/maps/ où jouer (passe avant [preview] map)
   --map-hide <liste>
                    parties de carte à masquer : « untextured » (matériaux sans
-                   texture de couleur) et/ou des shaders du jeu, ex. 0x28,0x32
+                   texture de couleur), « decal-sheets » (planches de décalques
+                   superposés) et/ou des shaders du jeu, ex. 0x28,0x32 ;
+                   « none » : rien (défaut : decal-sheets)
   --map-overlay <liste>
                    shaders du jeu dessinés en couches superposées, mélangées
                    selon l'alpha des sommets (défaut : aucun)
