@@ -11,6 +11,10 @@
 # l'alpha des couleurs de sommet (1 : `role`, 0 : `layer`). Le client affiche
 # pour l'instant la couche dominante de chaque partie.
 #
+# `fallback` (facultatif) : autres rôles de couleur, essayés dans l'ordre si le
+# matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
+# même rôle porte un masque BC4 dans certains matériaux du shader).
+#
 # `mask` (facultatif) : rôle d'un masque d'opacité ; `mask_format` limite la
 # règle aux masques de ce format. La partie est alors découpée (pixels du
 # masque sous 50 % non dessinés).
@@ -41,3 +45,15 @@ shader = "0x25"
 role = "0xB067E858"
 layer = "0xAD10F602"
 source = "Practice Range 2.25 : matériaux à deux couches (8, rochers et sols de béton). Couche 0xB067E858 : grès des rochers (7F20, BC1 sRGB 1024) mais texture presque blanche (522C) sur le béton ; couche 0xAD10F602 : l'inverse (522C sur les rochers, béton 2349/2874 sur les sols). L'alpha des couleurs de sommet les mêle : moyenne 0,56–0,60 sur les rochers, 0,35–0,41 sur les sols. Rochers vérifiés en jeu avec 0xB067E858 seul ; sol blanc avec cette seule couche"
+
+[[shader]]
+shader = "0x23"
+role = "0xA47EC15D"
+source = "Practice Range 2.25 : 3 matériaux, seule texture (BC1 sRGB 8×8 ou 16×16, couleur unie ; 512×512 pour le damier d'un volume de collision)"
+
+[[shader]]
+shader = "0x32"
+role = "0x3C0A54FF"
+fallback = ["0xD569F1CA", "0x4B0D6469", "0xA26EC15C"]
+srgb = true
+source = "Practice Range 2.25 : écrans (25 matériaux) ; 0x3C0A54FF = image de l'écran (BC1/BC7 sRGB 512×256 : clavier, « Overwatch comm status », vaisseau), mais BC4 dans certains matériaux ; 0xD569F1CA = dégradé de ciel (BC1 sRGB 256×128) ; 0x4B0D6469 et 0xA26EC15C = dégradé bleu (BC1 sRGB 8×256). Émissifs dans le jeu : ici éclairés comme le reste"

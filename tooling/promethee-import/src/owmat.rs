@@ -33,6 +33,12 @@ pub struct ColorRoles {
     /// la couleur de base par l'alpha des couleurs de sommet (1 : couleur de
     /// base, 0 : seconde couche).
     pub layers: std::collections::BTreeMap<u32, u32>,
+    /// Rôles de couleur de repli par shader, essayés dans l'ordre après le
+    /// rôle principal.
+    pub fallbacks: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// Shaders dont la couleur doit être une texture sRGB (un rôle qui
+    /// porte autre chose selon le matériau est alors sauté).
+    pub srgb: std::collections::BTreeSet<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -59,6 +65,10 @@ struct ShaderEntry {
     mask: Option<String>,
     mask_format: Option<String>,
     layer: Option<String>,
+    #[serde(default)]
+    fallback: Vec<String>,
+    #[serde(default)]
+    srgb: bool,
     #[allow(dead_code, reason = "documentation dans le fichier")]
     source: Option<String>,
 }
@@ -80,6 +90,8 @@ impl ColorRoles {
         let mut by_shader = std::collections::BTreeMap::new();
         let mut masks = std::collections::BTreeMap::new();
         let mut layers = std::collections::BTreeMap::new();
+        let mut fallbacks = std::collections::BTreeMap::new();
+        let mut srgb = std::collections::BTreeSet::new();
         for entry in file.shader {
             let shader =
                 number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
@@ -97,6 +109,17 @@ impl ColorRoles {
                 }
                 (None, None) => {}
             }
+            if !entry.fallback.is_empty() {
+                let list = entry
+                    .fallback
+                    .iter()
+                    .map(|r| number(r).ok_or(format!("rôle de repli « {r} » illisible")))
+                    .collect::<Result<Vec<_>, _>>()?;
+                fallbacks.insert(shader, list);
+            }
+            if entry.srgb {
+                srgb.insert(shader);
+            }
             if let Some(layer) = entry.layer {
                 let layer = number(&layer).ok_or(format!("couche « {layer} » illisible"))?;
                 layers.insert(shader, layer);
@@ -107,6 +130,8 @@ impl ColorRoles {
             by_shader,
             masks,
             layers,
+            fallbacks,
+            srgb,
         })
     }
 
@@ -157,16 +182,30 @@ impl Material {
     /// Texture de couleur de base : rôle propre au shader s'il est dans la
     /// table, sinon rôle par défaut.
     pub fn base_color(&self, roles: &ColorRoles) -> Option<&str> {
-        let wanted = roles.by_shader.get(&self.shader).copied();
-        [wanted, Some(roles.default)]
+        self.base_color_candidates(roles).into_iter().next()
+    }
+
+    /// Textures de couleur possibles, dans l'ordre : rôle propre au shader,
+    /// ses replis, puis le rôle par défaut. Pour un shader `srgb`, l'appelant
+    /// garde la première au format sRGB.
+    pub fn base_color_candidates(&self, roles: &ColorRoles) -> Vec<&str> {
+        let own = roles.by_shader.get(&self.shader).copied();
+        let fallbacks = roles
+            .fallbacks
+            .get(&self.shader)
             .into_iter()
             .flatten()
-            .find_map(|wanted| {
+            .copied();
+        own.into_iter()
+            .chain(fallbacks)
+            .chain(std::iter::once(roles.default))
+            .filter_map(|wanted| {
                 self.textures
                     .iter()
                     .find(|(_, role)| *role == wanted)
                     .map(|(path, _)| path.as_str())
             })
+            .collect()
     }
 }
 
@@ -344,6 +383,19 @@ mod tests {
         };
         assert_eq!(rock.base_color(&roles), Some("a.dds"));
         assert_eq!(rock.layer(&roles), Some("b.dds"));
+        // Écran : rôle principal, puis replis ; sRGB exigé.
+        let screen = Material {
+            shader: 0x32,
+            textures: vec![
+                ("ciel.dds".into(), 0xD569_F1CA),
+                ("bc4.dds".into(), 0x3C0A_54FF),
+            ],
+        };
+        assert_eq!(
+            screen.base_color_candidates(&roles),
+            ["bc4.dds", "ciel.dds"]
+        );
+        assert!(roles.srgb.contains(&0x32));
         assert_eq!(
             roles.masks.get(&0x22),
             Some(&(0x43FD_6D66, Some("BC4".to_owned())))

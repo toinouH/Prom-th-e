@@ -306,9 +306,20 @@ fn read_materials<'a>(
                 assets
                     .shaders
                     .insert(material_path.clone(), material.shader);
+                // Couleur : premier candidat présent (et sRGB si le shader
+                // l'exige).
+                let srgb_only = roles().srgb.contains(&material.shader);
                 let Some(texture) = material
-                    .base_color(roles())
-                    .and_then(|relative| locate(base, &material_path, relative))
+                    .base_color_candidates(roles())
+                    .into_iter()
+                    .filter_map(|relative| locate(base, &material_path, relative))
+                    .find(|texture| {
+                        !srgb_only
+                            || std::fs::read(base.join(texture)).ok().is_some_and(|bytes| {
+                                client_assets::texture::TextureData::from_dds(&bytes)
+                                    .is_ok_and(|t| t.format.is_srgb())
+                            })
+                    })
                 else {
                     let entry = bilan.unknown.entry(material.shader).or_default();
                     entry.0 += 1;
