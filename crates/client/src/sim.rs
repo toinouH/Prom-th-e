@@ -642,6 +642,10 @@ fn apply_game_events(
                     net.appearance = appearance;
                 } else if let Some(&entity) = index.get(&id) {
                     if let Ok((_, mut net)) = entities.get_mut(entity) {
+                        info!(
+                            "simulation : entité {id} change d'apparence (héros « {} », skin {:?})",
+                            appearance.hero, appearance.skin
+                        );
                         net.appearance = appearance;
                     }
                 } else {
