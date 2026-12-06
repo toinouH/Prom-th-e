@@ -31,3 +31,8 @@ source = "Soldier: 76 (partie 3) et Practice Range 2.25 : seule texture sRGB de 
 shader = "0x33"
 role = "0x49E5C1E3"
 source = "Soldier: 76 (partie 2) : seule texture sRGB du matériau (BC7 sRGB 512 × 512) ; rendu à vérifier"
+
+[[shader]]
+shader = "0x25"
+role = "0xB067E858"
+source = "Practice Range 2.25 : rochers à deux couches (8 matériaux, ex. 000000002F25) ; 0xB067E858 = grès en strates, BC1 sRGB 1024, couche principale ; 0xAD10F602 = seconde couche presque blanche (BC1 sRGB 512), mêlée par le masque 0x66CED33B, d'où des rochers gris-blanc ; rendu à vérifier"
