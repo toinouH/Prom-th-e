@@ -186,6 +186,10 @@ pub struct SceneMaterial {
     /// [`SceneModel::textures`] ; la partie est découpée selon son premier
     /// canal.
     pub opacity: Option<usize>,
+    /// Seconde couche de couleur (`extras.owLayerTexture`), mêlée à la
+    /// couleur de base par l'alpha des couleurs de sommet (1 : base,
+    /// 0 : seconde couche).
+    pub layer: Option<usize>,
     /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
     pub shader: Option<u32>,
     /// Règles d'un volume de collision (`extras.owVolume`, bits de
@@ -403,6 +407,11 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .and_then(|e| e.get("owOpacityTexture")?.as_u64())
             .and_then(|index| document.textures().nth(index as usize))
             .and_then(|texture| load_texture(&mut scene, texture));
+        let layer = extras
+            .as_ref()
+            .and_then(|e| e.get("owLayerTexture")?.as_u64())
+            .and_then(|index| document.textures().nth(index as usize))
+            .and_then(|texture| load_texture(&mut scene, texture));
         let shader = extras
             .as_ref()
             .and_then(|extras| extras.get("owShader")?.as_u64())
@@ -416,6 +425,7 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             name: material.name().unwrap_or("").to_owned(),
             base_color,
             opacity,
+            layer,
             shader,
             volume,
         });

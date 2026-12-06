@@ -522,6 +522,9 @@ pub struct MapAssets {
     pub shaders: std::collections::HashMap<String, u32>,
     /// Matériau → chemin de son masque d'opacité (décalques).
     pub opacity: std::collections::HashMap<String, String>,
+    /// Matériau → chemin de sa seconde couche de couleur (mêlée par l'alpha
+    /// des couleurs de sommet).
+    pub layers: std::collections::HashMap<String, String>,
     /// Matériau → règles de collision d'un volume invisible
     /// (`promethee_sim::collision::flags`).
     pub volumes: std::collections::HashMap<String, u8>,
@@ -559,6 +562,12 @@ impl<'a> MaterialWriter<'a> {
                 .get(path)
                 .and_then(|mask| self.embed(b, assets, mask))
         });
+        let layer = texture.and_then(|_| {
+            assets
+                .layers
+                .get(path)
+                .and_then(|layer| self.embed(b, assets, layer))
+        });
         let mut pbr = json!({ "metallicFactor": 0.0 });
         if let Some(texture) = texture {
             pbr["baseColorTexture"] = json!({ "index": texture });
@@ -571,6 +580,10 @@ impl<'a> MaterialWriter<'a> {
         if let Some(rules) = assets.volumes.get(path) {
             // Volume de collision : invisible en jeu, règles pour la collision.
             material["extras"]["owVolume"] = json!(rules);
+        }
+        if let Some(layer) = layer {
+            // Seconde couche : là où l'alpha des sommets tend vers 0.
+            material["extras"]["owLayerTexture"] = json!(layer);
         }
         if let Some(mask) = mask {
             // Alpha d'un masque à part (pas celui de la texture de couleur) :
@@ -750,6 +763,7 @@ mod map_tests {
             .into(),
             shaders: [("Materials/red.owmat".to_owned(), 0x21)].into(),
             opacity: Default::default(),
+            layers: Default::default(),
             volumes: Default::default(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),
@@ -792,6 +806,25 @@ mod map_tests {
             cut.level(0).as_chunks::<4>().0.iter().all(|p| p[3] == 0),
             "masque noir : tout découpé"
         );
+    }
+
+    #[test]
+    fn second_colour_layers_travel_to_the_scene_loader() {
+        use client_assets::texture::{Format, testing::solid_dds};
+        let (map, mut assets) = mini_map();
+        assets
+            .layers
+            .insert("Materials/red.owmat".into(), "Textures/layer.dds".into());
+        assets.textures.insert(
+            "Textures/layer.dds".into(),
+            solid_dds(Format::Rgba8, 8, [9, 9, 9]),
+        );
+        let (glb, _) = map_to_glb(&map, &assets);
+        let scene = client_assets::model::load_glb_scene(&glb).expect("scène lisible");
+        let material = &scene.materials[0];
+        let (base, layer) = (material.base_color.unwrap(), material.layer.unwrap());
+        assert_ne!(base, layer);
+        assert_eq!(scene.textures[layer].level(0)[0], 9);
     }
 
     #[test]

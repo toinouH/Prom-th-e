@@ -29,6 +29,10 @@ pub struct ColorRoles {
     /// Masque d'opacité par shader : rôle, et format exigé s'il y en a un
     /// (« BC4 »…, comparé au format DDS de la texture).
     pub masks: std::collections::BTreeMap<u32, (u32, Option<String>)>,
+    /// Seconde couche de couleur par shader : rôle de la texture, mêlée à
+    /// la couleur de base par l'alpha des couleurs de sommet (1 : couleur de
+    /// base, 0 : seconde couche).
+    pub layers: std::collections::BTreeMap<u32, u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -54,6 +58,7 @@ struct ShaderEntry {
     role: String,
     mask: Option<String>,
     mask_format: Option<String>,
+    layer: Option<String>,
     #[allow(dead_code, reason = "documentation dans le fichier")]
     source: Option<String>,
 }
@@ -74,6 +79,7 @@ impl ColorRoles {
             .ok_or(format!("rôle « {} » illisible", file.default.role))?;
         let mut by_shader = std::collections::BTreeMap::new();
         let mut masks = std::collections::BTreeMap::new();
+        let mut layers = std::collections::BTreeMap::new();
         for entry in file.shader {
             let shader =
                 number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
@@ -91,11 +97,16 @@ impl ColorRoles {
                 }
                 (None, None) => {}
             }
+            if let Some(layer) = entry.layer {
+                let layer = number(&layer).ok_or(format!("couche « {layer} » illisible"))?;
+                layers.insert(shader, layer);
+            }
         }
         Ok(Self {
             default,
             by_shader,
             masks,
+            layers,
         })
     }
 
@@ -132,6 +143,15 @@ impl Material {
             .iter()
             .find(|(_, role)| role == wanted)
             .map(|(path, _)| (path.as_str(), format.as_deref()))
+    }
+
+    /// Seconde couche de couleur selon la table (chemin de la texture).
+    pub fn layer(&self, roles: &ColorRoles) -> Option<&str> {
+        let wanted = roles.layers.get(&self.shader)?;
+        self.textures
+            .iter()
+            .find(|(_, role)| role == wanted)
+            .map(|(path, _)| path.as_str())
     }
 
     /// Texture de couleur de base : rôle propre au shader s'il est dans la
@@ -317,6 +337,13 @@ mod tests {
         let roles = ColorRoles::builtin();
         assert_eq!(roles.default, ROLE_BASE_COLOR);
         assert_eq!(roles.by_shader.get(&0x33), Some(&0x49E5_C1E3));
+        assert_eq!(roles.layers.get(&0x25), Some(&0xAD10_F602));
+        let rock = Material {
+            shader: 0x25,
+            textures: vec![("a.dds".into(), 0xB067_E858), ("b.dds".into(), 0xAD10_F602)],
+        };
+        assert_eq!(rock.base_color(&roles), Some("a.dds"));
+        assert_eq!(rock.layer(&roles), Some("b.dds"));
         assert_eq!(
             roles.masks.get(&0x22),
             Some(&(0x43FD_6D66, Some("BC4".to_owned())))

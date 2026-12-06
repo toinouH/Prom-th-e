@@ -380,6 +380,30 @@ fn read_materials<'a>(
                             .push(format!("masque ignoré : {} ({error})", path.display())),
                     }
                 }
+                // Seconde couche de couleur (matériaux à deux couches).
+                if let Some(relative) = material.layer(roles())
+                    && let Some(layer) = locate(base, &material_path, relative)
+                {
+                    let path = base.join(&layer);
+                    let loaded =
+                        std::fs::read(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                client_assets::texture::TextureData::from_dds(&bytes)
+                                    .map(|_| bytes)
+                                    .map_err(|e| e.to_string())
+                            });
+                    match loaded {
+                        Ok(bytes) => {
+                            assets.textures.insert(layer.clone(), bytes);
+                            assets.layers.insert(material_path.clone(), layer);
+                        }
+                        Err(error) => bilan.problems.push(format!(
+                            "seconde couche ignorée : {} ({error})",
+                            path.display()
+                        )),
+                    }
+                }
                 assets.base_colors.insert(material_path, texture);
             }
             Ok(Owmat::ModelLook(_)) => bilan.problems.push(format!(

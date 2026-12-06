@@ -7,6 +7,10 @@
 #
 # Ne jamais deviner : n'ajouter une entrée qu'après avoir vérifié le rendu.
 #
+# `layer` (facultatif) : seconde couche de couleur, mêlée à la première par
+# l'alpha des couleurs de sommet (1 : `role`, 0 : `layer`). Le client affiche
+# pour l'instant la couche dominante de chaque partie.
+#
 # `mask` (facultatif) : rôle d'un masque d'opacité ; `mask_format` limite la
 # règle aux masques de ce format. La partie est alors découpée (pixels du
 # masque sous 50 % non dessinés).
@@ -35,4 +39,5 @@ source = "Soldier: 76 (partie 2) : seule texture sRGB du matériau (BC7 sRGB 512
 [[shader]]
 shader = "0x25"
 role = "0xB067E858"
-source = "Practice Range 2.25 : rochers à deux couches (8 matériaux, ex. 000000002F25) ; 0xB067E858 = grès en strates, BC1 sRGB 1024, couche principale ; 0xAD10F602 = seconde couche presque blanche (BC1 sRGB 512), mêlée par le masque 0x66CED33B, d'où des rochers gris-blanc ; rendu à vérifier"
+layer = "0xAD10F602"
+source = "Practice Range 2.25 : matériaux à deux couches (8, rochers et sols de béton). Couche 0xB067E858 : grès des rochers (7F20, BC1 sRGB 1024) mais texture presque blanche (522C) sur le béton ; couche 0xAD10F602 : l'inverse (522C sur les rochers, béton 2349/2874 sur les sols). L'alpha des couleurs de sommet les mêle : moyenne 0,56–0,60 sur les rochers, 0,35–0,41 sur les sols. Rochers vérifiés en jeu avec 0xB067E858 seul ; sol blanc avec cette seule couche"
