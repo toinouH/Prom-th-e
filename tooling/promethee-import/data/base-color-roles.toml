@@ -89,3 +89,13 @@ source = "Practice Range 2.25 : carte holographique (000000002F37, BC1 sRGB 1024
 material = "0x24DC"
 translucent = 0.35
 source = "Practice Range 2.25 : voile des petites portes de la salle d'apparition (shader 0x32, modèles 000000002C6B et 000000002C71) ; translucide jaune dans le jeu, opacité choisie à l'œil"
+
+[[material]]
+material = "0x20C6"
+additive = true
+source = "Practice Range 2.25 : rayonnement autour des packs de soin (shader 0x32, modèle 000000000F76) ; sa texture 000000001D8E (8×256) va du noir au bleu, un dégradé de lueur additive"
+
+[[material]]
+material = "0x20D6"
+additive = true
+source = "Practice Range 2.25 : second rayonnement du même modèle 000000000F76, même dégradé 000000001D8E"

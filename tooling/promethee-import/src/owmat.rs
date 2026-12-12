@@ -522,6 +522,10 @@ mod tests {
             roles.blend("Models/x/Materials/0000000024DC.owmat", 0x32),
             Some(Some(0.35))
         );
+        assert_eq!(
+            roles.blend("Models/x/Materials/0000000020C6.owmat", 0x32),
+            Some(None)
+        );
         assert_eq!(roles.blend("Materials/000000000001.owmat", 0x32), None);
         assert_eq!(
             roles.masks.get(&0x22),
