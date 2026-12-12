@@ -28,7 +28,9 @@ pub struct ColorRoles {
     pub by_shader: std::collections::BTreeMap<u32, u32>,
     /// Masque d'opacité par shader : rôle, et format exigé s'il y en a un
     /// (« BC4 »…, comparé au format DDS de la texture).
-    pub masks: std::collections::BTreeMap<u32, (u32, Option<String>)>,
+    /// Masque d'opacité par shader : rôle, et formats acceptés avec le
+    /// canal qui porte l'opacité (vide : tout format, canal 0).
+    pub masks: std::collections::BTreeMap<u32, (u32, Vec<(String, u8)>)>,
     /// Seconde couche de couleur par shader : rôle de la texture, mêlée à
     /// la couleur de base par l'alpha des couleurs de sommet (1 : couleur de
     /// base, 0 : seconde couche).
@@ -64,6 +66,8 @@ struct ShaderEntry {
     role: String,
     mask: Option<String>,
     mask_format: Option<String>,
+    #[serde(default)]
+    mask_formats: Vec<String>,
     layer: Option<String>,
     #[serde(default)]
     fallback: Vec<String>,
@@ -99,15 +103,28 @@ impl ColorRoles {
             if by_shader.insert(shader, role).is_some() {
                 return Err(format!("shader 0x{shader:X} présent deux fois"));
             }
-            match (entry.mask, entry.mask_format) {
-                (Some(mask), format) => {
+            // Formats acceptés : « BC4 » (canal R) ou « BC1:G ».
+            let mut formats: Vec<(String, u8)> = Vec::new();
+            for spec in entry.mask_format.iter().chain(&entry.mask_formats) {
+                let (format, channel) = spec.split_once(':').unwrap_or((spec, "R"));
+                let channel = match channel {
+                    "R" => 0,
+                    "G" => 1,
+                    "B" => 2,
+                    "A" => 3,
+                    other => return Err(format!("canal « {other} » inconnu (R, G, B ou A)")),
+                };
+                formats.push((format.to_owned(), channel));
+            }
+            match entry.mask {
+                Some(mask) => {
                     let mask = number(&mask).ok_or(format!("masque « {mask} » illisible"))?;
-                    masks.insert(shader, (mask, format));
+                    masks.insert(shader, (mask, formats));
                 }
-                (None, Some(_)) => {
-                    return Err(format!("shader 0x{shader:X} : mask_format sans mask"));
+                None if !formats.is_empty() => {
+                    return Err(format!("shader 0x{shader:X} : format de masque sans mask"));
                 }
-                (None, None) => {}
+                None => {}
             }
             if !entry.fallback.is_empty() {
                 let list = entry
@@ -160,14 +177,14 @@ pub struct Material {
 }
 
 impl Material {
-    /// Masque d'opacité selon la table : chemin de la texture et format
-    /// exigé (à vérifier sur le fichier).
-    pub fn opacity<'a>(&'a self, roles: &'a ColorRoles) -> Option<(&'a str, Option<&'a str>)> {
-        let (wanted, format) = roles.masks.get(&self.shader)?;
+    /// Masque d'opacité selon la table : chemin de la texture et formats
+    /// acceptés avec leur canal (à vérifier sur le fichier).
+    pub fn opacity<'a>(&'a self, roles: &'a ColorRoles) -> Option<(&'a str, &'a [(String, u8)])> {
+        let (wanted, formats) = roles.masks.get(&self.shader)?;
         self.textures
             .iter()
             .find(|(_, role)| role == wanted)
-            .map(|(path, _)| (path.as_str(), format.as_deref()))
+            .map(|(path, _)| (path.as_str(), formats.as_slice()))
     }
 
     /// Seconde couche de couleur selon la table (chemin de la texture).
@@ -398,7 +415,10 @@ mod tests {
         assert!(roles.srgb.contains(&0x32));
         assert_eq!(
             roles.masks.get(&0x22),
-            Some(&(0x43FD_6D66, Some("BC4".to_owned())))
+            Some(&(
+                0x43FD_6D66,
+                vec![("BC4".to_owned(), 0), ("BC1".to_owned(), 1)]
+            ))
         );
         assert!(ColorRoles::parse("[default]\nrole = \"zz\"").is_err());
         let twice = "[default]\nrole = \"1\"\n[[shader]]\nshader = \"2\"\nrole = \"3\"\n\

@@ -43,7 +43,9 @@ struct VertexInput
     [[vk::location(7)]] float4 modelCol3 : MODEL3;
     // rgb = couleur, a = couche (entier exact en flottant).
     [[vk::location(8)]] float4 material : MATERIAL;
-    // x = seuil de découpe par l'alpha de la texture (0 : pas de découpe).
+    // x = seuil de découpe par l'alpha de la texture (0 : pas de découpe) ;
+    // z = couche + 1 d'une seconde couleur mêlée selon l'alpha des sommets
+    // (0 : aucune).
     [[vk::location(10)]] float4 options : OPTIONS;
 };
 
@@ -60,6 +62,7 @@ struct VertexOutput
     // texture en travers de la surface.
     nointerpolation float layer : LAYER;
     nointerpolation float cutoff : CUTOFF;
+    nointerpolation float second : SECOND;
     float weight : WEIGHT;
 };
 
@@ -82,6 +85,7 @@ VertexOutput vertexMain(VertexInput input)
     output.uv = input.uv;
     output.layer = input.material.a;
     output.cutoff = input.options.x;
+    output.second = input.options.z;
     output.weight = input.weight;
     return output;
 }
@@ -99,6 +103,12 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     if (texel.a < input.cutoff)
         discard;
     float3 albedo = texel.rgb;
+    // Matériau à deux couches : mélange selon l'alpha des sommets.
+    if (input.second > 0.5)
+    {
+        float3 other = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.second) - 1.0)).rgb;
+        albedo = lerp(other, albedo, saturate(input.weight));
+    }
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.

@@ -186,6 +186,9 @@ pub struct SceneMaterial {
     /// [`SceneModel::textures`] ; la partie est découpée selon son premier
     /// canal.
     pub opacity: Option<usize>,
+    /// Canal du masque qui porte l'opacité (`extras.owOpacityChannel`,
+    /// 0 = rouge par défaut).
+    pub opacity_channel: u8,
     /// Seconde couche de couleur (`extras.owLayerTexture`), mêlée à la
     /// couleur de base par l'alpha des couleurs de sommet (1 : base,
     /// 0 : seconde couche).
@@ -407,6 +410,10 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .and_then(|e| e.get("owOpacityTexture")?.as_u64())
             .and_then(|index| document.textures().nth(index as usize))
             .and_then(|texture| load_texture(&mut scene, texture));
+        let opacity_channel = extras
+            .as_ref()
+            .and_then(|e| e.get("owOpacityChannel")?.as_u64())
+            .map_or(0, |c| c.min(3) as u8);
         let layer = extras
             .as_ref()
             .and_then(|e| e.get("owLayerTexture")?.as_u64())
@@ -425,6 +432,7 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             name: material.name().unwrap_or("").to_owned(),
             base_color,
             opacity,
+            opacity_channel,
             layer,
             shader,
             volume,

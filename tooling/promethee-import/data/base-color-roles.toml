@@ -15,8 +15,9 @@
 # matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
 # même rôle porte un masque BC4 dans certains matériaux du shader).
 #
-# `mask` (facultatif) : rôle d'un masque d'opacité ; `mask_format` limite la
-# règle aux masques de ce format. La partie est alors découpée (pixels du
+# `mask` (facultatif) : rôle d'un masque d'opacité ; `mask_formats` limite la
+# règle aux masques de ces formats, avec le canal qui porte l'opacité
+# (« BC4 » ou « BC4:R », « BC1:G »). La partie est alors découpée (pixels du
 # masque sous 50 % non dessinés).
 
 [default]
@@ -27,8 +28,8 @@ source = "Practice Range 2.25 (shaders 0x21, 0x24…) et Soldier: 76 (0x2B, 0x2C
 shader = "0x22"
 role = "0x665648E9"
 mask = "0x43FD6D66"
-mask_format = "BC4"
-source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié. Masque : sur le mur des sprays (000000000AD2), le BC4 1024 au rôle 0x43FD6D66 est blanc exactement sur les vignettes de la planche de couleur ; sur le terrain, ce rôle est surtout en BC1 (autre usage), d'où la limite au BC4"
+mask_formats = ["BC4:R", "BC1:G"]
+source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié. Masque : sur le mur des sprays (000000000AD2), le BC4 1024 au rôle 0x43FD6D66 est blanc exactement sur les vignettes de la planche de couleur ; en BC1 (planches de décalques partagées, ex. 000000002E2E, 00000000091A sur 40 modèles), ce rôle est un masque à plusieurs canaux : le vert couvre les éléments visibles (formes cyan et blanches), le rouge seul marque d'autres zones ; opacité lue dans le vert, à vérifier en jeu (le gris de 2E2E doit disparaître)"
 
 [[shader]]
 shader = "0x26"

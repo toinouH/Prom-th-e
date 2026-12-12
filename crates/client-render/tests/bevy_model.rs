@@ -241,6 +241,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     color,
                     base_color,
                     cutout: false,
+                    second_color: None,
                     hidden: false,
                     overlay: false,
                 }])),
@@ -300,6 +301,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             color: [1.0; 3],
             base_color: texture(rgb),
             cutout: false,
+            second_color: None,
             hidden: false,
             overlay,
         }]))
@@ -364,6 +366,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
                 TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS"),
             )),
             cutout: false,
+            second_color: None,
             hidden: false,
             overlay: false,
         }]))
@@ -436,6 +439,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             color: [1.0; 3],
             base_color: Some(base_color.clone()),
             cutout: false,
+            second_color: None,
             hidden,
             overlay: false,
         }])),
@@ -475,6 +479,55 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
 
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans
 /// le triangle de démonstration.
+/// Matériau à deux couches : rouge en première, bleu en seconde, sur un
+/// carré dont l'alpha des sommets vaut 0 à gauche et 1 à droite. Bleu à
+/// gauche, rouge à droite, mélange au milieu.
+#[test]
+fn bevy_pass_blends_two_layers_by_vertex_alpha() {
+    let solid = |rgb| {
+        Arc::new(
+            TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS de test"),
+        )
+    };
+    let (red, blue) = (solid([255, 0, 0]), solid([0, 0, 255]));
+    let mut quad = textured_quad();
+    for vertex in &mut quad.vertices {
+        vertex.weight = if vertex.position[0] < 0.0 { 0.0 } else { 1.0 };
+    }
+    let scene = ModelScene {
+        instances: vec![ModelInstance {
+            mesh: Arc::new(quad),
+            transform: Mat4::from_scale(Vec3::splat(4.0)),
+            materials: Some(Arc::from([PartMaterial {
+                color: [1.0; 3],
+                base_color: Some(red),
+                cutout: false,
+                second_color: Some(blue),
+                hidden: false,
+                overlay: false,
+            }])),
+        }],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "deux-couches") else {
+        return;
+    };
+    let half = 6.0 * 20f32.to_radians().tan();
+    let at = |x: f32| {
+        let u = x / half * 0.5 + 0.5;
+        pixel(&pixels, (u * SIZE as f32) as u32, SIZE / 2)
+    };
+    let (left, middle, right) = (at(-1.8), at(0.0), at(1.8));
+    eprintln!("gauche {left:?}, milieu {middle:?}, droite {right:?}");
+    assert!(left[2] > 3 * left[0].max(1), "gauche bleue : {left:?}");
+    assert!(right[0] > 3 * right[2].max(1), "droite rouge : {right:?}");
+    assert!(middle[0] > 20 && middle[2] > 20, "milieu mêlé : {middle:?}");
+}
+
 /// Décalque découpé : un carré vert dont le masque n'ouvre que la moitié
 /// gauche, devant un grand carré rouge. À gauche on voit le vert, à droite
 /// le rouge derrière (et non du noir).
@@ -505,6 +558,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             color: [1.0; 3],
             base_color: Some(base_color.clone()),
             cutout,
+            second_color: None,
             hidden: false,
             overlay: false,
         }])),

@@ -361,7 +361,7 @@ fn read_materials<'a>(
                 }
                 // Masque d'opacité (décalques), si la table en prévoit un
                 // pour ce shader et que le fichier a le format attendu.
-                if let Some((relative, format)) = material.opacity(roles())
+                if let Some((relative, formats)) = material.opacity(roles())
                     && let Some(mask) = locate(base, &material_path, relative)
                 {
                     let path = base.join(&mask);
@@ -372,17 +372,23 @@ fn read_materials<'a>(
                                 let texture = client_assets::texture::TextureData::from_dds(&bytes)
                                     .map_err(|e| e.to_string())?;
                                 let found = format!("{:?}", texture.format);
-                                match format {
-                                    Some(wanted) if !found.eq_ignore_ascii_case(wanted) => {
-                                        Err(format!("format {found}, la table attend {wanted}"))
-                                    }
-                                    _ => Ok(bytes),
+                                if formats.is_empty() {
+                                    return Ok((bytes, 0));
                                 }
+                                // BC1 et BC1 sRGB comptent pour « BC1 ».
+                                let family = found.trim_end_matches("Srgb");
+                                formats
+                                    .iter()
+                                    .find(|(wanted, _)| family.eq_ignore_ascii_case(wanted))
+                                    .map(|(_, channel)| (bytes, *channel))
+                                    .ok_or(format!("format {found}, hors de la table"))
                             });
                     match checked {
-                        Ok(bytes) => {
+                        Ok((bytes, channel)) => {
                             assets.textures.insert(mask.clone(), bytes);
-                            assets.opacity.insert(material_path.clone(), mask);
+                            assets
+                                .opacity
+                                .insert(material_path.clone(), (mask, channel));
                         }
                         // Format différent : autre usage du rôle, pas un masque.
                         Err(error) if error.starts_with("format ") => {}

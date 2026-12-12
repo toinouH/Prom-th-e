@@ -59,6 +59,11 @@ pub struct PartMaterial {
     /// Découpée selon l'alpha de sa texture (décalques) : les pixels sous
     /// 50 % ne sont pas dessinés.
     pub cutout: bool,
+    /// Seconde couche de couleur, mêlée à `base_color` au pixel selon
+    /// l'alpha des couleurs de sommet (1 : `base_color`, 0 : celle-ci).
+    /// Doit avoir le même format, la même taille et les mêmes mipmaps que
+    /// `base_color` (voir `TextureData::layer_pair`).
+    pub second_color: Option<Arc<TextureData>>,
     /// Couche posée sur une autre surface (terrain, marquages) : dessinée
     /// après les surfaces opaques, mélangée selon l'alpha des sommets,
     /// légèrement avancée et sans écrire la profondeur. Évite que les deux
@@ -448,7 +453,10 @@ fn upload_scene(
     let mut used: HashMap<usize, Arc<TextureData>> = HashMap::new();
     for instance in &scene.instances {
         for material in instance.materials.iter().flat_map(|m| m.iter()) {
-            if let Some(texture) = &material.base_color {
+            for texture in [&material.base_color, &material.second_color]
+                .into_iter()
+                .flatten()
+            {
                 used.entry(textures::key(texture))
                     .or_insert_with(|| texture.clone());
             }
@@ -501,6 +509,13 @@ fn upload_scene(
             } else {
                 0.0
             };
+            // Seconde couche : couche + 1 si elle est dans le même tableau
+            // (sinon 0, la première couche seule).
+            record[22] = material
+                .and_then(|m| m.second_color.as_ref())
+                .map(|texture| arrays.slot(texture))
+                .filter(|second| second.array == slot.array && slot != arrays.white)
+                .map_or(0.0, |second| second.layer as f32 + 1.0);
             let overlay = material.is_some_and(|m| m.overlay);
             groups
                 .entry((overlay, slot.array, key(&instance.mesh), part))

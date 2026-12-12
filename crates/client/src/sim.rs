@@ -371,9 +371,10 @@ impl MapScene {
             .iter()
             .map(|material| {
                 let base = material.base_color?;
-                let cut = material
-                    .opacity
-                    .and_then(|mask| scene.textures[base].with_opacity(&scene.textures[mask]));
+                let cut = material.opacity.and_then(|mask| {
+                    scene.textures[base]
+                        .with_opacity(&scene.textures[mask], material.opacity_channel)
+                });
                 Some(match cut {
                     Some(cut) => (Arc::new(cut), true),
                     None => (textures[base].clone(), false),
@@ -391,6 +392,7 @@ impl MapScene {
                     },
                     base_color: colors[i].as_ref().map(|(t, _)| t.clone()),
                     cutout: colors[i].as_ref().is_some_and(|(_, cut)| *cut),
+                    second_color: None,
                     hidden: (filter.untextured && material.base_color.is_none())
                         || (filter.volumes && material.volume != 0)
                         || material.shader.is_some_and(|s| filter.shaders.contains(&s)),
@@ -402,24 +404,23 @@ impl MapScene {
                     color: [0.8; 3],
                     base_color: None,
                     cutout: false,
+                    second_color: None,
                     hidden: false,
                     overlay: false,
                 },
             };
-        // Couche retenue des matériaux à deux couches, une fois par matériau.
-        let layered: Vec<Option<Arc<client_assets::texture::TextureData>>> = scene
+        // Matériaux à deux couches : les deux couleurs rendues compatibles
+        // (même tableau de textures), une fois par matériau.
+        let layered: Vec<Option<[Arc<client_assets::texture::TextureData>; 2]>> = scene
             .materials
             .iter()
             .map(|material| {
                 let (base, layer) = (material.base_color?, material.layer?);
-                let darker = if scene.textures[layer].mean_luminance()
-                    < scene.textures[base].mean_luminance()
-                {
-                    layer
-                } else {
-                    base
-                };
-                Some(textures[darker].clone())
+                let (first, second) = client_assets::texture::TextureData::layer_pair(
+                    &scene.textures[base],
+                    &scene.textures[layer],
+                );
+                Some([Arc::new(first), Arc::new(second)])
             })
             .collect();
         let mut sheets = vec![false; scene.looks.len()];
@@ -431,21 +432,19 @@ impl MapScene {
                 let mut materials: Vec<PartMaterial> =
                     look.materials.iter().map(|m| material(*m)).collect();
                 let mesh = &meshes[look.mesh];
-                // Matériaux à deux couches : en attendant le mélange au
-                // pixel, la couche la plus sombre. L'autre est une couche
-                // presque blanche (poussière) commune à tout le shader 0x25,
-                // tantôt d'un rôle, tantôt de l'autre.
+                // Matériaux à deux couches : mélange au pixel (rendu).
                 for (part, slot) in materials.iter_mut().enumerate() {
-                    let pick = look
+                    let pair = look
                         .materials
                         .get(part)
                         .copied()
                         .flatten()
                         .and_then(|m| layered[m].clone());
-                    if let Some(texture) = pick
+                    if let Some([first, second]) = pair
                         && !slot.cutout
                     {
-                        slot.base_color = Some(texture);
+                        slot.base_color = Some(first);
+                        slot.second_color = Some(second);
                     }
                 }
                 if filter.decal_sheets
@@ -538,6 +537,7 @@ impl HeroModel {
                     color: [1.0; 3],
                     base_color: texture.map(Arc::new),
                     cutout: false,
+                    second_color: None,
                     hidden: false,
                     overlay: false,
                 })
@@ -1124,6 +1124,7 @@ mod pick_tests {
                 name: "Materials/peinture.owmat".into(),
                 base_color: None,
                 opacity: None,
+                opacity_channel: 0,
                 layer: None,
                 shader: Some(0x21),
                 volume,
@@ -1137,7 +1138,7 @@ mod pick_tests {
     }
 
     #[test]
-    fn two_layer_materials_show_the_darker_layer() {
+    fn two_layer_materials_carry_both_layers() {
         use client_assets::texture::{Format, TextureData, testing::solid_dds};
         let texture = |rgb| TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 4, rgb)).unwrap();
         let shown = |base: [u8; 3], layer: [u8; 3]| {
@@ -1147,12 +1148,14 @@ mod pick_tests {
             model.materials[0].layer = Some(1);
             let map = MapScene::new(model, 0.0, &MapFilter::default());
             let material = &map.instances[0].materials.as_ref().unwrap()[0];
-            material.base_color.as_ref().unwrap().level(0)[0]
+            (
+                material.base_color.as_ref().unwrap().level(0)[0],
+                material.second_color.as_ref().unwrap().level(0)[0],
+            )
         };
-        // Rocher : grès en base, poussière blanche en seconde couche.
-        assert_eq!(shown([200, 180, 140], [250, 250, 250]), 200);
-        // Sol : poussière blanche en base, béton en seconde couche.
-        assert_eq!(shown([250, 250, 250], [150, 150, 150]), 150);
+        // Sol : neige en première couche, béton en seconde ; les deux
+        // gardées, dans l'ordre, pour le mélange au pixel.
+        assert_eq!(shown([250, 250, 250], [150, 150, 150]), (250, 150));
     }
 
     #[test]

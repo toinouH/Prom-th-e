@@ -521,7 +521,8 @@ pub struct MapAssets {
     /// Matériaux lus → index de leur shader.
     pub shaders: std::collections::HashMap<String, u32>,
     /// Matériau → chemin de son masque d'opacité (décalques).
-    pub opacity: std::collections::HashMap<String, String>,
+    /// Matériau → masque d'opacité : chemin et canal de l'opacité (0 = R).
+    pub opacity: std::collections::HashMap<String, (String, u8)>,
     /// Matériau → chemin de sa seconde couche de couleur (mêlée par l'alpha
     /// des couleurs de sommet).
     pub layers: std::collections::HashMap<String, String>,
@@ -560,7 +561,7 @@ impl<'a> MaterialWriter<'a> {
             assets
                 .opacity
                 .get(path)
-                .and_then(|mask| self.embed(b, assets, mask))
+                .and_then(|(mask, channel)| Some((self.embed(b, assets, mask)?, *channel)))
         });
         let layer = texture.and_then(|_| {
             assets
@@ -585,11 +586,14 @@ impl<'a> MaterialWriter<'a> {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
             material["extras"]["owLayerTexture"] = json!(layer);
         }
-        if let Some(mask) = mask {
+        if let Some((mask, channel)) = mask {
             // Alpha d'un masque à part (pas celui de la texture de couleur) :
             // noté en extras, lu par le chargeur de Prométhée.
             material["alphaMode"] = json!("MASK");
             material["extras"]["owOpacityTexture"] = json!(mask);
+            if channel != 0 {
+                material["extras"]["owOpacityChannel"] = json!(channel);
+            }
         }
         self.materials.push(material);
         self.of.insert(path.as_str(), self.materials.len() - 1);
@@ -783,9 +787,10 @@ mod map_tests {
     fn decal_masks_travel_to_the_scene_loader() {
         use client_assets::texture::{Format, testing::solid_dds};
         let (map, mut assets) = mini_map();
-        assets
-            .opacity
-            .insert("Materials/red.owmat".into(), "Textures/mask.dds".into());
+        assets.opacity.insert(
+            "Materials/red.owmat".into(),
+            ("Textures/mask.dds".into(), 0),
+        );
         assets.textures.insert(
             "Textures/mask.dds".into(),
             solid_dds(Format::Rgba8, 8, [0, 0, 0]),
@@ -800,7 +805,7 @@ mod map_tests {
         let (base, mask) = (material.base_color.unwrap(), material.opacity.unwrap());
         assert_ne!(base, mask);
         let cut = scene.textures[base]
-            .with_opacity(&scene.textures[mask])
+            .with_opacity(&scene.textures[mask], material.opacity_channel)
             .expect("mêmes dimensions");
         assert!(
             cut.level(0).as_chunks::<4>().0.iter().all(|p| p[3] == 0),
