@@ -356,8 +356,8 @@ impl TextureData {
                         }
                     }
                     let at = start + ((y * w + x) * 4) as usize;
-                    for c in 0..3 {
-                        if let Some(mean) = sum[c].checked_div(count) {
+                    for (c, total) in sum.iter().enumerate() {
+                        if let Some(mean) = total.checked_div(count) {
                             self.data[at + c] = mean as u8;
                         }
                     }
