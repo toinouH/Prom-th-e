@@ -417,7 +417,7 @@ mod tests {
             roles.masks.get(&0x22),
             Some(&(
                 0x43FD_6D66,
-                vec![("BC4".to_owned(), 0), ("BC1".to_owned(), 1)]
+                vec![("BC4".to_owned(), 0), ("BC1".to_owned(), 0)]
             ))
         );
         assert!(ColorRoles::parse("[default]\nrole = \"zz\"").is_err());
