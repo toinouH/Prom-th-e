@@ -210,12 +210,31 @@ impl Plugin for SandboxPlugin {
             .init_resource::<CommandOutbox>()
             .init_resource::<LocalPlayer>()
             .add_systems(Startup, enter_world)
-            .add_systems(Update, inspect_map)
+            .add_systems(Update, (inspect_map, tune_decals))
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
             .add_systems(Last, |mut outbox: ResMut<CommandOutbox>| outbox.0.clear());
     }
+}
+
+/// F2 / F3 : baisse ou relève le relèvement de l'alpha des décalques (traits
+/// des marquages au sol vus de loin), par pas de 0,05, et l'écrit dans le
+/// journal.
+fn tune_decals(keys: Res<ButtonInput<KeyCode>>, mut sharpen: ResMut<client_render::DecalSharpen>) {
+    let step = match (
+        keys.just_pressed(KeyCode::F2),
+        keys.just_pressed(KeyCode::F3),
+    ) {
+        (true, false) => -0.05,
+        (false, true) => 0.05,
+        _ => return,
+    };
+    sharpen.0 = (sharpen.0 + step).clamp(0.0, 2.0);
+    info!(
+        "décalques : relèvement de l'alpha {:.2} par niveau de mipmap (F2 / F3)",
+        sharpen.0
+    );
 }
 
 /// F1 : écrit dans le journal la partie de la carte visée par la caméra

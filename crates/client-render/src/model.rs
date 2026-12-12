@@ -159,15 +159,30 @@ impl ModelCamera {
     }
 }
 
+/// Relèvement de l'alpha des décalques découpés, par niveau de mipmap lu
+/// (alpha-test anti-crénelé) : plus fort, les traits fins restent visibles
+/// de plus loin, mais s'épaississent. Réglable en jeu.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct DecalSharpen(pub f32);
+
+impl Default for DecalSharpen {
+    fn default() -> Self {
+        Self(0.25)
+    }
+}
+
 #[derive(Resource, Clone)]
 struct ModelShader(Handle<Shader>);
 
 pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
+        .init_resource::<DecalSharpen>()
         .add_plugins((
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
+            ExtractResourcePlugin::<DecalSharpen>::default(),
         ));
 
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -639,6 +654,7 @@ fn draw_model(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
+    sharpen: Option<Res<DecalSharpen>>,
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
@@ -669,7 +685,11 @@ fn draw_model(
         view_proj_col1: columns[1],
         view_proj_col2: columns[2],
         view_proj_col3: columns[3],
-        light_direction: light.normalize().extend(0.0).to_array(),
+        // w : relèvement de l'alpha des décalques par niveau de mipmap.
+        light_direction: light
+            .normalize()
+            .extend(sharpen.map_or(DecalSharpen::default().0, |s| s.0))
+            .to_array(),
         light_color: [0.85, 0.82, 0.78, 0.35],
     };
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
