@@ -103,7 +103,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     // Décalques : les pixels hors du masque ne sont pas dessinés. Plus le
     // niveau de mipmap lu est réduit, plus la moyenne y a dilué les détails
     // fins : l'alpha est relevé par niveau (alpha-test anti-crénelé de Ben
-    // Golus ; un quart par défaut, réglable), sans les épaissir comme un
+    // Golus ; 0,35 par défaut, réglé en jeu, F2 / F3), sans les épaissir comme un
     // maximum.
     // Dérivées hors de toute condition (contrôle de flux uniforme exigé).
     uint width, height, layers;
@@ -111,7 +111,13 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float2 texels = input.uv * float2(width, height);
     float2 dx = ddx(texels);
     float2 dy = ddy(texels);
-    float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
+    // Niveau lu par un filtrage anisotrope (jusqu'à 8 échantillons) : le
+    // grand axe divisé par le nombre d'échantillons, pas le grand axe seul,
+    // sinon les traits vus en biais seraient trop relevés et déformés.
+    float major = sqrt(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
+    float minor = sqrt(max(min(dot(dx, dx), dot(dy, dy)), 1e-8));
+    float samples = min(ceil(major / minor), 8.0);
+    float lod = log2(major / samples);
     if (input.cutoff > 0.0 && texel.a * (1.0 + max(lod, 0.0) * frame.lightDirection.w) < input.cutoff)
         discard;
     float3 albedo = texel.rgb;

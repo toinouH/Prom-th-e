@@ -168,7 +168,7 @@ pub struct DecalSharpen(pub f32);
 
 impl Default for DecalSharpen {
     fn default() -> Self {
-        Self(0.25)
+        Self(0.35)
     }
 }
 
