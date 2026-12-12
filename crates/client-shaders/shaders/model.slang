@@ -99,8 +99,18 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float sky = normal.y * 0.5 + 0.5;
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));
-    // Décalques : les pixels hors du masque ne sont pas dessinés.
-    if (texel.a < input.cutoff)
+    // Décalques : les pixels hors du masque ne sont pas dessinés. Plus le
+    // niveau de mipmap lu est réduit, plus la moyenne y a dilué les détails
+    // fins : l'alpha est relevé d'un quart par niveau (alpha-test
+    // anti-crénelé de Ben Golus), sans les épaissir comme un maximum.
+    // Dérivées hors de toute condition (contrôle de flux uniforme exigé).
+    uint width, height, layers;
+    baseColors.GetDimensions(width, height, layers);
+    float2 texels = input.uv * float2(width, height);
+    float2 dx = ddx(texels);
+    float2 dy = ddy(texels);
+    float lod = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
+    if (input.cutoff > 0.0 && texel.a * (1.0 + max(lod, 0.0) * 0.25) < input.cutoff)
         discard;
     float3 albedo = texel.rgb;
     // Matériau à deux couches : mélange selon l'alpha des sommets.

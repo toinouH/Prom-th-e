@@ -324,10 +324,11 @@ impl TextureData {
         Some(texture)
     }
 
-    /// Alpha des mipmaps d'une texture RGBA8 découpée : le maximum des
-    /// quatre texels du niveau au-dessus, au lieu de la moyenne. La moyenne
-    /// fait passer sous le seuil, de loin, les détails fins (traits des
-    /// marquages au sol) ; le maximum les garde, un peu épaissis.
+    /// Mipmaps d'une texture RGBA8 découpée : alpha moyen des quatre texels
+    /// du niveau au-dessus (le rendu le relève selon le niveau lu pour
+    /// garder les détails fins), couleur moyenne des seuls texels visibles
+    /// (le fond masqué la ternirait). Le maximum de l'alpha, essayé avant,
+    /// épaississait les traits vus en biais.
     pub fn keep_thin_alpha(&mut self) {
         if self.format.block_bytes().is_some() {
             return;
@@ -339,16 +340,16 @@ impl TextureData {
             let (start, _) = self.level_range(level);
             for y in 0..h {
                 for x in 0..w {
-                    // Alpha : le maximum ; couleur : la moyenne des seuls
+                    // Alpha : la moyenne ; couleur : la moyenne des seuls
                     // texels visibles (sinon le fond masqué la ternirait).
-                    let (mut alpha, mut sum, mut count) = (0u8, [0u32; 3], 0u32);
+                    let (mut alpha, mut sum, mut count) = (0u32, [0u32; 3], 0u32);
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                         let sx = (x * 2 + dx).min(pw - 1);
                         let sy = (y * 2 + dy).min(ph - 1);
                         let at = previous + ((sy * pw + sx) * 4) as usize;
                         let texel = &self.data[at..at + 4];
-                        alpha = alpha.max(texel[3]);
-                        if texel[3] >= 128 {
+                        alpha += u32::from(texel[3]);
+                        if texel[3] > 0 {
                             for c in 0..3 {
                                 sum[c] += u32::from(texel[c]);
                             }
@@ -361,7 +362,7 @@ impl TextureData {
                             self.data[at + c] = mean as u8;
                         }
                     }
-                    self.data[at + 3] = alpha;
+                    self.data[at + 3] = (alpha / 4) as u8;
                 }
             }
         }
@@ -576,27 +577,36 @@ mod tests {
     }
 
     #[test]
-    fn thin_cutout_lines_survive_mipmaps() {
-        // Trait vertical d'un pixel sur 16 : la moyenne le ferait tomber sous
-        // le seuil dès le premier niveau réduit.
+    fn cutout_mipmaps_keep_the_visible_colour() {
+        // Trait vertical d'un pixel sur 16 : sa couleur reste la sienne dans
+        // les niveaux réduits (le fond masqué ne la ternit pas).
         let side = 16u32;
         let mut level = Vec::new();
         for _y in 0..side {
             for x in 0..side {
-                level.extend_from_slice(&[255, 255, 0, if x == 5 { 255 } else { 0 }]);
+                level.extend_from_slice(&if x == 5 {
+                    [255, 255, 0, 255]
+                } else {
+                    [0, 0, 0, 0]
+                });
             }
         }
         let mut texture = rgba8_with_mips(Format::Rgba8Srgb, side, side, level);
         texture.keep_thin_alpha();
         for mip in 1..texture.mips {
-            let visible = texture
+            let strongest = texture
                 .level(mip)
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .filter(|p| p[3] >= 128)
-                .count();
-            assert!(visible > 0, "trait perdu au niveau {mip}");
+                .max_by_key(|p| p[3])
+                .unwrap();
+            assert_eq!(
+                &strongest[..3],
+                &[255, 255, 0],
+                "couleur ternie au niveau {mip}"
+            );
+            assert!(strongest[3] > 0, "trait perdu au niveau {mip}");
         }
     }
 
