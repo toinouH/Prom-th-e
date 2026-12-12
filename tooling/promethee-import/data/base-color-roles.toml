@@ -29,7 +29,7 @@ shader = "0x22"
 role = "0x665648E9"
 mask = "0x43FD6D66"
 mask_formats = ["BC4:R", "BC1:R"]
-source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié. Masque : sur le mur des sprays (000000000AD2), le BC4 1024 au rôle 0x43FD6D66 est blanc exactement sur les vignettes de la planche de couleur ; en BC1 (planches de décalques partagées, ex. 000000002E2E, 00000000091A sur 40 modèles), ce rôle est un masque à plusieurs canaux : l'opacité est dans le rouge (bandes blanches et formes rouges visibles, gris de la couleur noir dans le masque) ; le vert, essayé d'abord, rendait invisible le décalque blanc de 2E2E"
+source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256–512 px ; rendu vérifié. Masque : sur le mur des sprays (000000000AD2), le BC4 1024 au rôle 0x43FD6D66 est blanc exactement sur les vignettes de la planche de couleur ; en BC1 (planches de décalques partagées, ex. 000000002E2E, 00000000091A sur 40 modèles), ce rôle est un masque à plusieurs canaux : l'opacité est dans le rouge (bandes blanches et formes rouges visibles, gris de la couleur noir dans le masque) ; le vert, essayé d'abord, rendait invisible le décalque blanc de 2E2E ; rendu vérifié en jeu avec le rouge (triangles blancs et marquages jaunes, sans fond gris)"
 
 [[shader]]
 shader = "0x26"
