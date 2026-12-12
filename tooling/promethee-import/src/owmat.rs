@@ -22,7 +22,7 @@ pub const DEFAULT_ROLES: &str = include_str!("../data/base-color-roles.toml");
 
 /// Rôle de la couleur de base, par shader : une entrée par shader observé,
 /// et un rôle par défaut pour les autres.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ColorRoles {
     pub default: u32,
     pub by_shader: std::collections::BTreeMap<u32, u32>,
@@ -44,6 +44,13 @@ pub struct ColorRoles {
     /// Shaders qu'on traverse dans le jeu (hologrammes, voiles) : leurs
     /// parties restent affichées mais hors de la collision.
     pub ghosts: std::collections::BTreeSet<u32>,
+    /// Opacité des shaders translucides (vitres…), entre 0 et 1.
+    pub translucent: std::collections::BTreeMap<u32, f32>,
+    /// Shaders en mélange additif (hologrammes, cônes de lumière).
+    pub additive: std::collections::BTreeSet<u32>,
+    /// Mélange propre à un matériau (index de ressource), prioritaire sur
+    /// celui de son shader : opacité, ou `None` pour l'additif.
+    pub material_blend: std::collections::BTreeMap<u64, Option<f32>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -52,6 +59,20 @@ struct RolesFile {
     default: RoleEntry,
     #[serde(default)]
     shader: Vec<ShaderEntry>,
+    #[serde(default)]
+    material: Vec<MaterialEntry>,
+}
+
+/// Mélange propre à un matériau (`[[material]]`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaterialEntry {
+    material: String,
+    translucent: Option<f32>,
+    #[serde(default)]
+    additive: bool,
+    #[allow(dead_code)]
+    source: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -78,6 +99,9 @@ struct ShaderEntry {
     srgb: bool,
     #[serde(default = "solid")]
     collision: bool,
+    translucent: Option<f32>,
+    #[serde(default)]
+    additive: bool,
     #[allow(dead_code, reason = "documentation dans le fichier")]
     source: Option<String>,
 }
@@ -102,6 +126,8 @@ impl ColorRoles {
         let mut fallbacks = std::collections::BTreeMap::new();
         let mut srgb = std::collections::BTreeSet::new();
         let mut ghosts = std::collections::BTreeSet::new();
+        let mut translucent = std::collections::BTreeMap::new();
+        let mut additive = std::collections::BTreeSet::new();
         for entry in file.shader {
             let shader =
                 number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
@@ -146,10 +172,37 @@ impl ColorRoles {
             if !entry.collision {
                 ghosts.insert(shader);
             }
+            if entry.additive {
+                additive.insert(shader);
+            }
+            if let Some(opacity) = entry.translucent {
+                if !(0.0..=1.0).contains(&opacity) {
+                    return Err(format!(
+                        "shader 0x{shader:X} : opacité {opacity} hors de 0–1"
+                    ));
+                }
+                translucent.insert(shader, opacity);
+            }
             if let Some(layer) = entry.layer {
                 let layer = number(&layer).ok_or(format!("couche « {layer} » illisible"))?;
                 layers.insert(shader, layer);
             }
+        }
+        let mut material_blend = std::collections::BTreeMap::new();
+        for entry in file.material {
+            let index = u64::from_str_radix(entry.material.trim().trim_start_matches("0x"), 16)
+                .map_err(|_| format!("matériau « {} » illisible", entry.material))?;
+            let blend = match (entry.translucent, entry.additive) {
+                (Some(opacity), false) if (0.0..=1.0).contains(&opacity) => Some(opacity),
+                (None, true) => None,
+                _ => {
+                    return Err(format!(
+                        "matériau {} : translucent (0–1) ou additive, l'un des deux",
+                        entry.material
+                    ));
+                }
+            };
+            material_blend.insert(index, blend);
         }
         Ok(Self {
             default,
@@ -159,6 +212,9 @@ impl ColorRoles {
             fallbacks,
             srgb,
             ghosts,
+            translucent,
+            additive,
+            material_blend,
         })
     }
 
@@ -189,6 +245,25 @@ pub struct Material {
 /// Par défaut, les parties d'un shader comptent dans la collision.
 fn solid() -> bool {
     true
+}
+
+impl ColorRoles {
+    /// Mélange d'un matériau (chemin de son `.owmat`) : `Some(Some(o))`
+    /// translucide d'opacité `o`, `Some(None)` additif, `None` opaque.
+    pub fn blend(&self, material_path: &str, shader: u32) -> Option<Option<f32>> {
+        let index = material_path
+            .rsplit(['/', '\\'])
+            .next()
+            .and_then(|name| name.split('.').next())
+            .and_then(|stem| u64::from_str_radix(stem, 16).ok());
+        if let Some(own) = index.and_then(|i| self.material_blend.get(&i)) {
+            return Some(*own);
+        }
+        if self.additive.contains(&shader) {
+            return Some(None);
+        }
+        self.translucent.get(&shader).map(|o| Some(*o))
+    }
 }
 
 impl Material {
@@ -409,6 +484,12 @@ mod tests {
         assert_eq!(roles.default, ROLE_BASE_COLOR);
         assert_eq!(roles.by_shader.get(&0x33), Some(&0x49E5_C1E3));
         assert_eq!(roles.layers.get(&0x25), Some(&0xAD10_F602));
+        assert!(
+            roles
+                .translucent
+                .get(&0x26)
+                .is_some_and(|o| *o > 0.0 && *o < 1.0)
+        );
         let rock = Material {
             shader: 0x25,
             textures: vec![("a.dds".into(), 0xB067_E858), ("b.dds".into(), 0xAD10_F602)],
@@ -429,6 +510,19 @@ mod tests {
         );
         assert!(roles.srgb.contains(&0x32));
         assert!(roles.ghosts.contains(&0x32) && !roles.ghosts.contains(&0x21));
+        assert_eq!(
+            roles.blend("Materials/000000000AF0.owmat", 0x26),
+            Some(Some(0.35))
+        );
+        assert_eq!(
+            roles.blend("Materials/000000000001.owmat", 0x38),
+            Some(None)
+        );
+        assert_eq!(
+            roles.blend("Models/x/Materials/0000000024DC.owmat", 0x32),
+            Some(Some(0.35))
+        );
+        assert_eq!(roles.blend("Materials/000000000001.owmat", 0x32), None);
         assert_eq!(
             roles.masks.get(&0x22),
             Some(&(

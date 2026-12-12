@@ -399,6 +399,8 @@ impl MapScene {
                     overlay: material
                         .shader
                         .is_some_and(|s| filter.overlays.contains(&s)),
+                    translucent: material.translucent,
+                    additive: material.additive,
                 },
                 None => PartMaterial {
                     color: [0.8; 3],
@@ -407,6 +409,8 @@ impl MapScene {
                     second_color: None,
                     hidden: false,
                     overlay: false,
+                    translucent: None,
+                    additive: false,
                 },
             };
         // Matériaux à deux couches : les deux couleurs rendues compatibles
@@ -540,6 +544,8 @@ impl HeroModel {
                     second_color: None,
                     hidden: false,
                     overlay: false,
+                    translucent: None,
+                    additive: false,
                 })
                 .collect()
         });
@@ -1126,6 +1132,8 @@ mod pick_tests {
                 opacity: None,
                 opacity_channel: 0,
                 layer: None,
+                translucent: None,
+                additive: false,
                 shader: Some(0x21),
                 volume,
             }],

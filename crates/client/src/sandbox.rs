@@ -210,7 +210,7 @@ impl Plugin for SandboxPlugin {
             .init_resource::<CommandOutbox>()
             .init_resource::<LocalPlayer>()
             .add_systems(Startup, enter_world)
-            .add_systems(Update, (inspect_map, tune_decals))
+            .add_systems(Update, (inspect_map, tune_decals, tune_translucency))
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
@@ -235,6 +235,26 @@ fn tune_decals(keys: Res<ButtonInput<KeyCode>>, mut sharpen: ResMut<client_rende
         "décalques : relèvement de l'alpha {:.2} par niveau de mipmap (F2 / F3)",
         sharpen.0
     );
+}
+
+/// F4 / F5 : baisse ou relève l'opacité des surfaces translucides (vitres,
+/// voiles), à la place de celle de leur matériau, par pas de 0,05 ; écrit
+/// la valeur dans le journal.
+fn tune_translucency(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut opacity: ResMut<client_render::TranslucentOpacity>,
+) {
+    let step = match (
+        keys.just_pressed(KeyCode::F4),
+        keys.just_pressed(KeyCode::F5),
+    ) {
+        (true, false) => -0.05,
+        (false, true) => 0.05,
+        _ => return,
+    };
+    let next = (opacity.0.unwrap_or(0.35) + step).clamp(0.05, 1.0);
+    opacity.0 = Some(next);
+    info!("surfaces translucides : opacité {next:.2} (F4 / F5)");
 }
 
 /// F1 : écrit dans le journal la partie de la carte visée par la caméra

@@ -45,8 +45,10 @@ struct VertexInput
     // rgb = couleur, a = couche (entier exact en flottant).
     [[vk::location(8)]] float4 material : MATERIAL;
     // x = seuil de découpe par l'alpha de la texture (0 : pas de découpe) ;
+    // y = opacité d'une vitre (0 : alpha des sommets) ;
     // z = couche + 1 d'une seconde couleur mêlée selon l'alpha des sommets
-    // (0 : aucune).
+    // (0 : aucune) ; w = sortie : 0 opaque, 1 mélangée (alpha prémultiplié),
+    // 2 additive.
     [[vk::location(10)]] float4 options : OPTIONS;
 };
 
@@ -64,6 +66,8 @@ struct VertexOutput
     nointerpolation float layer : LAYER;
     nointerpolation float cutoff : CUTOFF;
     nointerpolation float second : SECOND;
+    nointerpolation float opacity : OPACITY;
+    nointerpolation float additive : ADDITIVE;
     float weight : WEIGHT;
 };
 
@@ -87,6 +91,8 @@ VertexOutput vertexMain(VertexInput input)
     output.layer = input.material.a;
     output.cutoff = input.options.x;
     output.second = input.options.z;
+    output.opacity = input.options.y;
+    output.additive = input.options.w;
     output.weight = input.weight;
     return output;
 }
@@ -130,7 +136,14 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.
-    // Décalque découpé : opaque là où il n'est pas découpé (l'alpha de ses
-    // sommets ne sert pas d'opacité).
-    return float4(lit, input.cutoff > 0.0 ? 1.0 : saturate(input.weight));
+    // Vitre : opacité de la table ; décalque découpé : opaque là où il
+    // n'est pas découpé ; sinon alpha des sommets (couches superposées).
+    // Mélange additif (hologrammes) : couleur non éclairée, ajoutée.
+    if (input.additive > 1.5)
+        return float4(albedo * input.color, 0.0);
+    if (input.additive < 0.5)
+        return float4(lit, 1.0);
+    float alpha = input.opacity > 0.0 ? input.opacity : (input.cutoff > 0.0 ? 1.0 : saturate(input.weight));
+    // Alpha prémultiplié (mélange des couches superposées et des vitres).
+    return float4(lit * alpha, alpha);
 }

@@ -331,6 +331,15 @@ fn read_materials<'a>(
                 assets
                     .shaders
                     .insert(material_path.clone(), material.shader);
+                match roles().blend(&material_path, material.shader) {
+                    Some(Some(opacity)) => {
+                        assets.translucent.insert(material_path.clone(), opacity);
+                    }
+                    Some(None) => {
+                        assets.additive.insert(material_path.clone());
+                    }
+                    None => {}
+                }
                 // Couleur : premier candidat présent (et sRGB si le shader
                 // l'exige).
                 let srgb_only = roles().srgb.contains(&material.shader);

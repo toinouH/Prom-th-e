@@ -244,6 +244,8 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     second_color: None,
                     hidden: false,
                     overlay: false,
+                    translucent: None,
+                    additive: false,
                 }])),
             })
             .collect(),
@@ -304,6 +306,8 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             second_color: None,
             hidden: false,
             overlay,
+            translucent: None,
+            additive: false,
         }]))
     };
     let solid = Arc::new(textured_quad());
@@ -369,6 +373,8 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
             second_color: None,
             hidden: false,
             overlay: false,
+            translucent: None,
+            additive: false,
         }]))
     };
     let quad = Arc::new(textured_quad());
@@ -442,6 +448,8 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             second_color: None,
             hidden,
             overlay: false,
+            translucent: None,
+            additive: false,
         }])),
     };
     // Les deux autres textures sont dans la scène (même tableau) mais
@@ -479,6 +487,80 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
 
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans
 /// le triangle de démonstration.
+/// Vitre bleue à moitié opaque devant un carré rouge, et lueur verte
+/// additive à côté sur le même fond : violet derrière la vitre, rouge et
+/// vert ajoutés sous la lueur.
+#[test]
+fn bevy_pass_blends_glass_and_adds_glows() {
+    let solid = |rgb| {
+        Arc::new(
+            TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS de test"),
+        )
+    };
+    let mesh = Arc::new(textured_quad());
+    let part = |texture: Arc<TextureData>, translucent, additive| {
+        Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(texture),
+            cutout: false,
+            second_color: None,
+            hidden: false,
+            overlay: false,
+            translucent,
+            additive,
+        }]))
+    };
+    let at = |x: f32, z: f32, scale: f32| {
+        Mat4::from_translation(Vec3::new(x, 0.0, z)) * Mat4::from_scale(Vec3::splat(scale))
+    };
+    let scene = ModelScene {
+        instances: vec![
+            ModelInstance {
+                mesh: mesh.clone(),
+                transform: at(0.0, -1.0, 4.0),
+                materials: part(solid([255, 0, 0]), None, false),
+            },
+            ModelInstance {
+                mesh: mesh.clone(),
+                transform: at(-1.0, 0.0, 1.0),
+                materials: part(solid([0, 0, 255]), Some(0.5), false),
+            },
+            ModelInstance {
+                mesh: mesh.clone(),
+                transform: at(1.0, 0.0, 1.0),
+                materials: part(solid([0, 255, 0]), None, true),
+            },
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "vitre-et-lueur") else {
+        return;
+    };
+    let half = 6.0 * 20f32.to_radians().tan();
+    let at = |x: f32| {
+        let u = x / half * 0.5 + 0.5;
+        pixel(&pixels, (u * SIZE as f32) as u32, SIZE / 2)
+    };
+    let (glass, glow, plain) = (at(-1.0), at(1.0), at(0.0));
+    eprintln!("vitre {glass:?}, lueur {glow:?}, fond {plain:?}");
+    assert!(
+        glass[0] > 40 && glass[2] > 40 && glass[1] < 40,
+        "violet : {glass:?}"
+    );
+    assert!(
+        glow[0] > 40 && glow[1] > 150 && glow[2] < 40,
+        "rouge + vert : {glow:?}"
+    );
+    assert!(
+        plain[0] > 40 && plain[1] < 40 && plain[2] < 40,
+        "rouge : {plain:?}"
+    );
+}
+
 /// Matériau à deux couches : rouge en première, bleu en seconde, sur un
 /// carré dont l'alpha des sommets vaut 0 à gauche et 1 à droite. Bleu à
 /// gauche, rouge à droite, mélange au milieu.
@@ -505,6 +587,8 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
                 second_color: Some(blue),
                 hidden: false,
                 overlay: false,
+                translucent: None,
+                additive: false,
             }])),
         }],
     };
@@ -561,6 +645,8 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             second_color: None,
             hidden: false,
             overlay: false,
+            translucent: None,
+            additive: false,
         }])),
     };
     let scene = ModelScene {
@@ -638,6 +724,8 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
             second_color: None,
             hidden: false,
             overlay: false,
+            translucent: None,
+            additive: false,
         }])),
     };
     let scene = ModelScene {

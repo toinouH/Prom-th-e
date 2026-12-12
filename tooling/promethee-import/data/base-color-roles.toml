@@ -8,8 +8,13 @@
 # Ne jamais deviner : n'ajouter une entrée qu'après avoir vérifié le rendu.
 #
 # `layer` (facultatif) : seconde couche de couleur, mêlée à la première par
-# l'alpha des couleurs de sommet et un masque. Le client affiche pour
-# l'instant la plus sombre des deux couches.
+# l'alpha des couleurs de sommet (1 : `role`, 0 : `layer`), au pixel.
+#
+# `translucent` (facultatif) : opacité, entre 0 et 1, des surfaces de ce
+# shader (vitres), mélangées avec ce qu'il y a derrière. `additive = true` :
+# couleur ajoutée à ce qu'il y a derrière (hologrammes, cônes de lumière).
+# Un `[[material]]` (index du matériau, `translucent` ou `additive`) prime sur
+# son shader.
 #
 # `fallback` (facultatif) : autres rôles de couleur, essayés dans l'ordre si le
 # matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
@@ -37,7 +42,8 @@ source = "Practice Range 2.25 : sol et terrain, 129 maillages, BC1/BC7 sRGB 256�
 [[shader]]
 shader = "0x26"
 role = "0x0403F89A"
-source = "Soldier: 76 (partie 3) et Practice Range 2.25 : seule texture sRGB de taille utile (BC1 sRGB 512 × 256) ; rendu à vérifier"
+translucent = 0.35
+source = "Vitres (Practice Range 2.25 : vitre du transpalet, 00000000109F/0000000008D1 ; tous les matériaux 0x26 ont la rampe RGBA8 512×1 au rôle 0x1E7BC53E, typique d'un verre) : translucide, opacité 0.35 choisie à l'œil (la rampe est toute blanche : elle ne donne pas l'opacité), réglable en jeu avec F4 / F5 ; Soldier: 76 (partie 3) et Practice Range 2.25 : seule texture sRGB de taille utile (BC1 sRGB 512 × 256) ; rendu à vérifier"
 
 [[shader]]
 shader = "0x33"
@@ -64,3 +70,22 @@ mask = "0xA5030545"
 mask_formats = ["BC4:R"]
 collision = false
 source = "Practice Range 2.25 : écrans (25 matériaux) ; 0x3C0A54FF = image de l'écran (BC1/BC7 sRGB 512×256 : clavier, « Overwatch comm status », vaisseau), mais BC4 dans certains matériaux ; 0xD569F1CA = dégradé de ciel (BC1 sRGB 256×128) ; 0x4B0D6469 et 0xA26EC15C = dégradé bleu (BC1 sRGB 8×256). Émissifs dans le jeu : ici éclairés comme le reste. Entités du même shader : croix des packs de soins (000000002A14 : couleur 0x3C0A54FF, forme dans le masque BC4 0xA5030545) et voile des petites portes d'apparition (000000002C6B : couleur 0xA5030545, BC1 sRGB 16×256) ; on les traverse dans le jeu, d'où collision = false. Replis 0xD20435D3, 0x4C60A070, 0x42BB2842 : bandes BC7 sRGB des autres écrans, non vérifiées"
+
+[[shader]]
+shader = "0x38"
+role = "0xEDCD5483"
+additive = true
+collision = false
+source = "Practice Range 2.25 : cônes de lumière et clavier holographique (BC1/BC7 sRGB sur fond noir, ex. 0000000009B7, 000000000856) : faits pour s'ajouter à ce qu'il y a derrière"
+
+[[shader]]
+shader = "0x65"
+role = "0x665648E9"
+additive = true
+collision = false
+source = "Practice Range 2.25 : carte holographique (000000002F37, BC1 sRGB 1024 cyan sur fond noir)"
+
+[[material]]
+material = "0x24DC"
+translucent = 0.35
+source = "Practice Range 2.25 : voile des petites portes de la salle d'apparition (shader 0x32, modèles 000000002C6B et 000000002C71) ; translucide jaune dans le jeu, opacité choisie à l'œil"

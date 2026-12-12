@@ -526,6 +526,10 @@ pub struct MapAssets {
     /// Matériau → chemin de sa seconde couche de couleur (mêlée par l'alpha
     /// des couleurs de sommet).
     pub layers: std::collections::HashMap<String, String>,
+    /// Matériau → opacité d'une surface translucide (vitre).
+    pub translucent: std::collections::HashMap<String, f32>,
+    /// Matériaux en mélange additif (hologrammes).
+    pub additive: std::collections::HashSet<String>,
     /// Matériau → règles de collision d'un volume invisible
     /// (`promethee_sim::collision::flags`).
     pub volumes: std::collections::HashMap<String, u8>,
@@ -581,6 +585,16 @@ impl<'a> MaterialWriter<'a> {
         if let Some(rules) = assets.volumes.get(path) {
             // Volume de collision : invisible en jeu, règles pour la collision.
             material["extras"]["owVolume"] = json!(rules);
+        }
+        if assets.additive.contains(path) {
+            // Mélange additif : pas d'équivalent glTF, noté en extras.
+            material["alphaMode"] = json!("BLEND");
+            material["extras"]["owBlend"] = json!("additive");
+        }
+        if let Some(opacity) = assets.translucent.get(path) {
+            // Vitre : mélangée avec ce qu'il y a derrière (glTF standard).
+            material["alphaMode"] = json!("BLEND");
+            material["pbrMetallicRoughness"]["baseColorFactor"] = json!([1.0, 1.0, 1.0, opacity]);
         }
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
@@ -769,6 +783,8 @@ mod map_tests {
             shaders: [("Materials/red.owmat".to_owned(), 0x21)].into(),
             opacity: Default::default(),
             layers: Default::default(),
+            translucent: Default::default(),
+            additive: Default::default(),
             volumes: Default::default(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),
@@ -811,6 +827,20 @@ mod map_tests {
         assert!(
             cut.level(0).as_chunks::<4>().0.iter().all(|p| p[3] == 0),
             "masque noir : tout découpé"
+        );
+    }
+
+    #[test]
+    fn translucent_materials_blend() {
+        let (map, mut assets) = mini_map();
+        assets.translucent.insert("Materials/red.owmat".into(), 0.4);
+        let (glb, _) = map_to_glb(&map, &assets);
+        let scene = client_assets::model::load_glb_scene(&glb).expect("scène lisible");
+        assert_eq!(scene.materials[0].translucent, Some(0.4));
+        let gltf = gltf::Gltf::from_slice(&glb).unwrap();
+        assert_eq!(
+            gltf.materials().next().unwrap().alpha_mode(),
+            gltf::material::AlphaMode::Blend
         );
     }
 

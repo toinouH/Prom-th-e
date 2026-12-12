@@ -21,7 +21,9 @@ use bevy::shader::Shader;
 use client_shaders::{MODEL, TRIANGLE};
 
 pub use backend::GraphicsBackend;
-pub use model::{DecalSharpen, ModelCamera, ModelInstance, ModelScene, PartMaterial};
+pub use model::{
+    DecalSharpen, ModelCamera, ModelInstance, ModelScene, PartMaterial, TranslucentOpacity,
+};
 pub use quality::{GpuCapabilities, QualityTier};
 pub use triangle::TriangleTint;
 

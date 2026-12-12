@@ -193,6 +193,12 @@ pub struct SceneMaterial {
     /// couleur de base par l'alpha des couleurs de sommet (1 : base,
     /// 0 : seconde couche).
     pub layer: Option<usize>,
+    /// Opacité d'une surface translucide (`alphaMode` `BLEND`, alpha du
+    /// facteur de couleur) ; `None` : opaque.
+    pub translucent: Option<f32>,
+    /// Mélange additif (`extras.owBlend` = `additive`) : hologrammes, cônes
+    /// de lumière ; la couleur s'ajoute à ce qu'il y a derrière.
+    pub additive: bool,
     /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
     pub shader: Option<u32>,
     /// Règles d'un volume de collision (`extras.owVolume`, bits de
@@ -428,12 +434,20 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .and_then(|extras| extras.get("owVolume")?.as_u64())
             .and_then(|rules| u8::try_from(rules).ok())
             .unwrap_or(0);
+        let translucent = (material.alpha_mode() == gltf::material::AlphaMode::Blend)
+            .then(|| material.pbr_metallic_roughness().base_color_factor()[3].clamp(0.0, 1.0));
+        let additive = extras
+            .as_ref()
+            .and_then(|e| e.get("owBlend")?.as_str().map(|b| b == "additive"))
+            .unwrap_or(false);
         scene.materials.push(SceneMaterial {
             name: material.name().unwrap_or("").to_owned(),
             base_color,
             opacity,
             opacity_channel,
             layer,
+            translucent,
+            additive,
             shader,
             volume,
         });

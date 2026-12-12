@@ -70,6 +70,13 @@ pub struct PartMaterial {
     /// légèrement avancée et sans écrire la profondeur. Évite que les deux
     /// surfaces confondues se disputent les pixels.
     pub overlay: bool,
+    /// Opacité d'une surface translucide (vitre) : dessinée comme une
+    /// couche superposée, mélangée avec cette opacité. `None` : opaque.
+    pub translucent: Option<f32>,
+    /// Mélange additif (hologrammes, cônes de lumière) : la couleur, non
+    /// éclairée, s'ajoute à ce qu'il y a derrière. Dessinée avec les
+    /// couches superposées, sans tri.
+    pub additive: bool,
 }
 
 /// Un modèle placé dans la scène.
@@ -159,6 +166,12 @@ impl ModelCamera {
     }
 }
 
+/// Opacité des surfaces translucides imposée en jeu (F4 / F5), à la place
+/// de celle de leur matériau ; `None` : celle du matériau.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct TranslucentOpacity(pub Option<f32>);
+
 /// Relèvement de l'alpha des décalques découpés, par niveau de mipmap lu
 /// (alpha-test anti-crénelé) : plus fort, les traits fins restent visibles
 /// de plus loin, mais s'épaississent. Réglable en jeu.
@@ -179,10 +192,12 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
         .init_resource::<DecalSharpen>()
+        .init_resource::<TranslucentOpacity>()
         .add_plugins((
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalSharpen>::default(),
+            ExtractResourcePlugin::<TranslucentOpacity>::default(),
         ));
 
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -225,6 +240,9 @@ struct ModelPipeline {
     /// Lots de la frame, triés par tableau de textures.
     batches: Vec<Batch>,
 }
+
+/// Clé d'un lot : (passe, ordre dans la passe, tableau, maillage, partie).
+type BatchKey = (u8, u64, usize, usize, usize);
 
 /// Un appel de dessin : une partie d'un maillage, ses instances, et le
 /// tableau où elles lisent leur texture.
@@ -390,7 +408,11 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 entry_point: Some(fragment.name.into()),
                 targets: vec![Some(ColorTargetState {
                     format: key.format,
-                    blend: key.overlay.then_some(BlendState::ALPHA_BLENDING),
+                    // Alpha prémultiplié : mélange classique (rgb × a, a) et
+                    // additif (rgb, 0) dans la même passe.
+                    blend: key
+                        .overlay
+                        .then_some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
                 ..default()
@@ -438,6 +460,8 @@ fn upload_scene(
     pipeline_cache: &PipelineCache,
     pipeline: &mut ModelPipeline,
     scene: &ModelScene,
+    eye: Vec3,
+    opacity: Option<f32>,
 ) {
     let key = |mesh: &Arc<ModelMesh>| Arc::as_ptr(mesh) as usize;
     pipeline
@@ -498,11 +522,13 @@ fn upload_scene(
     }
     let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
 
-    // Instances regroupées par (tableau, maillage, partie) : un appel de
-    // dessin par groupe, un changement de tableau aussi rare que possible.
-    // Les couches superposées viennent après les surfaces opaques.
-    let mut groups: BTreeMap<(bool, usize, usize, usize), Vec<[f32; INSTANCE_FLOATS]>> =
-        BTreeMap::new();
+    // Instances regroupées par (passe, ordre, tableau, maillage, partie) :
+    // un appel de dessin par groupe, un changement de tableau aussi rare que
+    // possible. Passes : surfaces opaques, puis couches superposées et
+    // mélanges additifs, puis surfaces translucides, une par appel, de la
+    // plus lointaine à la plus proche (ordre du mélange).
+    let mut groups: BTreeMap<BatchKey, Vec<[f32; INSTANCE_FLOATS]>> = BTreeMap::new();
+    let mut translucent_count = 0u64;
     for instance in &scene.instances {
         let mut record = [0f32; INSTANCE_FLOATS];
         record[..16].copy_from_slice(&instance.transform.to_cols_array());
@@ -535,9 +561,39 @@ fn upload_scene(
             // Décalques découpés : posés sur une autre surface, dessinés
             // comme les couches superposées (après, légèrement avancés, sans
             // écrire la profondeur) pour ne pas se disputer les pixels.
-            let overlay = material.is_some_and(|m| m.overlay || m.cutout);
+            // Opacité d'une vitre (0 : alpha des sommets, couches superposées),
+            // éventuellement imposée en jeu.
+            let translucent = material
+                .and_then(|m| m.translucent)
+                .map(|own| opacity.unwrap_or(own).clamp(0.01, 1.0));
+            record[21] = translucent.unwrap_or(0.0);
+            let additive = material.is_some_and(|m| m.additive);
+            let (pass, order) = if translucent.is_some() && !additive {
+                // Distance au point de vue : la plus lointaine d'abord.
+                let center = instance.transform.transform_point3({
+                    let [min, max] = instance.mesh.bounds.map(Vec3::from);
+                    (min + max) * 0.5
+                });
+                let distance = center.distance(eye).max(0.0).to_bits();
+                translucent_count += 1;
+                (
+                    2,
+                    (u64::from(u32::MAX - distance) << 32) | translucent_count,
+                )
+            } else if material.is_some_and(|m| m.overlay || m.cutout) || additive {
+                (1, 0)
+            } else {
+                (0, 0)
+            };
+            // Mode de sortie : 0 opaque, 1 mélangé (alpha prémultiplié),
+            // 2 additif.
+            record[23] = match (pass, additive) {
+                (_, true) => 2.0,
+                (0, false) => 0.0,
+                _ => 1.0,
+            };
             groups
-                .entry((overlay, slot.array, key(&instance.mesh), part))
+                .entry((pass, order, slot.array, key(&instance.mesh), part))
                 .or_default()
                 .push(record);
         }
@@ -545,10 +601,10 @@ fn upload_scene(
     pipeline.batches.clear();
     let mut bytes = Vec::with_capacity(scene.instances.len() * INSTANCE_SIZE as usize);
     let mut next = 0u32;
-    for ((overlay, array, mesh, part), records) in groups {
+    for ((pass, _, array, mesh, part), records) in groups {
         let count = records.len() as u32;
         pipeline.batches.push(Batch {
-            overlay,
+            overlay: pass > 0,
             array,
             mesh,
             part,
@@ -591,9 +647,18 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
+    (camera, opacity): (Res<ModelCamera>, Res<TranslucentOpacity>),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
-    upload_scene(&device, &queue, &pipeline_cache, &mut pipeline, &scene);
+    upload_scene(
+        &device,
+        &queue,
+        &pipeline_cache,
+        &mut pipeline,
+        &scene,
+        camera.eye,
+        opacity.0,
+    );
     if pipeline.batches.is_empty() {
         return;
     }
