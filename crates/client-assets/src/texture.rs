@@ -320,48 +320,49 @@ impl TextureData {
             pixel[3] = a[channel];
         }
         let mut texture = rgba8_with_mips(colour.format, colour.width, colour.height, level);
-        texture.preserve_alpha_coverage(128);
+        texture.keep_thin_alpha();
         Some(texture)
     }
 
-    /// Garde, à chaque niveau de mipmap d'une texture RGBA8, la part de
-    /// pixels dont l'alpha atteint `cutoff` : la moyenne des mipmaps ferait
-    /// sinon disparaître de loin les détails fins d'un décalque découpé
-    /// (traits, flèches). L'alpha de chaque niveau est multiplié par le
-    /// facteur qui rend la même couverture qu'au niveau 0.
-    pub fn preserve_alpha_coverage(&mut self, cutoff: u8) {
-        if self.format.block_bytes().is_some() || self.mips < 2 {
+    /// Alpha des mipmaps d'une texture RGBA8 découpée : le maximum des
+    /// quatre texels du niveau au-dessus, au lieu de la moyenne. La moyenne
+    /// fait passer sous le seuil, de loin, les détails fins (traits des
+    /// marquages au sol) ; le maximum les garde, un peu épaissis.
+    pub fn keep_thin_alpha(&mut self) {
+        if self.format.block_bytes().is_some() {
             return;
         }
-        let coverage = |pixels: &[u8], scale: f32| {
-            let pixels = pixels.as_chunks::<4>().0;
-            let covered = pixels
-                .iter()
-                .filter(|p| f32::from(p[3]) * scale >= f32::from(cutoff))
-                .count();
-            covered as f32 / pixels.len().max(1) as f32
-        };
-        let wanted = coverage(self.level(0), 1.0);
         for level in 1..self.mips {
-            let (start, end) = self.level_range(level);
-            let pixels = &self.data[start..end];
-            if coverage(pixels, 1.0) == wanted {
-                continue;
-            }
-            // Recherche par dichotomie du plus petit facteur qui atteint la
-            // couverture voulue (elle croît avec lui).
-            let (mut low, mut high) = (0.0f32, 64.0f32);
-            for _ in 0..16 {
-                let middle = (low + high) * 0.5;
-                if coverage(pixels, middle) < wanted {
-                    low = middle;
-                } else {
-                    high = middle;
+            let (pw, ph) = self.level_extent(level - 1);
+            let (w, h) = self.level_extent(level);
+            let (previous, _) = self.level_range(level - 1);
+            let (start, _) = self.level_range(level);
+            for y in 0..h {
+                for x in 0..w {
+                    // Alpha : le maximum ; couleur : la moyenne des seuls
+                    // texels visibles (sinon le fond masqué la ternirait).
+                    let (mut alpha, mut sum, mut count) = (0u8, [0u32; 3], 0u32);
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (x * 2 + dx).min(pw - 1);
+                        let sy = (y * 2 + dy).min(ph - 1);
+                        let at = previous + ((sy * pw + sx) * 4) as usize;
+                        let texel = &self.data[at..at + 4];
+                        alpha = alpha.max(texel[3]);
+                        if texel[3] >= 128 {
+                            for c in 0..3 {
+                                sum[c] += u32::from(texel[c]);
+                            }
+                            count += 1;
+                        }
+                    }
+                    let at = start + ((y * w + x) * 4) as usize;
+                    for c in 0..3 {
+                        if let Some(mean) = sum[c].checked_div(count) {
+                            self.data[at + c] = mean as u8;
+                        }
+                    }
+                    self.data[at + 3] = alpha;
                 }
-            }
-            let scale = high;
-            for pixel in self.data[start..end].as_chunks_mut::<4>().0 {
-                pixel[3] = (f32::from(pixel[3]) * scale).round().min(255.0) as u8;
             }
         }
     }
@@ -586,8 +587,8 @@ mod tests {
             }
         }
         let mut texture = rgba8_with_mips(Format::Rgba8Srgb, side, side, level);
-        texture.preserve_alpha_coverage(128);
-        for mip in 1..texture.mips - 1 {
+        texture.keep_thin_alpha();
+        for mip in 1..texture.mips {
             let visible = texture
                 .level(mip)
                 .as_chunks::<4>()
