@@ -57,7 +57,8 @@ pub struct PartMaterial {
     /// Partie non dessinée (matériau pas encore pris en charge).
     pub hidden: bool,
     /// Découpée selon l'alpha de sa texture (décalques) : les pixels sous
-    /// 50 % ne sont pas dessinés.
+    /// 50 % ne sont pas dessinés, le reste est opaque. Dessinée comme une
+    /// couche superposée (voir `overlay`).
     pub cutout: bool,
     /// Seconde couche de couleur, mêlée à `base_color` au pixel selon
     /// l'alpha des couleurs de sommet (1 : `base_color`, 0 : celle-ci).
@@ -516,7 +517,10 @@ fn upload_scene(
                 .map(|texture| arrays.slot(texture))
                 .filter(|second| second.array == slot.array && slot != arrays.white)
                 .map_or(0.0, |second| second.layer as f32 + 1.0);
-            let overlay = material.is_some_and(|m| m.overlay);
+            // Décalques découpés : posés sur une autre surface, dessinés
+            // comme les couches superposées (après, légèrement avancés, sans
+            // écrire la profondeur) pour ne pas se disputer les pixels.
+            let overlay = material.is_some_and(|m| m.overlay || m.cutout);
             groups
                 .entry((overlay, slot.array, key(&instance.mesh), part))
                 .or_default()

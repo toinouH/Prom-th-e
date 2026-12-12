@@ -112,5 +112,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.
-    return float4(lit, saturate(input.weight));
+    // Décalque découpé : opaque là où il n'est pas découpé (l'alpha de ses
+    // sommets ne sert pas d'opacité).
+    return float4(lit, input.cutoff > 0.0 ? 1.0 : saturate(input.weight));
 }

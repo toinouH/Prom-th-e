@@ -600,6 +600,86 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
     );
 }
 
+/// Même décalque, dans le plan même du carré rouge (comme les marquages
+/// au sol) : il doit gagner partout où il n'est pas découpé.
+#[test]
+fn bevy_pass_draws_coplanar_decals_over_their_surface() {
+    let side = 16u32;
+    let mut level = Vec::new();
+    for _y in 0..side {
+        for x in 0..side {
+            level.extend_from_slice(&[0, 255, 0, if x < side / 2 { 255 } else { 0 }]);
+        }
+    }
+    let decal = Arc::new(TextureData {
+        format: Format::Rgba8Srgb,
+        width: side,
+        height: side,
+        mips: 1,
+        data: level,
+    });
+    let red = Arc::new(
+        TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, [255, 0, 0])).expect("DDS de test"),
+    );
+    let mesh = Arc::new(textured_quad());
+    // Décalque du jeu : alpha des sommets à 0, posé dans le plan du sol.
+    let mut flat = textured_quad();
+    for vertex in &mut flat.vertices {
+        vertex.weight = 0.0;
+    }
+    let decal_mesh = Arc::new(flat);
+    let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        mesh: mesh.clone(),
+        transform,
+        materials: Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(base_color.clone()),
+            cutout,
+            second_color: None,
+            hidden: false,
+            overlay: false,
+        }])),
+    };
+    let scene = ModelScene {
+        instances: vec![
+            instance(
+                &red,
+                false,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0))
+                    * Mat4::from_scale(Vec3::splat(4.0)),
+            ),
+            ModelInstance {
+                mesh: decal_mesh,
+                ..instance(&decal, true, Mat4::from_scale(Vec3::splat(2.0)))
+            },
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "decalque-coplanaire") else {
+        return;
+    };
+    // Le carré de 2 m couvre ±1 m, soit ±0,46 de la demi-largeur visible.
+    let half = 6.0 * 20f32.to_radians().tan();
+    let at = |x: f32| {
+        let u = x / half * 0.5 + 0.5;
+        pixel(&pixels, (u * SIZE as f32) as u32, SIZE / 2)
+    };
+    let (left, right) = (at(-0.5), at(0.5));
+    eprintln!("gauche {left:?}, droite {right:?}");
+    assert!(
+        left[1] > 2 * left[0].max(left[2]),
+        "gauche verte : {left:?}"
+    );
+    assert!(
+        right[0] > 2 * right[1].max(right[2]),
+        "droite rouge (découpée) : {right:?}"
+    );
+}
+
 fn assert_standing_figure(pixels: &[[u8; 4]]) {
     let filled = |x: u32, y: u32| !is_black(pixel(pixels, x, y));
     let middle = SIZE / 2;
