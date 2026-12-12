@@ -138,7 +138,7 @@ pub fn spawn(config: SessionConfig) -> SessionHandle {
 /// Renvoi des commandes non acquittées.
 const COMMAND_RESEND: std::time::Duration = std::time::Duration::from_millis(50);
 /// Commandes gardées au plus en attente d'acquittement.
-const MAX_UNACKNOWLEDGED: usize = 64;
+const MAX_UNACKNOWLEDGED: usize = 1024;
 
 fn run(
     config: &SessionConfig,
@@ -201,8 +201,11 @@ fn run(
         if unacknowledged.len() > MAX_UNACKNOWLEDGED {
             unacknowledged.drain(..unacknowledged.len() - MAX_UNACKNOWLEDGED);
         }
-        // Nouvelles commandes, ou renvoi des non acquittées toutes les 50 ms.
-        let due = fresh || last_commands_sent.elapsed() >= COMMAND_RESEND;
+        // Nouvelles commandes, retard à rattraper (plus d'un bloc en
+        // attente), ou renvoi des non acquittées toutes les 50 ms.
+        let due = fresh
+            || unacknowledged.len() > world::MAX_COMMANDS
+            || last_commands_sent.elapsed() >= COMMAND_RESEND;
         let tail = (due && !unacknowledged.is_empty() && world.synthetic_server()).then(|| {
             last_commands_sent = std::time::Instant::now();
             world::encode_commands(&config.hero, &unacknowledged)
