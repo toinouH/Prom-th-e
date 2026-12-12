@@ -4,9 +4,9 @@
 //! Spécification dans `FORMATS.md`, établie d'après le code d'écriture de
 //! DataTool (`DataTool/SaveLogic/Map.cs`, OWLib, MIT). Seuls les placements de
 //! modèles sont lus : groupes d'objets et « détails » (modèles isolés,
-//! modèles placés). Les entités (`.owentity`), lumières, sons et effets qui
-//! suivent ne sont pas encore pris en charge : les entités sont comptées,
-//! le reste du fichier est ignoré.
+//! modèles placés) et entités (`.owentity`, gardées à part : l'importeur
+//! les remplace par leur modèle). Les lumières, sons et effets qui suivent
+//! sont ignorés.
 //!
 //! Les positions, échelles et rotations sont dans le repère natif du jeu,
 //! le même que celui des sommets d'un `.owmdl` une fois relus par
@@ -25,7 +25,10 @@ pub const MAX_GROUPS: usize = 10_000;
 pub struct Map {
     pub name: String,
     pub placements: Vec<Placement>,
-    /// Entités (`.owentity`) rencontrées et pas encore prises en charge.
+    /// Entités (`.owentity`) placées : `model` est le chemin de l'entité.
+    /// L'importeur les remplace par le modèle de l'entité s'il en a un.
+    pub entities: Vec<Placement>,
+    /// Entités qui n'ont pas pu être placées (sans modèle, illisibles).
     pub skipped_entities: usize,
     /// Nombre de lumières annoncé (ignorées).
     pub lights: u32,
@@ -91,7 +94,7 @@ pub fn read(data: &[u8]) -> Result<Map, OwmapError> {
         }
     }
 
-    let mut skipped_entities = 0;
+    let mut entities = Vec::new();
     for _ in 0..details {
         let model = normalize_path(&r.string()?);
         let material = normalize_path(&r.string()?);
@@ -101,15 +104,19 @@ pub fn read(data: &[u8]) -> Result<Map, OwmapError> {
                 return Err(r.error::<()>("trop de placements").unwrap_err().into());
             }
             placements.push(placement);
-        } else {
-            skipped_entities += 1;
+        } else if placement.model.to_ascii_lowercase().ends_with(".owentity") {
+            if entities.len() >= MAX_PLACEMENTS {
+                return Err(r.error::<()>("trop d'entités").unwrap_err().into());
+            }
+            entities.push(placement);
         }
     }
     // Lumières, sons, effets : ignorés pour l'instant.
     Ok(Map {
         name,
         placements,
-        skipped_entities,
+        entities,
+        skipped_entities: 0,
         lights,
     })
 }
@@ -200,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_objects_and_details_and_skips_entities() {
+    fn reads_objects_details_and_entities() {
         let data = writer::write(
             "Practice Range",
             &[
@@ -220,7 +227,8 @@ mod tests {
             "chemins normalisés"
         );
         assert_eq!(map.placements[1].translation.x, 2.0);
-        assert_eq!(map.skipped_entities, 1);
+        assert_eq!(map.entities.len(), 1);
+        assert_eq!(map.entities[0].model, "Entities/door/door.owentity");
     }
 
     #[test]

@@ -101,8 +101,24 @@ const COLLISION_FILE: &str = "collision.bin";
 
 fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
-    let map = owmap::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
+    let mut map = owmap::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
     let base = input.parent().unwrap_or(std::path::Path::new("."));
+    // Entités : leur modèle et son model look, placés comme les autres.
+    for entity in std::mem::take(&mut map.entities) {
+        let resolved = (!entity.model.split('/').any(|p| p == ".." || p.is_empty()))
+            .then(|| std::fs::read(base.join(&entity.model)).ok())
+            .flatten()
+            .and_then(|bytes| promethee_import::owentity::read(&bytes).ok())
+            .and_then(|read| promethee_import::owentity::resolve(&entity.model, &read));
+        match resolved {
+            Some((model, look)) => map.placements.push(owmap::Placement {
+                model,
+                material: look,
+                ..entity
+            }),
+            None => map.skipped_entities += 1,
+        }
+    }
     let mut assets = to_gltf::MapAssets::default();
     let mut unreadable = 0;
     let paths: std::collections::BTreeSet<&str> =
@@ -180,7 +196,7 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     }
     if map.skipped_entities > 0 {
         println!(
-            "  {} entité(s) (.owentity) pas encore prises en charge",
+            "  {} entité(s) (.owentity) sans modèle ou illisibles, ignorées",
             map.skipped_entities
         );
     }

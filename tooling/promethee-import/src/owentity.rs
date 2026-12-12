@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+//! Lecture des entités `.owentity` 2.x écrites par DataTool (`extract-maps`).
+//!
+//! Format établi d'après le code d'écriture de DataTool
+//! (`DataTool/SaveLogic/Entity.cs`, OWLib, MIT) et vérifié sur un export :
+//!
+//! ```text
+//! "owentity" ; u16 majeure (2) ; u16 mineure ;
+//! nom ; modèle (dossier sous Models/, ex. « 000000000598.00C », ou « null ») ;
+//! effet (ou « null ») ; u32 × 3 (index de l'entité, du modèle, de l'effet) ;
+//! i32 enfants, chacun : nom ; u64 point d'attache ; u64 identifiant ;
+//!   u32 × 2 (leurs index) ; nom du point d'attache (ou « null ») ;
+//! model look (ex. « 0000000004C9.01A », ou « null ») ; dossier de base des
+//! chemins, relatif au fichier (ex. « ../.. »).
+//! ```
+//!
+//! Chaînes au format .NET (longueur en entier variable, puis UTF-8). Seuls
+//! le modèle et son model look servent : les enfants (accrochés à des points
+//! d'attache du squelette) et les effets ne sont pas encore pris en charge.
+
+use crate::reader::{ReadResult, Reader};
+
+/// Enfants au plus (garde-fou).
+const MAX_CHILDREN: usize = 4096;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entity {
+    /// Dossier du modèle sous `Models/`, sans « null ».
+    pub model: Option<String>,
+    /// Nom du model look (sans le suffixe de type).
+    pub look: Option<String>,
+    /// Enfants (non placés pour l'instant).
+    pub children: usize,
+    /// Dossier de base des chemins, relatif au fichier de l'entité.
+    pub base: String,
+}
+
+fn named(text: String) -> Option<String> {
+    (text != "null" && !text.is_empty()).then_some(text)
+}
+
+pub fn read(data: &[u8]) -> ReadResult<Entity> {
+    let mut r = Reader::new(data);
+    if r.string()? != "owentity" {
+        return r.error("en-tête owentity absent");
+    }
+    let major = r.u16()?;
+    let _minor = r.u16()?;
+    if major != 2 {
+        return r.error(format!("version owentity {major} non prise en charge"));
+    }
+    let _name = r.string()?;
+    let model = named(r.string()?);
+    let _effect = r.string()?;
+    for _ in 0..3 {
+        r.u32()?;
+    }
+    let children = r.count_i32("enfants")?;
+    if children > MAX_CHILDREN {
+        return r.error("trop d'enfants");
+    }
+    for _ in 0..children {
+        r.string()?;
+        r.u64()?;
+        r.u64()?;
+        r.u32()?;
+        r.u32()?;
+        r.string()?;
+    }
+    let look = named(r.string()?).map(|look| match look.split_once('.') {
+        Some((stem, _)) => stem.to_owned(),
+        None => look,
+    });
+    let base = r.string()?.replace('\\', "/");
+    Ok(Entity {
+        model,
+        look,
+        children,
+        base,
+    })
+}
+
+/// Chemins du modèle et du model look d'une entité, relatifs au dossier de
+/// la carte, d'après le chemin de l'entité (relatif lui aussi). `None` sans
+/// modèle ou si le dossier de base sort de celui de la carte.
+pub fn resolve(entity_path: &str, entity: &Entity) -> Option<(String, String)> {
+    let model = entity.model.as_ref()?;
+    let mut parts: Vec<&str> = entity_path.split('/').collect();
+    parts.pop();
+    for step in entity.base.split('/') {
+        match step {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    let root: String = parts.iter().map(|p| format!("{p}/")).collect();
+    let stem = model
+        .split_once('.')
+        .map_or(model.as_str(), |(stem, _)| stem);
+    let model_path = format!("{root}Models/{model}/{stem}.owmdl");
+    let look_path = entity.look.as_ref().map_or_else(String::new, |look| {
+        format!("{root}Models/{model}/ModelLooks/{look}.owmat")
+    });
+    Some((model_path, look_path))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn string(out: &mut Vec<u8>, text: &str) {
+        let mut len = text.len();
+        loop {
+            let byte = (len & 0x7F) as u8;
+            len >>= 7;
+            if len == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
+        }
+        out.extend_from_slice(text.as_bytes());
+    }
+
+    /// Entité de test, comme l'écrit DataTool.
+    pub(crate) fn entity_bytes(model: &str, look: &str, children: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        string(&mut out, "owentity");
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        string(&mut out, "00000000005F");
+        string(&mut out, model);
+        string(&mut out, "null");
+        for index in [0x5Fu32, 0x598, 0] {
+            out.extend_from_slice(&index.to_le_bytes());
+        }
+        out.extend_from_slice(&children.to_le_bytes());
+        for _ in 0..children {
+            string(&mut out, "00000000037E.003");
+            out.extend_from_slice(&[0; 8 + 8 + 4 + 4]);
+            string(&mut out, "hardpoint_0076");
+        }
+        string(&mut out, look);
+        string(&mut out, "../..");
+        out
+    }
+
+    #[test]
+    fn reads_model_and_look() {
+        let entity = read(&entity_bytes("000000000598.00C", "0000000004C9.01A", 1)).unwrap();
+        assert_eq!(entity.model.as_deref(), Some("000000000598.00C"));
+        assert_eq!(entity.look.as_deref(), Some("0000000004C9"));
+        assert_eq!(entity.children, 1);
+        let (model, look) = resolve(
+            "Entities/00000000005F.003/00000000005F.003.owentity",
+            &entity,
+        )
+        .unwrap();
+        assert_eq!(model, "Models/000000000598.00C/000000000598.owmdl");
+        assert_eq!(
+            look,
+            "Models/000000000598.00C/ModelLooks/0000000004C9.owmat"
+        );
+    }
+
+    #[test]
+    fn entities_without_model_or_escaping_paths_are_skipped() {
+        let effect = read(&entity_bytes("null", "null", 0)).unwrap();
+        assert_eq!(resolve("Entities/a/a.owentity", &effect), None);
+        let mut far = read(&entity_bytes("000000000598.00C", "null", 0)).unwrap();
+        far.base = "../../..".into();
+        assert_eq!(resolve("Entities/a/a.owentity", &far), None);
+        assert!(read(b"\x08owentitz").is_err());
+    }
+}

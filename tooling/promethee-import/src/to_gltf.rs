@@ -743,6 +743,7 @@ mod map_tests {
                 ),
                 place("Models/absent/absent.owmdl", "", 0.0, 0.0),
             ],
+            entities: Vec::new(),
             skipped_entities: 0,
             lights: 0,
         };
