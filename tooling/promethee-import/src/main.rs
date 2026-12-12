@@ -215,7 +215,7 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     if report.placements == 0 {
         return Err("aucun placement exploitable dans la carte".to_owned());
     }
-    let collision = to_gltf::map_collision(&glb)?;
+    let collision = to_gltf::map_collision_without(&glb, &roles().ghosts)?;
     println!(
         "  collision : {} triangles, {} sommets, hiérarchie de profondeur {}",
         collision.triangles().len(),

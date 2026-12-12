@@ -10,11 +10,3 @@ reason = "Practice Range 2.25 : porte de la salle d'apparition (3 placements), f
 [[entity]]
 model = "000000001338"
 reason = "Practice Range 2.25 : vitre de la même porte (1 placement) ; vue en jeu (F1)"
-
-[[entity]]
-model = "000000002C6B"
-reason = "Practice Range 2.25 : barrière des petites portes de la salle d'apparition (matériau 0000000024DC, shader 0x32) ; dans le jeu un voile jaune translucide qu'on traverse, ici opaque et solide ; vue en jeu (F1)"
-
-[[entity]]
-model = "000000002C71"
-reason = "Practice Range 2.25 : même barrière, autre taille (matériau 0000000024DC) ; vue en jeu (F1)"

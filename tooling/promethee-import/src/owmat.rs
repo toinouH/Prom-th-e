@@ -41,6 +41,9 @@ pub struct ColorRoles {
     /// Shaders dont la couleur doit être une texture sRGB (un rôle qui
     /// porte autre chose selon le matériau est alors sauté).
     pub srgb: std::collections::BTreeSet<u32>,
+    /// Shaders qu'on traverse dans le jeu (hologrammes, voiles) : leurs
+    /// parties restent affichées mais hors de la collision.
+    pub ghosts: std::collections::BTreeSet<u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -73,6 +76,8 @@ struct ShaderEntry {
     fallback: Vec<String>,
     #[serde(default)]
     srgb: bool,
+    #[serde(default = "solid")]
+    collision: bool,
     #[allow(dead_code, reason = "documentation dans le fichier")]
     source: Option<String>,
 }
@@ -96,6 +101,7 @@ impl ColorRoles {
         let mut layers = std::collections::BTreeMap::new();
         let mut fallbacks = std::collections::BTreeMap::new();
         let mut srgb = std::collections::BTreeSet::new();
+        let mut ghosts = std::collections::BTreeSet::new();
         for entry in file.shader {
             let shader =
                 number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
@@ -137,6 +143,9 @@ impl ColorRoles {
             if entry.srgb {
                 srgb.insert(shader);
             }
+            if !entry.collision {
+                ghosts.insert(shader);
+            }
             if let Some(layer) = entry.layer {
                 let layer = number(&layer).ok_or(format!("couche « {layer} » illisible"))?;
                 layers.insert(shader, layer);
@@ -149,6 +158,7 @@ impl ColorRoles {
             layers,
             fallbacks,
             srgb,
+            ghosts,
         })
     }
 
@@ -174,6 +184,11 @@ pub struct Material {
     pub shader: u32,
     /// (chemin de la texture relatif au `.owmat`, avec des `/` ; rôle)
     pub textures: Vec<(String, u32)>,
+}
+
+/// Par défaut, les parties d'un shader comptent dans la collision.
+fn solid() -> bool {
+    true
 }
 
 impl Material {
@@ -413,6 +428,7 @@ mod tests {
             ["bc4.dds", "ciel.dds"]
         );
         assert!(roles.srgb.contains(&0x32));
+        assert!(roles.ghosts.contains(&0x32) && !roles.ghosts.contains(&0x21));
         assert_eq!(
             roles.masks.get(&0x22),
             Some(&(

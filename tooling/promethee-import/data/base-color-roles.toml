@@ -15,6 +15,9 @@
 # matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
 # même rôle porte un masque BC4 dans certains matériaux du shader).
 #
+# `collision = false` (facultatif) : les parties de ce shader restent
+# affichées mais sortent de la collision (hologrammes, voiles).
+#
 # `mask` (facultatif) : rôle d'un masque d'opacité ; `mask_formats` limite la
 # règle aux masques de ces formats, avec le canal qui porte l'opacité
 # (« BC4 » ou « BC4:R », « BC1:G »). La partie est alors découpée (pixels du
@@ -55,6 +58,9 @@ source = "Practice Range 2.25 : 3 matériaux, seule texture (BC1 sRGB 8×8 ou 16
 [[shader]]
 shader = "0x32"
 role = "0x3C0A54FF"
-fallback = ["0xD569F1CA", "0x4B0D6469", "0xA26EC15C"]
+fallback = ["0xD569F1CA", "0x4B0D6469", "0xA26EC15C", "0xA5030545", "0xD20435D3", "0x4C60A070", "0x42BB2842"]
 srgb = true
-source = "Practice Range 2.25 : écrans (25 matériaux) ; 0x3C0A54FF = image de l'écran (BC1/BC7 sRGB 512×256 : clavier, « Overwatch comm status », vaisseau), mais BC4 dans certains matériaux ; 0xD569F1CA = dégradé de ciel (BC1 sRGB 256×128) ; 0x4B0D6469 et 0xA26EC15C = dégradé bleu (BC1 sRGB 8×256). Émissifs dans le jeu : ici éclairés comme le reste"
+mask = "0xA5030545"
+mask_formats = ["BC4:R"]
+collision = false
+source = "Practice Range 2.25 : écrans (25 matériaux) ; 0x3C0A54FF = image de l'écran (BC1/BC7 sRGB 512×256 : clavier, « Overwatch comm status », vaisseau), mais BC4 dans certains matériaux ; 0xD569F1CA = dégradé de ciel (BC1 sRGB 256×128) ; 0x4B0D6469 et 0xA26EC15C = dégradé bleu (BC1 sRGB 8×256). Émissifs dans le jeu : ici éclairés comme le reste. Entités du même shader : croix des packs de soins (000000002A14 : couleur 0x3C0A54FF, forme dans le masque BC4 0xA5030545) et voile des petites portes d'apparition (000000002C6B : couleur 0xA5030545, BC1 sRGB 16×256) ; on les traverse dans le jeu, d'où collision = false. Replis 0xD20435D3, 0x4C60A070, 0x42BB2842 : bandes BC7 sRGB des autres écrans, non vérifiées"

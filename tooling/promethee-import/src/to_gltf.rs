@@ -953,6 +953,15 @@ mod map_tests {
 /// triangles de toutes les instances, dans le repère de la carte, avec les
 /// sommets identiques fusionnés. Même géométrie que l'affichage.
 pub fn map_collision(glb: &[u8]) -> Result<promethee_sim::collision::CollisionMesh, String> {
+    map_collision_without(glb, &std::collections::BTreeSet::new())
+}
+
+/// Comme [`map_collision`], sans les parties dont le shader est dans
+/// `ghosts` (hologrammes, voiles : on les traverse dans le jeu).
+pub fn map_collision_without(
+    glb: &[u8],
+    ghosts: &std::collections::BTreeSet<u32>,
+) -> Result<promethee_sim::collision::CollisionMesh, String> {
     let scene = client_assets::model::load_glb_scene(glb).map_err(|e| e.to_string())?;
     let mut vertices: Vec<[f32; 3]> = Vec::new();
     let mut index_of: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
@@ -975,14 +984,20 @@ pub fn map_collision(glb: &[u8]) -> Result<promethee_sim::collision::CollisionMe
             })
             .collect();
         for (part, range) in mesh.parts.iter().enumerate() {
-            // Règles des volumes de collision, par matériau.
-            let rules = look
+            let material = look
                 .materials
                 .get(part)
                 .copied()
                 .flatten()
-                .and_then(|m| scene.materials.get(m))
-                .map_or(0, |m| m.volume);
+                .and_then(|m| scene.materials.get(m));
+            if material
+                .and_then(|m| m.shader)
+                .is_some_and(|shader| ghosts.contains(&shader))
+            {
+                continue;
+            }
+            // Règles des volumes de collision, par matériau.
+            let rules = material.map_or(0, |m| m.volume);
             let first = range.first_index as usize;
             let indices = &mesh.indices[first..first + range.index_count as usize];
             for t in indices.as_chunks::<3>().0 {
