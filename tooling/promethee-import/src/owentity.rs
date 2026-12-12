@@ -107,6 +107,58 @@ pub fn resolve(entity_path: &str, entity: &Entity) -> Option<(String, String)> {
     Some((model_path, look_path))
 }
 
+/// Table livrée des entités écartées.
+pub const DEFAULT_EXCLUDED: &str = include_str!("../data/excluded-entities.toml");
+
+/// Modèles d'entités à ne pas placer (index de ressource du modèle).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Excluded {
+    models: std::collections::BTreeSet<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExcludedFile {
+    #[serde(default)]
+    entity: Vec<ExcludedEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExcludedEntry {
+    model: String,
+    #[allow(dead_code)]
+    reason: String,
+}
+
+/// Index hexadécimal du nom d'un modèle (« 00000000F891.00C » ou
+/// « …/00000000F891.owmdl »).
+fn model_index(text: &str) -> Option<u64> {
+    let name = text.rsplit('/').next()?;
+    let stem = name.split('.').next()?;
+    let stem = stem.trim_start_matches("0x");
+    u64::from_str_radix(stem, 16).ok()
+}
+
+impl Excluded {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: ExcludedFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        let models = file
+            .entity
+            .iter()
+            .map(|e| model_index(&e.model).ok_or(format!("modèle « {} » illisible", e.model)))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { models })
+    }
+
+    pub fn builtin() -> Self {
+        Self::parse(DEFAULT_EXCLUDED).expect("table livrée valide")
+    }
+
+    /// Vrai si le modèle (chemin du `.owmdl`) est écarté.
+    pub fn contains(&self, model: &str) -> bool {
+        model_index(model).is_some_and(|index| self.models.contains(&index))
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -164,6 +216,14 @@ pub(crate) mod tests {
             look,
             "Models/000000000598.00C/ModelLooks/0000000004C9.owmat"
         );
+    }
+
+    #[test]
+    fn spawn_doors_are_set_aside() {
+        let excluded = Excluded::builtin();
+        assert!(excluded.contains("Models/00000000F891.00C/00000000F891.owmdl"));
+        assert!(!excluded.contains("Models/000000001986.00C/000000001986.owmdl"));
+        assert!(Excluded::parse("[[entity]]\nmodel = \"zz\"\nreason = \"t\"").is_err());
     }
 
     #[test]

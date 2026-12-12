@@ -103,7 +103,10 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
     let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
     let mut map = owmap::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
     let base = input.parent().unwrap_or(std::path::Path::new("."));
-    // Entités : leur modèle et son model look, placés comme les autres.
+    // Entités : leur modèle et son model look, placés comme les autres,
+    // sauf celles que la table écarte (portes des salles d'apparition…).
+    let excluded = promethee_import::owentity::Excluded::builtin();
+    let mut set_aside = 0;
     for entity in std::mem::take(&mut map.entities) {
         let resolved = (!entity.model.split('/').any(|p| p == ".." || p.is_empty()))
             .then(|| std::fs::read(base.join(&entity.model)).ok())
@@ -111,6 +114,7 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
             .and_then(|bytes| promethee_import::owentity::read(&bytes).ok())
             .and_then(|read| promethee_import::owentity::resolve(&entity.model, &read));
         match resolved {
+            Some((model, _)) if excluded.contains(&model) => set_aside += 1,
             Some((model, look)) => map.placements.push(owmap::Placement {
                 model,
                 material: look,
@@ -118,6 +122,11 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
             }),
             None => map.skipped_entities += 1,
         }
+    }
+    if set_aside > 0 {
+        println!(
+            "  {set_aside} entité(s) écartée(s) par la table (portes animées…, voir data/excluded-entities.toml)"
+        );
     }
     let mut assets = to_gltf::MapAssets::default();
     let mut unreadable = 0;

@@ -176,6 +176,12 @@ impl TextureData {
 
     /// Octets du niveau `level`.
     pub fn level(&self, level: u32) -> &[u8] {
+        let (start, end) = self.level_range(level);
+        &self.data[start..end]
+    }
+
+    /// Octets du niveau `level` dans `data` (début, fin).
+    fn level_range(&self, level: u32) -> (usize, usize) {
         let start: usize = (0..level)
             .map(|l| {
                 let (w, h) = self.level_extent(l);
@@ -183,7 +189,7 @@ impl TextureData {
             })
             .sum();
         let (w, h) = self.level_extent(level);
-        &self.data[start..start + self.format.level_size(w, h)]
+        (start, start + self.format.level_size(w, h))
     }
     /// Luminance moyenne (0–255) de la texture, lue sur son plus petit
     /// niveau de mipmap (ou sur le niveau 0 sans chaîne).
@@ -313,12 +319,51 @@ impl TextureData {
         {
             pixel[3] = a[channel];
         }
-        Some(rgba8_with_mips(
-            colour.format,
-            colour.width,
-            colour.height,
-            level,
-        ))
+        let mut texture = rgba8_with_mips(colour.format, colour.width, colour.height, level);
+        texture.preserve_alpha_coverage(128);
+        Some(texture)
+    }
+
+    /// Garde, à chaque niveau de mipmap d'une texture RGBA8, la part de
+    /// pixels dont l'alpha atteint `cutoff` : la moyenne des mipmaps ferait
+    /// sinon disparaître de loin les détails fins d'un décalque découpé
+    /// (traits, flèches). L'alpha de chaque niveau est multiplié par le
+    /// facteur qui rend la même couverture qu'au niveau 0.
+    pub fn preserve_alpha_coverage(&mut self, cutoff: u8) {
+        if self.format.block_bytes().is_some() || self.mips < 2 {
+            return;
+        }
+        let coverage = |pixels: &[u8], scale: f32| {
+            let pixels = pixels.as_chunks::<4>().0;
+            let covered = pixels
+                .iter()
+                .filter(|p| f32::from(p[3]) * scale >= f32::from(cutoff))
+                .count();
+            covered as f32 / pixels.len().max(1) as f32
+        };
+        let wanted = coverage(self.level(0), 1.0);
+        for level in 1..self.mips {
+            let (start, end) = self.level_range(level);
+            let pixels = &self.data[start..end];
+            if coverage(pixels, 1.0) == wanted {
+                continue;
+            }
+            // Recherche par dichotomie du plus petit facteur qui atteint la
+            // couverture voulue (elle croît avec lui).
+            let (mut low, mut high) = (0.0f32, 64.0f32);
+            for _ in 0..16 {
+                let middle = (low + high) * 0.5;
+                if coverage(pixels, middle) < wanted {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let scale = high;
+            for pixel in self.data[start..end].as_chunks_mut::<4>().0 {
+                pixel[3] = (f32::from(pixel[3]) * scale).round().min(255.0) as u8;
+            }
+        }
     }
 
     /// Texture réduite : les `drop` premiers niveaux sont retirés et au plus
@@ -527,6 +572,31 @@ mod tests {
         assert_eq!((a.width, a.height), (16, 16));
         assert!(a.has_mip_chain() && b.has_mip_chain());
         assert_eq!(&b.level(0)[..3], &[10, 20, 30], "couleur unie conservée");
+    }
+
+    #[test]
+    fn thin_cutout_lines_survive_mipmaps() {
+        // Trait vertical d'un pixel sur 16 : la moyenne le ferait tomber sous
+        // le seuil dès le premier niveau réduit.
+        let side = 16u32;
+        let mut level = Vec::new();
+        for _y in 0..side {
+            for x in 0..side {
+                level.extend_from_slice(&[255, 255, 0, if x == 5 { 255 } else { 0 }]);
+            }
+        }
+        let mut texture = rgba8_with_mips(Format::Rgba8Srgb, side, side, level);
+        texture.preserve_alpha_coverage(128);
+        for mip in 1..texture.mips - 1 {
+            let visible = texture
+                .level(mip)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] >= 128)
+                .count();
+            assert!(visible > 0, "trait perdu au niveau {mip}");
+        }
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# Entités de carte que l'importeur ne place pas : objets animés dans le jeu
+# qui, posés figés, gêneraient (portes fermées). Une entrée par modèle
+# (index hexadécimal du dossier sous Models/), avec la raison. N'ajouter
+# une entrée qu'après l'avoir identifiée en jeu (F1).
+
+[[entity]]
+model = "00000000F891"
+reason = "Practice Range 2.25 : porte de la salle d'apparition (3 placements), fermée si posée figée ; vue en jeu (F1)"
+
+[[entity]]
+model = "000000001338"
+reason = "Practice Range 2.25 : vitre de la même porte (1 placement) ; vue en jeu (F1)"
