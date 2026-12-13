@@ -386,7 +386,7 @@ impl MapScene {
             |index: Option<usize>| match index.and_then(|i| Some((i, scene.materials.get(i)?))) {
                 Some((i, material)) => PartMaterial {
                     color: if material.base_color.is_some() {
-                        [1.0; 3]
+                        material.tint.unwrap_or([1.0; 3])
                     } else {
                         [0.8; 3]
                     },
@@ -1134,6 +1134,7 @@ mod pick_tests {
                 layer: None,
                 translucent: None,
                 additive: false,
+                tint: None,
                 shader: Some(0x21),
                 volume,
             }],

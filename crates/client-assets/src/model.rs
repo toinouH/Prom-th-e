@@ -199,6 +199,8 @@ pub struct SceneMaterial {
     /// Mélange additif (`extras.owBlend` = `additive`) : hologrammes, cônes
     /// de lumière ; la couleur s'ajoute à ce qu'il y a derrière.
     pub additive: bool,
+    /// Teinte multipliée à la couleur (`extras.owTint`, peut dépasser 1).
+    pub tint: Option<[f32; 3]>,
     /// Index du shader du jeu (`extras.owShader`), si l'importeur l'a noté.
     pub shader: Option<u32>,
     /// Règles d'un volume de collision (`extras.owVolume`, bits de
@@ -440,6 +442,11 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .as_ref()
             .and_then(|e| e.get("owBlend")?.as_str().map(|b| b == "additive"))
             .unwrap_or(false);
+        let tint = extras.as_ref().and_then(|e| {
+            let values = e.get("owTint")?.as_array()?;
+            let channel = |i: usize| Some(values.get(i)?.as_f64()? as f32);
+            Some([channel(0)?, channel(1)?, channel(2)?])
+        });
         scene.materials.push(SceneMaterial {
             name: material.name().unwrap_or("").to_owned(),
             base_color,
@@ -448,6 +455,7 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             layer,
             translucent,
             additive,
+            tint,
             shader,
             volume,
         });

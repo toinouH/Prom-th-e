@@ -530,6 +530,8 @@ pub struct MapAssets {
     pub translucent: std::collections::HashMap<String, f32>,
     /// Matériaux en mélange additif (hologrammes).
     pub additive: std::collections::HashSet<String>,
+    /// Matériau → teinte lue dans sa rampe de couleur (peut dépasser 1).
+    pub tints: std::collections::HashMap<String, [f32; 3]>,
     /// Matériau → règles de collision d'un volume invisible
     /// (`promethee_sim::collision::flags`).
     pub volumes: std::collections::HashMap<String, u8>,
@@ -595,6 +597,10 @@ impl<'a> MaterialWriter<'a> {
             // Vitre : mélangée avec ce qu'il y a derrière (glTF standard).
             material["alphaMode"] = json!("BLEND");
             material["pbrMetallicRoughness"]["baseColorFactor"] = json!([1.0, 1.0, 1.0, opacity]);
+        }
+        if let Some(tint) = assets.tints.get(path) {
+            // Teinte HDR (au-delà de 1) : pas de baseColorFactor, en extras.
+            material["extras"]["owTint"] = json!(tint);
         }
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
@@ -785,6 +791,7 @@ mod map_tests {
             layers: Default::default(),
             translucent: Default::default(),
             additive: Default::default(),
+            tints: Default::default(),
             volumes: Default::default(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),

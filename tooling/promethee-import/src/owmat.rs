@@ -51,6 +51,8 @@ pub struct ColorRoles {
     /// Mélange propre à un matériau (index de ressource), prioritaire sur
     /// celui de son shader : opacité, ou `None` pour l'additif.
     pub material_blend: std::collections::BTreeMap<u64, Option<f32>>,
+    /// Teinte propre à un matériau : rôle de sa rampe de couleur et abscisse.
+    pub material_tint: std::collections::BTreeMap<u64, (u32, f32)>,
 }
 
 #[derive(serde::Deserialize)]
@@ -71,6 +73,11 @@ struct MaterialEntry {
     translucent: Option<f32>,
     #[serde(default)]
     additive: bool,
+    /// Rôle d'une rampe de couleur RGBA16F (256×1) qui teinte le matériau.
+    tint_ramp: Option<String>,
+    /// Abscisse lue dans la rampe (0–1).
+    #[serde(default)]
+    tint_at: f32,
     #[allow(dead_code)]
     source: String,
 }
@@ -189,12 +196,21 @@ impl ColorRoles {
             }
         }
         let mut material_blend = std::collections::BTreeMap::new();
+        let mut material_tint = std::collections::BTreeMap::new();
         for entry in file.material {
             let index = u64::from_str_radix(entry.material.trim().trim_start_matches("0x"), 16)
                 .map_err(|_| format!("matériau « {} » illisible", entry.material))?;
+            if let Some(role) = &entry.tint_ramp {
+                let role = number(role).ok_or(format!("rôle « {role} » illisible"))?;
+                if !(0.0..=1.0).contains(&entry.tint_at) {
+                    return Err(format!("matériau {} : tint_at hors de 0–1", entry.material));
+                }
+                material_tint.insert(index, (role, entry.tint_at));
+            }
             let blend = match (entry.translucent, entry.additive) {
                 (Some(opacity), false) if (0.0..=1.0).contains(&opacity) => Some(opacity),
                 (None, true) => None,
+                (None, false) if entry.tint_ramp.is_some() => continue,
                 _ => {
                     return Err(format!(
                         "matériau {} : translucent (0–1) ou additive, l'un des deux",
@@ -215,6 +231,7 @@ impl ColorRoles {
             translucent,
             additive,
             material_blend,
+            material_tint,
         })
     }
 
@@ -247,15 +264,25 @@ fn solid() -> bool {
     true
 }
 
+/// Index d'un matériau d'après le nom de son `.owmat`.
+fn material_index(material_path: &str) -> Option<u64> {
+    material_path
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.split('.').next())
+        .and_then(|stem| u64::from_str_radix(stem, 16).ok())
+}
+
 impl ColorRoles {
+    /// Teinte d'un matériau : rôle de sa rampe de couleur et abscisse lue.
+    pub fn tint(&self, material_path: &str) -> Option<(u32, f32)> {
+        material_index(material_path).and_then(|i| self.material_tint.get(&i).copied())
+    }
+
     /// Mélange d'un matériau (chemin de son `.owmat`) : `Some(Some(o))`
     /// translucide d'opacité `o`, `Some(None)` additif, `None` opaque.
     pub fn blend(&self, material_path: &str, shader: u32) -> Option<Option<f32>> {
-        let index = material_path
-            .rsplit(['/', '\\'])
-            .next()
-            .and_then(|name| name.split('.').next())
-            .and_then(|stem| u64::from_str_radix(stem, 16).ok());
+        let index = material_index(material_path);
         if let Some(own) = index.and_then(|i| self.material_blend.get(&i)) {
             return Some(*own);
         }
@@ -527,6 +554,11 @@ mod tests {
             Some(None)
         );
         assert_eq!(roles.blend("Materials/000000000001.owmat", 0x32), None);
+        assert_eq!(
+            roles.tint("Models/x/Materials/0000000024DC.owmat"),
+            Some((0x5118_206D, 0.0))
+        );
+        assert_eq!(roles.tint("Materials/000000000001.owmat"), None);
         assert_eq!(
             roles.masks.get(&0x22),
             Some(&(

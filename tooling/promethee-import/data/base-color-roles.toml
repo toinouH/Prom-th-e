@@ -14,7 +14,9 @@
 # shader (vitres), mélangées avec ce qu'il y a derrière. `additive = true` :
 # couleur ajoutée à ce qu'il y a derrière (hologrammes, cônes de lumière).
 # Un `[[material]]` (index du matériau, `translucent` ou `additive`) prime sur
-# son shader.
+# son shader. `tint_ramp` (rôle) et `tint_at` (0–1) : la couleur est
+# multipliée par la rampe RGBA16F 256×1 de ce rôle, lue à cette abscisse
+# (voile des portes : niveaux de gris teintés par une rampe jaune → bleu).
 #
 # `fallback` (facultatif) : autres rôles de couleur, essayés dans l'ordre si le
 # matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
@@ -88,6 +90,8 @@ source = "Practice Range 2.25 : carte holographique (000000002F37, BC1 sRGB 1024
 [[material]]
 material = "0x24DC"
 translucent = 0.35
+tint_ramp = "0x5118206D"
+tint_at = 0.0
 source = "Practice Range 2.25 : voile des petites portes de la salle d'apparition (shader 0x32, modèles 000000002C6B et 000000002C71) ; translucide jaune dans le jeu, opacité choisie à l'œil"
 
 [[material]]
