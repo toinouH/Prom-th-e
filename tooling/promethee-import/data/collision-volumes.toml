@@ -10,6 +10,11 @@
 #
 # Les règles sont celles écrites sur la texture. N'ajouter une entrée
 # qu'après avoir lu la texture.
+#
+# `[[part]]` : sous-parties d'un modèle (rang du sous-maillage dans le
+# `.owmdl`) qui ne sont pas dessinées dans le jeu mais exportées avec le
+# matériau du reste du modèle. Masquées et gardées dans la collision avec
+# leurs règles. N'ajouter une entrée qu'après comparaison avec le jeu.
 
 [[volume]]
 texture = "0x1B8D"
@@ -20,3 +25,9 @@ source = "Practice Range 2.25 : modèle 00000000078C, model look 0000000010D2 (2
 texture = "0x1BA4"
 rules = ["player_only"]
 source = "Practice Range 2.25 : modèle 00000000078C, model look 0000000006B7 (11 placements, murs invisibles) ; damier bleu et rouge « Player Only »"
+
+[[part]]
+model = "0x1986"
+parts = [0, 1]
+rules = ["player_only"]
+source = "Practice Range 2.25 : garde-corps (modèle 000000001986) ; ses sous-parties 0 et 1 sont deux plaques de 4 cm qui bouchent le cadre, alors que le jeu montre des barreaux avec des ouvertures où les tirs passent. Les joueurs ne passent pas (supposé)."

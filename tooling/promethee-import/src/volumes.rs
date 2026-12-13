@@ -11,12 +11,50 @@ pub const DEFAULT_VOLUMES: &str = include_str!("../data/collision-volumes.toml")
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Volumes {
     by_texture: std::collections::HashMap<u64, u8>,
+    /// Règles par sous-partie de modèle : (index du modèle, rang du
+    /// sous-maillage dans le `.owmdl`).
+    by_part: std::collections::HashMap<(u64, usize), u8>,
 }
 
 #[derive(serde::Deserialize)]
 struct VolumesFile {
     #[serde(default)]
     volume: Vec<VolumeEntry>,
+    #[serde(default)]
+    part: Vec<PartEntry>,
+}
+
+#[derive(serde::Deserialize)]
+struct PartEntry {
+    model: String,
+    parts: Vec<usize>,
+    rules: Vec<String>,
+    #[allow(dead_code)]
+    source: String,
+}
+
+fn parse_rules(list: &[String]) -> Result<u8, String> {
+    let mut rules = 0u8;
+    for rule in list {
+        rules |= match rule.as_str() {
+            "no_walk" => flags::NO_WALK,
+            "player_only" => flags::PLAYER_ONLY,
+            "no_grapple" => flags::NO_GRAPPLE,
+            other => return Err(format!("règle « {other} » inconnue")),
+        };
+    }
+    Ok(rules)
+}
+
+/// Index hexadécimal au début du nom de fichier d'un chemin.
+fn stem_index(path: &str) -> Option<u64> {
+    hex(path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .split('.')
+        .next()
+        .unwrap_or(""))
 }
 
 #[derive(serde::Deserialize)]
@@ -43,21 +81,28 @@ impl Volumes {
         for entry in file.volume {
             let texture = hex(&entry.texture)
                 .ok_or_else(|| format!("texture « {} » illisible", entry.texture))?;
-            let mut rules = 0u8;
-            for rule in &entry.rules {
-                rules |= match rule.as_str() {
-                    "no_walk" => flags::NO_WALK,
-                    "player_only" => flags::PLAYER_ONLY,
-                    "no_grapple" => flags::NO_GRAPPLE,
-                    other => return Err(format!("règle « {other} » inconnue")),
-                };
-            }
+            let rules = parse_rules(&entry.rules)?;
             if rules == 0 {
                 return Err(format!("texture {}: aucune règle", entry.texture));
             }
             by_texture.insert(texture, rules);
         }
-        Ok(Self { by_texture })
+        let mut by_part = std::collections::HashMap::new();
+        for entry in file.part {
+            let model =
+                hex(&entry.model).ok_or_else(|| format!("modèle « {} » illisible", entry.model))?;
+            let rules = parse_rules(&entry.rules)?;
+            if rules == 0 || entry.parts.is_empty() {
+                return Err(format!("modèle {}: aucune règle ou partie", entry.model));
+            }
+            for part in entry.parts {
+                by_part.insert((model, part), rules);
+            }
+        }
+        Ok(Self {
+            by_texture,
+            by_part,
+        })
     }
 
     pub fn builtin() -> Self {
@@ -68,15 +113,17 @@ impl Volumes {
     /// fichier : index hexadécimal, ex. `Textures/000000001B8D.dds`) ; 0 si
     /// ce n'est pas un volume connu.
     pub fn rules(&self, path: &str) -> u8 {
-        let stem = path
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(path)
-            .split('.')
-            .next()
-            .unwrap_or("");
-        hex(stem)
+        stem_index(path)
             .and_then(|index| self.by_texture.get(&index).copied())
+            .unwrap_or(0)
+    }
+
+    /// Règles de la sous-partie `part` (rang dans le `.owmdl`) du modèle
+    /// `model_path` (ex. `Models/000000001986.00C/000000001986.owmdl`) ; 0
+    /// si ce n'est pas un volume.
+    pub fn part_rules(&self, model_path: &str, part: usize) -> u8 {
+        stem_index(model_path)
+            .and_then(|model| self.by_part.get(&(model, part)).copied())
             .unwrap_or(0)
     }
 }
@@ -98,6 +145,10 @@ mod tests {
         );
         assert_eq!(volumes.rules("Textures/000000001B8E.dds"), 0);
         assert_eq!(volumes.rules("Textures/rouge.dds"), 0);
+        let rails = "Models/000000001986.00C/000000001986.owmdl";
+        assert_eq!(volumes.part_rules(rails, 0), flags::PLAYER_ONLY);
+        assert_eq!(volumes.part_rules(rails, 1), flags::PLAYER_ONLY);
+        assert_eq!(volumes.part_rules(rails, 2), 0);
     }
 
     #[test]

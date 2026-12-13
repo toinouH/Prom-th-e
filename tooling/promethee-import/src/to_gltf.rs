@@ -212,6 +212,8 @@ struct Part {
     indices: usize,
     /// Identifiant de matériau du `.owmdl`.
     material: u64,
+    /// Rang du sous-maillage dans le `.owmdl`.
+    index: usize,
 }
 
 impl Part {
@@ -228,7 +230,7 @@ impl Part {
 fn geometry(b: &mut Builder, model: &Model, with_skin: bool, report: &mut Report) -> Vec<Part> {
     let has_skin = with_skin;
     let mut primitives = Vec::new();
-    for mesh in &model.meshes {
+    for (index, mesh) in model.meshes.iter().enumerate() {
         if mesh.positions.is_empty() || mesh.triangles.is_empty() {
             continue;
         }
@@ -362,6 +364,7 @@ fn geometry(b: &mut Builder, model: &Model, with_skin: bool, report: &mut Report
             attributes,
             indices,
             material: mesh.material,
+            index,
         });
     }
 
@@ -537,6 +540,9 @@ pub struct MapAssets {
     pub volumes: std::collections::HashMap<String, u8>,
     /// Matériau → chemin de sa texture de couleur, s'il en a une lisible.
     pub base_colors: std::collections::HashMap<String, String>,
+    /// Modèle → sous-parties (rang dans le `.owmdl`) qui sont des volumes de
+    /// collision, avec leurs règles : invisibles, quel que soit le matériau.
+    pub part_volumes: std::collections::HashMap<String, std::collections::HashMap<usize, u8>>,
     /// Textures DDS, par chemin (vérifiées).
     pub textures: std::collections::HashMap<String, Vec<u8>>,
 }
@@ -548,6 +554,8 @@ struct MaterialWriter<'a> {
     of: std::collections::HashMap<&'a str, usize>,
     texture_of: std::collections::HashMap<&'a str, usize>,
     materials: Vec<Value>,
+    /// Matériaux de volume sans texture, par règles.
+    volume_of: std::collections::HashMap<u8, usize>,
     textures: Vec<Value>,
     images: Vec<Value>,
 }
@@ -639,6 +647,18 @@ impl<'a> MaterialWriter<'a> {
         self.materials[material]["pbrMetallicRoughness"]["baseColorTexture"].is_object()
     }
 
+    /// Matériau d'une sous-partie volume de collision : invisible en jeu.
+    fn volume(&mut self, rules: u8) -> usize {
+        *self.volume_of.entry(rules).or_insert_with(|| {
+            self.materials.push(json!({
+                "name": format!("volume de collision {rules:#04x}"),
+                "pbrMetallicRoughness": { "metallicFactor": 0.0 },
+                "extras": { "owVolume": rules },
+            }));
+            self.materials.len() - 1
+        })
+    }
+
     /// Ajoute matériaux, textures et images au document.
     fn finish(self, document: &mut Value) {
         if !self.textures.is_empty() {
@@ -685,7 +705,13 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
             None => {
                 let look = assets.looks.get(&placement.material);
                 let mut primitives = Vec::new();
+                let volumes = assets.part_volumes.get(&placement.model);
                 for part in parts.iter() {
+                    if let Some(rules) = volumes.and_then(|v| v.get(&part.index)) {
+                        let volume = writer.volume(*rules);
+                        primitives.push(part.primitive(Some(volume)));
+                        continue;
+                    }
                     let material = look
                         .and_then(|look| look.get(&part.material))
                         .and_then(|path| writer.get(&mut b, assets, path));
@@ -792,6 +818,7 @@ mod map_tests {
             translucent: Default::default(),
             additive: Default::default(),
             tints: Default::default(),
+            part_volumes: Default::default(),
             volumes: Default::default(),
             base_colors: [(
                 "Materials/red.owmat".to_owned(),

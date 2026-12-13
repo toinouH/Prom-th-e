@@ -147,6 +147,16 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
             .and_then(|bytes| owmdl::read(&bytes).map_err(|e| e.to_string()))
         {
             Ok(model) => {
+                // Sous-parties volumes de collision (table) : invisibles.
+                let parts: std::collections::HashMap<usize, u8> = (0..model.meshes.len())
+                    .filter_map(|i| {
+                        let rules = volumes().part_rules(relative, i);
+                        (rules != 0).then_some((i, rules))
+                    })
+                    .collect();
+                if !parts.is_empty() {
+                    assets.part_volumes.insert((*relative).to_owned(), parts);
+                }
                 assets.models.insert((*relative).to_owned(), model);
             }
             Err(error) => {
