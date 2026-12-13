@@ -377,6 +377,10 @@ impl MapScene {
                 });
                 Some(match cut {
                     Some(cut) => (Arc::new(cut), true),
+                    // Un seul canal (BC4) : en gris, pas en rouge.
+                    None if scene.textures[base].format == client_assets::texture::Format::Bc4 => {
+                        (Arc::new(scene.textures[base].decompressed()), false)
+                    }
                     None => (textures[base].clone(), false),
                 })
             })

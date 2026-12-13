@@ -53,6 +53,8 @@ pub struct ColorRoles {
     pub material_blend: std::collections::BTreeMap<u64, Option<f32>>,
     /// Teinte propre à un matériau : rôle de sa rampe de couleur et abscisse.
     pub material_tint: std::collections::BTreeMap<u64, (u32, f32)>,
+    /// Rôle de couleur propre à un matériau.
+    pub material_color: std::collections::BTreeMap<u64, u32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -78,6 +80,9 @@ struct MaterialEntry {
     /// Abscisse lue dans la rampe (0–1).
     #[serde(default)]
     tint_at: f32,
+    /// Rôle de la texture de couleur, à la place de ceux du shader (sans
+    /// exigence sRGB : un dégradé BC4 donne du gris).
+    color: Option<String>,
     #[allow(dead_code)]
     source: String,
 }
@@ -197,6 +202,7 @@ impl ColorRoles {
         }
         let mut material_blend = std::collections::BTreeMap::new();
         let mut material_tint = std::collections::BTreeMap::new();
+        let mut material_color = std::collections::BTreeMap::new();
         for entry in file.material {
             let index = u64::from_str_radix(entry.material.trim().trim_start_matches("0x"), 16)
                 .map_err(|_| format!("matériau « {} » illisible", entry.material))?;
@@ -207,10 +213,14 @@ impl ColorRoles {
                 }
                 material_tint.insert(index, (role, entry.tint_at));
             }
+            if let Some(role) = &entry.color {
+                let role = number(role).ok_or(format!("rôle « {role} » illisible"))?;
+                material_color.insert(index, role);
+            }
             let blend = match (entry.translucent, entry.additive) {
                 (Some(opacity), false) if (0.0..=1.0).contains(&opacity) => Some(opacity),
                 (None, true) => None,
-                (None, false) if entry.tint_ramp.is_some() => continue,
+                (None, false) if entry.tint_ramp.is_some() || entry.color.is_some() => continue,
                 _ => {
                     return Err(format!(
                         "matériau {} : translucent (0–1) ou additive, l'un des deux",
@@ -232,6 +242,7 @@ impl ColorRoles {
             additive,
             material_blend,
             material_tint,
+            material_color,
         })
     }
 
@@ -277,6 +288,11 @@ impl ColorRoles {
     /// Teinte d'un matériau : rôle de sa rampe de couleur et abscisse lue.
     pub fn tint(&self, material_path: &str) -> Option<(u32, f32)> {
         material_index(material_path).and_then(|i| self.material_tint.get(&i).copied())
+    }
+
+    /// Rôle de couleur propre à un matériau, s'il y en a un.
+    pub fn color(&self, material_path: &str) -> Option<u32> {
+        material_index(material_path).and_then(|i| self.material_color.get(&i).copied())
     }
 
     /// Mélange d'un matériau (chemin de son `.owmat`) : `Some(Some(o))`
@@ -559,6 +575,14 @@ mod tests {
             Some((0x5118_206D, 0.0))
         );
         assert_eq!(roles.tint("Materials/000000000001.owmat"), None);
+        assert_eq!(
+            roles.blend("Models/x/Materials/000000004F1B.owmat", 0x32),
+            Some(None)
+        );
+        assert_eq!(
+            roles.color("Models/x/Materials/000000004F1B.owmat"),
+            Some(0xA26E_C15C)
+        );
         assert_eq!(
             roles.masks.get(&0x22),
             Some(&(

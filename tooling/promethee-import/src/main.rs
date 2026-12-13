@@ -359,9 +359,19 @@ fn read_materials<'a>(
                 }
                 // Couleur : premier candidat présent (et sRGB si le shader
                 // l'exige).
-                let srgb_only = roles().srgb.contains(&material.shader);
-                let Some(texture) = material
-                    .base_color_candidates(roles())
+                // Rôle propre au matériau : lui seul, sans exigence sRGB.
+                let own = roles().color(&material_path);
+                let srgb_only = own.is_none() && roles().srgb.contains(&material.shader);
+                let candidates = match own {
+                    Some(role) => material
+                        .textures
+                        .iter()
+                        .filter(|(_, r)| *r == role)
+                        .map(|(path, _)| path.as_str())
+                        .collect(),
+                    None => material.base_color_candidates(roles()),
+                };
+                let Some(texture) = candidates
                     .into_iter()
                     .filter_map(|relative| locate(base, &material_path, relative))
                     .find(|texture| {

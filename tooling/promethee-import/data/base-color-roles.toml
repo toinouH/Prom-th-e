@@ -17,6 +17,8 @@
 # son shader. `tint_ramp` (rôle) et `tint_at` (0–1) : la couleur est
 # multipliée par la rampe RGBA16F 256×1 de ce rôle, lue à cette abscisse
 # (voile des portes : niveaux de gris teintés par une rampe jaune → bleu).
+# `color` (rôle) : texture de couleur de ce matériau, à la place de celles
+# de son shader, sans exigence sRGB (un dégradé BC4 est affiché en gris).
 #
 # `fallback` (facultatif) : autres rôles de couleur, essayés dans l'ordre si le
 # matériau n'a pas `role`. `srgb = true` : ne retenir qu'une texture sRGB (le
@@ -103,3 +105,9 @@ source = "Practice Range 2.25 : rayonnement autour des packs de soin (shader 0x3
 material = "0x20D6"
 additive = true
 source = "Practice Range 2.25 : second rayonnement du même modèle 000000000F76, même dégradé 000000001D8E"
+
+[[material]]
+material = "0x4F1B"
+additive = true
+color = "0xA26EC15C"
+source = "Practice Range 2.25 : halo du sauteur (modèle 000000005162, shader 0x32) ; vert dans le jeu, mais sa couleur est un paramètre que DataTool exporte à zéro (issue n° 5) : dégradé BC4 000000000D9B en blanc additif en attendant"
