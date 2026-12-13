@@ -88,7 +88,7 @@ Le jeu ne voit pas le protocole : chaque adaptateur (ORPHEUS aujourd'hui, protoc
 
 ## Prérequis
 
-- **Rust 1.97.1** ou plus récent (minimum de Bevy 0.20).
+- **Rust 1.100** ou plus récent.
 - **slangc**, le compilateur Slang, version figée dans [`crates/client-shaders/SLANG_VERSION`](crates/client-shaders/SLANG_VERSION). Au choix :
   - le [SDK Vulkan](https://vulkan.lunarg.com/sdk/home), qui contient `slangc`, avec la variable `VULKAN_SDK` définie ;
   - une [release de Slang](https://github.com/shader-slang/slang/releases), avec `slangc` dans le `PATH` ;

@@ -20,7 +20,7 @@
 
 use std::io::{self, Read, Write};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use orpheus_wire::jam_cipher::Jam;
 use sha2::Sha256;
 

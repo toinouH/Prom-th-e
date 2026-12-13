@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use orpheus_wire::jam_cipher::Jam;
 use orpheus_wire::jam_codec::{Fields, Value};
 use orpheus_wire::jam_framing::{self, FrameReader};

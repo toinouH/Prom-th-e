@@ -32,7 +32,7 @@ use client_net::orpheus::orpheus_wire::jam_cipher::Jam;
 use client_net::orpheus::orpheus_wire::jam_codec::{Fields, Schemas, Value};
 use client_net::orpheus::orpheus_wire::jam_framing::{self, FrameReader};
 use client_net::orpheus::session::{self, NetEvent, SessionConfig};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 const PRACTICE_RANGE: u64 = 0x0800_0000_0000_0465;
