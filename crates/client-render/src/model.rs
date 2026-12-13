@@ -270,7 +270,9 @@ const INSTANCE_SIZE: u64 = 96;
 /// Flottants par instance.
 const INSTANCE_FLOATS: usize = INSTANCE_SIZE as usize / 4;
 /// Seuil de découpe des parties `cutout`.
-const CUTOFF: f32 = client_assets::texture::CUTOUT_ALPHA;
+/// Alpha sous lequel un pixel de décalque n'est pas dessiné (mélangé
+/// au-dessus, par l'alpha de sa texture).
+const CUTOFF: f32 = 1.0 / 255.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ModelKey {

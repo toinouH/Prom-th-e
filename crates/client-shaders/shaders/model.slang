@@ -119,10 +119,10 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float sky = normal.y * 0.5 + 0.5;
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));
-    // Décalques : les pixels hors du masque ne sont pas dessinés. Les
-    // mipmaps gardent la part des texels au-dessus du seuil (mise à
-    // l'échelle de l'alpha au chargement) : ni les traits fins ne
-    // disparaissent au loin, ni les taches ne grossissent.
+    // Décalques : mêlés à la surface par l'alpha de leur texture, comme
+    // dans le jeu. Au loin, un trait plus fin qu'un pixel pâlit au lieu de
+    // disparaître (un seuil le coupait), et une tache garde ses bords.
+    // Les pixels entièrement transparents ne sont pas dessinés.
     if (input.cutoff > 0.0 && texel.a < input.cutoff)
         discard;
     float3 albedo = texel.rgb;
@@ -142,7 +142,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
         return float4(albedo * input.color, 0.0);
     if (input.additive < 0.5)
         return float4(lit, 1.0);
-    float alpha = input.opacity > 0.0 ? input.opacity : (input.cutoff > 0.0 ? 1.0 : saturate(input.weight));
+    float alpha = input.opacity > 0.0 ? input.opacity : (input.cutoff > 0.0 ? texel.a : saturate(input.weight));
     // Alpha prémultiplié (mélange des couches superposées et des vitres).
     return float4(lit * alpha, alpha);
 }
