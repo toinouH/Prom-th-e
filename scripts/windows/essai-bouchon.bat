@@ -38,7 +38,7 @@ timeout /t 1 /nobreak >nul
 
 echo Lancement de Prométhée (backend %BACKEND%), journal : journal-bouchon.txt
 rem Sans héros en argument, celui de [preview] dans promethee.toml.
-set "ARGS=--connect 127.0.0.1 --name Testeur --runtime "%RUNTIME%""
+set "ARGS=--connect 127.0.0.1 --protocol orpheus --name Testeur --runtime "%RUNTIME%""
 if not "%HERO%"=="" set "ARGS=%ARGS% --hero %HERO%"
 if not "%MAP%"=="" set "ARGS=%ARGS% --map %MAP%"
 if /i not "%BACKEND%"=="auto" set "ARGS=%ARGS% --backend %BACKEND%"

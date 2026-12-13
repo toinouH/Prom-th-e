@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Connexion à un serveur ORPHEUS au démarrage (bureau uniquement).
+//! Connexion à un serveur au démarrage (bureau uniquement) : serveur de
+//! Prométhée (protocole natif) ou ORPHEUS.
 //!
-//! La session tourne sur son propre thread (`client_net::orpheus::session`) ;
-//! ce plugin journalise chaque étape et l'affiche dans le titre de la fenêtre.
-//! Le monde reçu n'est pas encore affiché : le StateScript est bouchonné.
+//! La session tourne sur son propre thread (`client_net::session`) ; ce
+//! plugin journalise chaque étape et l'affiche dans le titre de la fenêtre.
 
 use std::sync::Mutex;
 
@@ -13,10 +13,19 @@ use client_net::game::GameEvent;
 
 use crate::sandbox::CommandOutbox;
 use crate::sim::GameInbox;
-use client_net::orpheus::session::{self, NetEvent, SessionConfig, SessionHandle};
+use client_net::native::NativeConfig;
+use client_net::orpheus::session::SessionConfig;
+use client_net::session::{NetEvent, SessionHandle};
+
+/// Serveur à rejoindre, selon son protocole.
+#[derive(Clone, Debug)]
+pub enum SessionKind {
+    Native(NativeConfig),
+    Orpheus(SessionConfig),
+}
 
 pub struct NetworkPlugin {
-    pub config: SessionConfig,
+    pub config: SessionKind,
 }
 
 #[derive(Resource)]
@@ -28,12 +37,23 @@ pub struct NetStatus(pub String);
 
 impl Plugin for NetworkPlugin {
     fn build(&self, app: &mut App) {
-        info!(
-            "connexion au serveur ORPHEUS {} (runtime : {})",
-            self.config.lobby,
-            self.config.runtime.display()
-        );
-        let handle = session::spawn(self.config.clone());
+        let handle = match &self.config {
+            SessionKind::Native(config) => {
+                info!(
+                    "connexion au serveur Prométhée {} (« {} », héros {})",
+                    config.server, config.name, config.hero
+                );
+                client_net::native::spawn(config.clone())
+            }
+            SessionKind::Orpheus(config) => {
+                info!(
+                    "connexion au serveur ORPHEUS {} (runtime : {})",
+                    config.lobby,
+                    config.runtime.display()
+                );
+                client_net::orpheus::session::spawn(config.clone())
+            }
+        };
         app.insert_resource(Session(Mutex::new(handle)))
             .init_resource::<NetStatus>()
             .add_systems(Update, (receive_events, show_status).chain())
@@ -54,6 +74,7 @@ pub fn describe(event: &NetEvent) -> Option<String> {
         NetEvent::Handoff { host, port } => format!("partie sur {host}:{port}…"),
         NetEvent::GameLinked => "en partie".into(),
         NetEvent::LoadMap { map } => format!("en partie, map {map:016X}"),
+        NetEvent::MapAnnounced { name } => format!("en partie, carte {name}"),
         NetEvent::Frames { .. } | NetEvent::FirstMessage { .. } | NetEvent::Game(_) => return None,
         NetEvent::Ended { error: None } => "déconnecté".into(),
         NetEvent::Ended { error: Some(error) } => format!("hors ligne : {error}"),

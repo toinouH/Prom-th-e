@@ -26,12 +26,38 @@ pub struct Config {
     pub debug: Debug,
 }
 
-/// Serveur ORPHEUS à rejoindre au démarrage.
+/// Protocole du serveur à rejoindre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    /// Serveur de Prométhée (`promethee-server`), port UDP 7777 par défaut.
+    #[default]
+    Promethee,
+    /// Serveur ORPHEUS (ou le bouchon), lobby TCP 3724 par défaut.
+    Orpheus,
+}
+
+impl std::str::FromStr for Protocol {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "promethee" => Ok(Self::Promethee),
+            "orpheus" => Ok(Self::Orpheus),
+            other => Err(format!(
+                "protocole « {other} » inconnu (promethee ou orpheus)"
+            )),
+        }
+    }
+}
+
+/// Serveur à rejoindre au démarrage.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
-    /// Lobby, `hôte` ou `hôte:port` ; vide = hors ligne.
+    /// `hôte` ou `hôte:port` ; vide = hors ligne.
     pub address: String,
+    /// Protocole : `promethee` (défaut) ou `orpheus`.
+    pub protocol: Protocol,
     /// Nom du joueur ; vide = compte local par défaut (serveur sur la même machine).
     pub name: String,
     /// Runtime ORPHEUS (schémas des messages) ; vide = variable `ORPHEUS_RUNTIME_DIR`.

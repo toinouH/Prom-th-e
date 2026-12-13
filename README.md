@@ -52,12 +52,23 @@ Les héros et les maps se rangent à côté de l'exécutable, dans `resources/he
 
 Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) sur un sol en damier, dans sa pose de référence, avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang), et on le pilote : clic pour capturer la souris (Échap la libère), ZQSD en AZERTY ou WASD en QWERTY (touches physiques), espace pour sauter, souris pour regarder, molette pour la distance de la caméra. `--orbit` revient à la simple visionneuse (rotation automatique, clic gauche maintenu pour tourner autour). Pas encore de textures ni d'animations : chaque partie prend la couleur de base de son matériau (blanc pour les imports DataTool, en attendant la lecture des `.owmat`). Un héros absent ou illisible est signalé dans le journal, et le triangle de démonstration s'affiche à sa place.
 
+## Jouer en réseau : le serveur de Prométhée
+
+[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v0 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il ne lit aucune donnée d'Overwatch : la carte vient de l'export de celui qui héberge (`collision.bin` du paquet de carte).
+
+```sh
+promethee-server --map practice-range            # collision lue dans resources/maps/practice-range/
+promethee --connect 127.0.0.1 --map practice-range --hero soldier-76
+```
+
+`--protocol promethee` est le défaut (`[server] protocol` dans `promethee.toml`). Sous Windows, `essai-serveur.bat [backend] [héros] [carte] [joueurs]` lance le serveur et un ou plusieurs clients. En v0 : entrée en partie (`Hello` / `Welcome`), commandes renvoyées jusqu'à leur acquittement, état complet à chaque pas (`Snapshot`), ping ; ni chiffrement ni authentification encore. Le plan est dans le document de conception (section « Serveur natif Prométhée »).
+
 ## Rejoindre un serveur ORPHEUS
 
 Le client sait rejoindre la Practice Range d'un serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS) (branche `rust`). Il se connecte directement au lobby (TCP 3724) : pas de Battle.net, ni de clé côté client. Il lit les schémas des messages dans le **runtime ORPHEUS** tiré de ton jeu : ORPHEUS le crée au premier lancement avec `--game` (`orpheus serve --game "D:\Overwatch"`) et le garde dans `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (`$XDG_DATA_HOME/ORPHEUS/runtime-104319` sous Linux), où Prométhée le trouve tout seul ; `--runtime` ou `ORPHEUS_RUNTIME_DIR` pour un autre dossier. Ces fichiers ne sont jamais dans ce dépôt.
 
 ```sh
-promethee --connect 127.0.0.1 --name Joueur --runtime <dossier du runtime ORPHEUS>
+promethee --connect 127.0.0.1 --protocol orpheus --name Joueur
 ```
 
 ou, dans `promethee.toml` :
@@ -77,7 +88,7 @@ runtime = 'C:\chemin\runtime-104319'  # vide : ORPHEUS_RUNTIME_DIR, puis le cach
 
 ```sh
 orpheus-bouchon --bind 127.0.0.1
-promethee --connect 127.0.0.1 --runtime runtime-bouchon
+promethee --connect 127.0.0.1 --protocol orpheus --runtime runtime-bouchon
 ```
 
 Les snapshots de bureau contiennent `tools/orpheus-bouchon` et `runtime-bouchon/` ; sous Windows, `essai-bouchon.bat [backend] [héros] [carte]` lance les deux (avec la collision de la carte si son paquet en a une) et écrit le journal du client dans `journal-bouchon.txt`. Ses schémas ne valent que face au bouchon : un vrai ORPHEUS demande le runtime généré depuis le jeu.

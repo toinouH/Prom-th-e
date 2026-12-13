@@ -1,0 +1,23 @@
+[package]
+name = "promethee-server"
+description = "Serveur de Prométhée : partie qui fait autorité, protocole natif sur UDP, sans aucune donnée du jeu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "promethee-server"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+promethee-proto = { workspace = true }
+promethee-sim = { workspace = true }
+
+[dev-dependencies]
+client-net = { workspace = true }

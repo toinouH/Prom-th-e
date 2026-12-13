@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: MIT
+//! Serveur de Prométhée, protocole natif v0 (`promethee-proto`).
+//!
+//! Une seule partie, sur un seul thread : à chaque pas (62,5 Hz par défaut),
+//! le serveur lit les datagrammes reçus, applique les commandes des joueurs
+//! avec la même simulation que la prédiction du client (`promethee-sim`),
+//! puis envoie à chacun un `Snapshot` complet. Né du serveur bouchon
+//! (`orpheus-bouchon`), dont il reprend la simulation et l'apparition, sans
+//! rien du protocole d'Overwatch.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use promethee_proto::{ClientMessage, EntityId, EntitySnapshot, MAX_DATAGRAM, ServerMessage};
+use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
+use promethee_sim::{Command, PlayerState};
+
+/// Pas de simulation par défaut (62,5 Hz).
+pub const DEFAULT_TICK: Duration = Duration::from_millis(16);
+/// Un joueur muet plus longtemps est retiré.
+pub const SILENCE: Duration = Duration::from_secs(10);
+/// Premier identifiant d'entité des joueurs.
+const FIRST_PLAYER: EntityId = 1000;
+/// Commandes appliquées au plus par joueur et par pas : de quoi rattraper un
+/// retard, pas de quoi accélérer en envoyant trop de commandes.
+const MAX_COMMANDS_PER_TICK: usize = 8;
+
+/// Réglages du serveur.
+#[derive(Clone)]
+pub struct Config {
+    pub bind: IpAddr,
+    pub port: u16,
+    pub tick: Duration,
+    /// Géométrie de collision de la carte ; `None` : sol plat.
+    pub collision: Option<Arc<CollisionMesh>>,
+    /// Nom de la carte annoncé aux clients (dossier `resources/maps/<nom>/`).
+    pub map: String,
+    pub max_players: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: promethee_proto::DEFAULT_PORT,
+            tick: DEFAULT_TICK,
+            collision: None,
+            map: String::new(),
+            max_players: 16,
+        }
+    }
+}
+
+impl Config {
+    /// Empreinte de la géométrie annoncée aux clients (0 : sol plat).
+    pub fn collision_checksum(&self) -> u64 {
+        self.collision.as_ref().map_or(0, |mesh| mesh.checksum())
+    }
+
+    /// Hauteur du sol en (x, z), 0 sur un sol plat.
+    fn floor(&self, x: f32, z: f32) -> Option<f32> {
+        match &self.collision {
+            None => Some(0.0),
+            Some(mesh) => mesh.spawn_floor(x, z, SPAWN_CLEARANCE),
+        }
+    }
+
+    /// Point d'apparition du `n`-ième joueur : devant l'origine, un peu
+    /// décalé, sur le sol de la carte (sinon sur celui de l'origine).
+    fn spawn_point(&self, n: u32) -> PlayerState {
+        let offset = (n % 8) as f32 - 3.5;
+        match self.floor(offset, -5.0) {
+            Some(y) => PlayerState::at([offset, y, -5.0]),
+            None => PlayerState::at([0.0, self.floor(0.0, 0.0).unwrap_or(0.0), 0.0]),
+        }
+    }
+}
+
+/// Ce qui se passe sur le serveur, pour le journal et les tests.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Joined {
+        id: EntityId,
+        address: SocketAddr,
+        name: String,
+        hero: String,
+    },
+    Refused {
+        address: SocketAddr,
+        reason: String,
+    },
+    Left {
+        id: EntityId,
+        name: String,
+        reason: String,
+    },
+}
+
+struct Player {
+    id: EntityId,
+    name: String,
+    hero: String,
+    state: PlayerState,
+    /// Dernière commande appliquée (0 : aucune).
+    last_command: u32,
+    /// Commandes reçues, pas encore appliquées, dans l'ordre.
+    pending: Vec<Command>,
+    heard: Instant,
+}
+
+/// Serveur lancé sur son thread.
+pub struct Server {
+    pub address: SocketAddr,
+    pub events: Receiver<Event>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<io::Result<()>>>,
+}
+
+impl Server {
+    /// Ouvre le port et lance la partie.
+    pub fn start(config: Config) -> io::Result<Self> {
+        let socket = UdpSocket::bind(SocketAddr::new(config.bind, config.port))?;
+        let address = socket.local_addr()?;
+        let (sender, events) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let stop = stop.clone();
+            thread::Builder::new()
+                .name("promethee-server".into())
+                .spawn(move || Game::new(config, socket, sender).run(&stop))?
+        };
+        Ok(Self {
+            address,
+            events,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// Arrête la partie (les joueurs reçoivent `Bye`) et attend le thread.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.stop.store(true, Ordering::Relaxed);
+        match self.thread.take().map(JoinHandle::join) {
+            Some(Ok(result)) => result,
+            Some(Err(_)) => Err(io::Error::other("thread du serveur interrompu")),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+struct Game {
+    config: Config,
+    socket: UdpSocket,
+    events: Sender<Event>,
+    players: HashMap<SocketAddr, Player>,
+    next_id: EntityId,
+    joined: u32,
+    tick: u32,
+}
+
+impl Game {
+    fn new(config: Config, socket: UdpSocket, events: Sender<Event>) -> Self {
+        Self {
+            config,
+            socket,
+            events,
+            players: HashMap::new(),
+            next_id: FIRST_PLAYER,
+            joined: 0,
+            tick: 0,
+        }
+    }
+
+    fn run(mut self, stop: &AtomicBool) -> io::Result<()> {
+        let mut next = Instant::now() + self.config.tick;
+        let mut buffer = [0u8; MAX_DATAGRAM + 1];
+        while !stop.load(Ordering::Relaxed) {
+            // Lecture jusqu'au pas suivant.
+            loop {
+                let now = Instant::now();
+                if now >= next {
+                    break;
+                }
+                self.socket.set_read_timeout(Some(next - now))?;
+                match self.socket.recv_from(&mut buffer) {
+                    Ok((size, from)) => self.receive(&buffer[..size], from),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                                // Windows : un datagramme précédent n'a pas
+                                // trouvé de destinataire.
+                                | io::ErrorKind::ConnectionReset
+                        ) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            self.step();
+            next += self.config.tick;
+            // Gel (machine en veille, débogueur) : on repart d'ici.
+            if Instant::now() > next + self.config.tick * 8 {
+                next = Instant::now() + self.config.tick;
+            }
+        }
+        for address in self.players.keys().copied().collect::<Vec<_>>() {
+            self.send(
+                address,
+                &ServerMessage::Bye {
+                    reason: "arrêt du serveur".into(),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn send(&self, to: SocketAddr, message: &ServerMessage) {
+        if let Ok(bytes) = message.encode() {
+            let _ = self.socket.send_to(&bytes, to);
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    fn receive(&mut self, datagram: &[u8], from: SocketAddr) {
+        let Ok(message) = ClientMessage::decode(datagram) else {
+            return;
+        };
+        match message {
+            ClientMessage::Hello { name, hero } => self.hello(from, name, hero),
+            ClientMessage::Commands(commands) => {
+                if let Some(player) = self.players.get_mut(&from) {
+                    player.heard = Instant::now();
+                    let newest = player
+                        .pending
+                        .last()
+                        .map_or(player.last_command, |c| c.sequence);
+                    player
+                        .pending
+                        .extend(commands.into_iter().filter(|c| c.sequence > newest));
+                    // Pas plus d'une seconde de commandes en attente.
+                    let cap = (1.0 / self.config.tick.as_secs_f32()) as usize;
+                    if player.pending.len() > cap {
+                        player.pending.drain(..player.pending.len() - cap);
+                    }
+                }
+            }
+            ClientMessage::Ping { id } => {
+                if let Some(player) = self.players.get_mut(&from) {
+                    player.heard = Instant::now();
+                    self.send(from, &ServerMessage::Pong { id });
+                }
+            }
+            ClientMessage::Bye => {
+                if let Some(player) = self.players.remove(&from) {
+                    self.emit(Event::Left {
+                        id: player.id,
+                        name: player.name,
+                        reason: "parti".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn welcome(&self, to: SocketAddr, player: EntityId) {
+        self.send(
+            to,
+            &ServerMessage::Welcome {
+                player,
+                tick_us: u32::try_from(self.config.tick.as_micros()).unwrap_or(u32::MAX),
+                collision: self.config.collision_checksum(),
+                map: self.config.map.clone(),
+            },
+        );
+    }
+
+    fn hello(&mut self, from: SocketAddr, name: String, hero: String) {
+        // `Hello` renvoyé : le `Welcome` s'est perdu.
+        if let Some(player) = self.players.get_mut(&from) {
+            player.heard = Instant::now();
+            let id = player.id;
+            self.welcome(from, id);
+            return;
+        }
+        let refuse = |reason: &str| {
+            self.send(
+                from,
+                &ServerMessage::Reject {
+                    reason: reason.into(),
+                },
+            );
+            self.emit(Event::Refused {
+                address: from,
+                reason: reason.into(),
+            });
+        };
+        if !valid_hero(&hero) {
+            return refuse("nom de héros invalide (minuscules, chiffres, _ et -)");
+        }
+        if self.players.len() >= self.config.max_players {
+            return refuse("serveur plein");
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let state = self.config.spawn_point(self.joined);
+        self.joined += 1;
+        self.players.insert(
+            from,
+            Player {
+                id,
+                name: name.clone(),
+                hero: hero.clone(),
+                state,
+                last_command: 0,
+                pending: Vec::new(),
+                heard: Instant::now(),
+            },
+        );
+        self.welcome(from, id);
+        self.emit(Event::Joined {
+            id,
+            address: from,
+            name,
+            hero,
+        });
+    }
+
+    fn step(&mut self) {
+        let dt = self.config.tick.as_secs_f32();
+        let now = Instant::now();
+        let silent: Vec<SocketAddr> = self
+            .players
+            .iter()
+            .filter(|(_, p)| now - p.heard > SILENCE)
+            .map(|(a, _)| *a)
+            .collect();
+        for address in silent {
+            if let Some(player) = self.players.remove(&address) {
+                self.send(
+                    address,
+                    &ServerMessage::Bye {
+                        reason: "silence trop long".into(),
+                    },
+                );
+                self.emit(Event::Left {
+                    id: player.id,
+                    name: player.name,
+                    reason: "silence trop long".into(),
+                });
+            }
+        }
+        let world = self.config.collision.clone();
+        for player in self.players.values_mut() {
+            let count = player.pending.len().min(MAX_COMMANDS_PER_TICK);
+            for command in player.pending.drain(..count) {
+                player.state =
+                    promethee_sim::step_in(&player.state, &command, dt, world.as_deref());
+                player.last_command = command.sequence;
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let mut entities: Vec<EntitySnapshot> = self
+            .players
+            .values()
+            .map(|p| EntitySnapshot {
+                id: p.id,
+                hero: p.hero.clone(),
+                position: p.state.position,
+                yaw: p.state.yaw,
+            })
+            .collect();
+        entities.sort_by_key(|e| e.id);
+        for (address, player) in &self.players {
+            // Le joueur lui-même d'abord, puis les autres tant qu'ils tiennent.
+            let mut list = Vec::with_capacity(entities.len());
+            list.extend(entities.iter().filter(|e| e.id == player.id).cloned());
+            list.extend(entities.iter().filter(|e| e.id != player.id).cloned());
+            list.truncate(promethee_proto::fitting(&list));
+            self.send(
+                *address,
+                &ServerMessage::Snapshot {
+                    tick: self.tick,
+                    acknowledged: player.last_command,
+                    local: player.state,
+                    entities: list,
+                },
+            );
+        }
+    }
+}
+
+/// Même règle que les noms de paquets : minuscules ASCII, chiffres, `_`, `-`.
+pub fn valid_hero(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= promethee_proto::MAX_HERO
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hero_names_follow_the_package_rule() {
+        assert!(valid_hero("soldier-76"));
+        assert!(!valid_hero("Soldier: 76"));
+        assert!(!valid_hero(""));
+    }
+
+    #[test]
+    fn players_spawn_side_by_side_on_a_flat_floor() {
+        let config = Config::default();
+        let (a, b) = (config.spawn_point(0), config.spawn_point(1));
+        assert_eq!(a.position[1], 0.0);
+        assert_eq!(b.position[0] - a.position[0], 1.0);
+    }
+}

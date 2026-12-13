@@ -4,14 +4,20 @@
 //! 1. **Transport** ([`Transport`]) : un canal non fiable (datagrammes) et un
 //!    canal fiable. Phase 1 : l'UDP chiffré d'ORPHEUS. Plus tard : QUIC et
 //!    WebTransport, sans toucher aux couches du dessus.
-//! 2. **Protocole** : [`orpheus`], le protocole 1.74 du serveur ORPHEUS, basé
-//!    sur la crate `orpheus-wire` (bureau uniquement pour l'instant).
+//! 2. **Protocole** : [`native`], le protocole natif de Prométhée
+//!    (`promethee-proto`, serveur `promethee-server`), et [`orpheus`], le
+//!    protocole 1.74 du serveur ORPHEUS, basé sur la crate `orpheus-wire`
+//!    (bureau uniquement pour l'instant). Chacun tourne dans une [`session`].
 //! 3. **Jeu** : ne voit que des événements ([`game`]), jamais le protocole.
 
 pub mod game;
 pub mod loopback;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod native;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod orpheus;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod session;
 
 /// Canal d'un message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

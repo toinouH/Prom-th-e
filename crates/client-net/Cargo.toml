@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 # passera par une passerelle WebSocket/WebTransport).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = { workspace = true }
+promethee-proto = { workspace = true }
 hmac = { workspace = true }
 orpheus-wire = { workspace = true }
 serde_json = { workspace = true }

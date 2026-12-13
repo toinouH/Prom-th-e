@@ -2175,6 +2175,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac 0.13.0",
  "orpheus-wire",
+ "promethee-proto",
  "promethee-sim",
  "serde_json",
  "sha2 0.11.3",
@@ -4594,6 +4595,22 @@ dependencies = [
  "gltf",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "promethee-proto"
+version = "0.1.0"
+dependencies = [
+ "promethee-sim",
+]
+
+[[package]]
+name = "promethee-server"
+version = "0.1.0"
+dependencies = [
+ "client-net",
+ "promethee-proto",
+ "promethee-sim",
 ]
 
 [[package]]

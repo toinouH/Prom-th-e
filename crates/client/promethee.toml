@@ -33,15 +33,19 @@ hero = "mannequin"
 map = ""
 
 [server]
-# Serveur ORPHEUS à rejoindre au démarrage (Practice Range). Vide : hors ligne.
-# "127.0.0.1" pour un serveur sur la même machine ; port par défaut 3724.
-# L'option --connect <adresse> passe avant ce réglage.
+# Serveur à rejoindre au démarrage. Vide : hors ligne.
+# "127.0.0.1" pour un serveur sur la même machine. L'option --connect <adresse>
+# passe avant ce réglage.
 address = ""
+# "promethee" : serveur de Prométhée (tools/promethee-server, port UDP 7777) ;
+# "orpheus" : serveur ORPHEUS ou bouchon (lobby TCP 3724). Option --protocol.
+protocol = "promethee"
 # Nom du joueur (option --name). Vide : compte local par défaut du serveur,
 # accepté seulement quand le serveur tourne sur la même machine.
 name = ""
-# Runtime ORPHEUS généré depuis ton jeu (scripts/runtime.py build) : le client y
-# lit les schémas des messages. Vide : variable d'environnement ORPHEUS_RUNTIME_DIR.
+# ORPHEUS seulement : runtime tiré de ton jeu, où le client lit les schémas des
+# messages. Vide : ORPHEUS_RUNTIME_DIR, puis le cache d'ORPHEUS
+# (%LOCALAPPDATA%\ORPHEUS\runtime-104319).
 runtime = ""
 
 [debug]

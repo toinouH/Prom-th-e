@@ -126,14 +126,17 @@ jobs:
           mkdir -p snapshot
           cp "target/release/${{ matrix.binary }}" crates/client/promethee.toml README.md LICENSE snapshot/
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp scripts/windows/lancer-promethee.bat scripts/windows/essai-bouchon.bat snapshot/
+            cp scripts/windows/lancer-promethee.bat scripts/windows/essai-bouchon.bat \
+              scripts/windows/essai-serveur.bat snapshot/
           fi
           # Outils de contenu, livrés avec le jeu pour convertir ses propres exports.
           ext=""; if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
-          cargo build --release --locked -p promethee-pack -p promethee-import -p orpheus-bouchon
+          cargo build --release --locked -p promethee-pack -p promethee-import -p orpheus-bouchon \
+            -p promethee-server
           mkdir -p snapshot/tools
           cp "target/release/promethee-pack${ext}" "target/release/promethee-import${ext}" \
-            "target/release/orpheus-bouchon${ext}" snapshot/tools/
+            "target/release/orpheus-bouchon${ext}" "target/release/promethee-server${ext}" \
+            snapshot/tools/
           # Runtime synthétique du bouchon (schémas écrits pour le projet, pas du jeu).
           cp -r tooling/orpheus-bouchon/runtime snapshot/runtime-bouchon
           # Dossier de contenu, avec le mannequin de test empaqueté par promethee-pack.

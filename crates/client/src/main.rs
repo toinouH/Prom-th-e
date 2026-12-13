@@ -227,10 +227,35 @@ fn session_config(
     options: &cli::Options,
     config: &Config,
     hero: &str,
-) -> Option<client_net::orpheus::session::SessionConfig> {
+) -> Option<network::SessionKind> {
     let address = options.connect.as_deref().unwrap_or(&config.server.address);
     if address.trim().is_empty() {
         return None;
+    }
+    let protocol = match options.protocol.as_deref().map(str::parse) {
+        None => config.server.protocol,
+        Some(Ok(protocol)) => protocol,
+        Some(Err(error)) => {
+            eprintln!("promethee : --protocol : {error}");
+            return None;
+        }
+    };
+    let name = options
+        .name
+        .clone()
+        .unwrap_or_else(|| config.server.name.clone());
+    if protocol == config::Protocol::Promethee {
+        return Some(network::SessionKind::Native(
+            client_net::native::NativeConfig {
+                server: address.trim().to_owned(),
+                name: if name.is_empty() {
+                    "Joueur".into()
+                } else {
+                    name
+                },
+                hero: hero.to_owned(),
+            },
+        ));
     }
     let runtime = if let Some(dir) = &options.runtime {
         Some(std::path::PathBuf::from(dir))
@@ -252,15 +277,14 @@ fn session_config(
         );
         return None;
     };
-    Some(client_net::orpheus::session::SessionConfig {
-        lobby: config::with_default_port(address),
-        name: options
-            .name
-            .clone()
-            .unwrap_or_else(|| config.server.name.clone()),
-        runtime,
-        hero: hero.to_owned(),
-    })
+    Some(network::SessionKind::Orpheus(
+        client_net::orpheus::session::SessionConfig {
+            lobby: config::with_default_port(address),
+            name,
+            runtime,
+            hero: hero.to_owned(),
+        },
+    ))
 }
 
 /// Index de shader écrit en hexadécimal (0x..) ou en décimal.

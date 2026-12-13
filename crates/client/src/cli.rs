@@ -26,7 +26,8 @@ options :
   --map-floor <y>  hauteur (mètres, repère de la carte) du sol où apparaître,
                    à la place du choix automatique (voir le journal)
   --orbit          visionneuse : la caméra tourne autour du héros, sans le piloter
-  --connect <adr>  rejoint le serveur ORPHEUS (hôte ou hôte:port, passe avant [server])
+  --connect <adr>  rejoint un serveur (hôte ou hôte:port, passe avant [server])
+  --protocol <p>   promethee (défaut, serveur de Prométhée) ou orpheus (ORPHEUS, bouchon)
   --name <nom>     nom du joueur sur le serveur
   --runtime <dos>  runtime ORPHEUS (schémas des messages), passe avant [server] runtime
   --fps            écrit les images par seconde dans le journal
@@ -47,6 +48,7 @@ pub struct Options {
     pub map_overlay: Option<String>,
     pub map_uv: Option<u32>,
     pub connect: Option<String>,
+    pub protocol: Option<String>,
     pub name: Option<String>,
     pub runtime: Option<String>,
     pub fps: bool,
@@ -127,6 +129,10 @@ where
             "--connect" => {
                 let address = iter.next().ok_or(CliError::MissingValue("--connect"))?;
                 options.connect = Some(address.clone());
+            }
+            "--protocol" => {
+                let protocol = iter.next().ok_or(CliError::MissingValue("--protocol"))?;
+                options.protocol = Some(protocol.clone());
             }
             "--runtime" => {
                 let dir = iter.next().ok_or(CliError::MissingValue("--runtime"))?;
