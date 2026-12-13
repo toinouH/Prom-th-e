@@ -218,22 +218,22 @@ impl Plugin for SandboxPlugin {
     }
 }
 
-/// F2 / F3 : baisse ou relève le relèvement de l'alpha des décalques (traits
-/// des marquages au sol vus de loin), par pas de 0,05, et l'écrit dans le
-/// journal.
-fn tune_decals(keys: Res<ButtonInput<KeyCode>>, mut sharpen: ResMut<client_render::DecalSharpen>) {
+/// F2 / F3 : baisse ou relève l'avancée des décalques vers l'œil (pour
+/// qu'ils ne s'enfoncent pas dans le sol), par pas de 1 cm, et l'écrit dans
+/// le journal.
+fn tune_decals(keys: Res<ButtonInput<KeyCode>>, mut lift: ResMut<client_render::DecalLift>) {
     let step = match (
         keys.just_pressed(KeyCode::F2),
         keys.just_pressed(KeyCode::F3),
     ) {
-        (true, false) => -0.05,
-        (false, true) => 0.05,
+        (true, false) => -0.01,
+        (false, true) => 0.01,
         _ => return,
     };
-    sharpen.0 = (sharpen.0 + step).clamp(0.0, 2.0);
+    lift.0 = (lift.0 + step).clamp(0.0, 0.5);
     info!(
-        "décalques : relèvement de l'alpha {:.2} par niveau de mipmap (F2 / F3)",
-        sharpen.0
+        "décalques : avancés de {:.0} cm vers l'œil (F2 / F3)",
+        lift.0 * 100.0
     );
 }
 

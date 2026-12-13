@@ -172,16 +172,17 @@ impl ModelCamera {
 #[extract_app(RenderApp)]
 pub struct TranslucentOpacity(pub Option<f32>);
 
-/// Relèvement de l'alpha des décalques découpés, par niveau de mipmap lu
-/// (alpha-test anti-crénelé) : plus fort, les traits fins restent visibles
-/// de plus loin, mais s'épaississent. Réglable en jeu.
+/// Avancée des décalques et couches superposées vers l'œil, en mètres
+/// (profondeur seule, leur place à l'écran ne change pas) : assez pour
+/// qu'ils ne s'enfoncent pas dans un sol inégal, pas trop pour ne pas
+/// passer devant un objet posé dessus. Choisie à l'œil, réglable en jeu.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, ExtractResource)]
 #[extract_app(RenderApp)]
-pub struct DecalSharpen(pub f32);
+pub struct DecalLift(pub f32);
 
-impl Default for DecalSharpen {
+impl Default for DecalLift {
     fn default() -> Self {
-        Self(0.35)
+        Self(0.05)
     }
 }
 
@@ -191,12 +192,12 @@ struct ModelShader(Handle<Shader>);
 pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
-        .init_resource::<DecalSharpen>()
+        .init_resource::<DecalLift>()
         .init_resource::<TranslucentOpacity>()
         .add_plugins((
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
-            ExtractResourcePlugin::<DecalSharpen>::default(),
+            ExtractResourcePlugin::<DecalLift>::default(),
             ExtractResourcePlugin::<TranslucentOpacity>::default(),
         ));
 
@@ -269,7 +270,7 @@ const INSTANCE_SIZE: u64 = 96;
 /// Flottants par instance.
 const INSTANCE_FLOATS: usize = INSTANCE_SIZE as usize / 4;
 /// Seuil de découpe des parties `cutout`.
-const CUTOFF: f32 = 0.5;
+const CUTOFF: f32 = client_assets::texture::CUTOUT_ALPHA;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ModelKey {
@@ -719,7 +720,7 @@ fn draw_model(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
-    sharpen: Option<Res<DecalSharpen>>,
+    lift: Option<Res<DecalLift>>,
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
@@ -750,12 +751,13 @@ fn draw_model(
         view_proj_col1: columns[1],
         view_proj_col2: columns[2],
         view_proj_col3: columns[3],
-        // w : relèvement de l'alpha des décalques par niveau de mipmap.
-        light_direction: light
-            .normalize()
-            .extend(sharpen.map_or(DecalSharpen::default().0, |s| s.0))
-            .to_array(),
+        light_direction: light.normalize().extend(0.0).to_array(),
         light_color: [0.85, 0.82, 0.78, 0.35],
+        // w : avancée des décalques vers l'œil.
+        eye: camera
+            .eye
+            .extend(lift.map_or(DecalLift::default().0, |l| l.0))
+            .to_array(),
     };
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());

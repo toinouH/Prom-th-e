@@ -17,6 +17,11 @@ pub const DDS_MIME: &str = "image/vnd-ms.dds";
 /// Côté maximal accepté (garde-fou contre un fichier corrompu).
 pub const MAX_SIZE: u32 = 16_384;
 
+/// Seuil de découpe des textures à masque d'opacité (décalques) : alpha
+/// en dessous, le pixel n'est pas dessiné. Les mipmaps conservent la part
+/// des texels au-dessus.
+pub const CUTOUT_ALPHA: f32 = 0.5;
+
 /// Formats de texture pris en charge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Format {
@@ -324,31 +329,95 @@ impl TextureData {
         Some(texture)
     }
 
-    /// Mipmaps d'une texture RGBA8 découpée : alpha moyen des quatre texels
-    /// du niveau au-dessus (le rendu le relève selon le niveau lu pour
-    /// garder les détails fins), couleur moyenne des seuls texels visibles
-    /// (le fond masqué la ternirait). Le maximum de l'alpha, essayé avant,
-    /// épaississait les traits vus en biais.
+    /// Mipmaps d'une texture RGBA8 découpée au seuil [`CUTOUT_ALPHA`] :
+    /// alpha moyen des quatre texels du niveau au-dessus, puis mis à
+    /// l'échelle pour que la part des texels gardés reste celle du niveau 0
+    /// (méthode d'Ignacio Castaño) ; couleur moyenne des seuls texels
+    /// visibles (le fond masqué la ternirait). Un trait fin ne disparaît
+    /// donc pas au loin, et une tache aux bords doux ne grossit pas. Le
+    /// maximum de l'alpha, essayé avant, épaississait les traits en biais ;
+    /// un relèvement par niveau au rendu faisait grossir les taches.
     pub fn keep_thin_alpha(&mut self) {
         if self.format.block_bytes().is_some() {
             return;
         }
+        let threshold = (CUTOUT_ALPHA * 255.0).round() as u8;
+        let (w0, h0) = self.level_extent(0);
+        let level0 = &self.data[self.level_range(0).0..][..(w0 * h0 * 4) as usize];
+        let kept = level0
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] >= threshold)
+            .count();
+        let coverage = kept as f64 / f64::from(w0 * h0);
+        // Alphas moyennés avant mise à l'échelle : base du niveau suivant.
+        let mut raw: Vec<u8> = level0.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         for level in 1..self.mips {
+            let (pw, ph) = self.level_extent(level - 1);
+            let (w, h) = self.level_extent(level);
+            let mut next = Vec::with_capacity((w * h) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let mut total = 0u32;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (x * 2 + dx).min(pw - 1);
+                        let sy = (y * 2 + dy).min(ph - 1);
+                        total += u32::from(raw[(sy * pw + sx) as usize]);
+                    }
+                    next.push((total / 4) as u8);
+                }
+            }
+            raw = next;
+            self.average_visible_colour(level);
+            // Seuil qui garde la même part de texels qu'au niveau 0 : le
+            // k-ième plus grand alpha, ramené à `threshold`.
+            // Au moins un texel si le niveau 0 en garde : un détail fin ne
+            // disparaît pas (les texels à égalité passent ensemble).
+            let wanted = match (coverage * raw.len() as f64).round() as usize {
+                0 if kept > 0 => 1,
+                wanted => wanted,
+            };
+            let scale = if wanted == 0 {
+                1.0
+            } else {
+                let mut sorted = raw.clone();
+                sorted.sort_unstable_by(|a, b| b.cmp(a));
+                // Les texels à égalité passent ensemble : entre ce seuil et
+                // la valeur juste au-dessus, celui dont le compte est le
+                // plus proche (au moins un texel).
+                let at = sorted[wanted - 1];
+                let count = |t: u8| sorted.iter().filter(|a| **a >= t).count();
+                let higher = sorted.iter().rev().find(|a| **a > at).copied();
+                let chosen = match higher {
+                    Some(h) if count(h) > 0 && wanted.abs_diff(count(h)) < count(at) - wanted => h,
+                    _ => at,
+                };
+                f32::from(threshold) / f32::from(chosen.max(1))
+            };
+            let (start, _) = self.level_range(level);
+            for (i, a) in raw.iter().enumerate() {
+                self.data[start + i * 4 + 3] = (f32::from(*a) * scale).round().min(255.0) as u8;
+            }
+        }
+    }
+
+    /// Couleur du niveau `level` : moyenne des seuls texels visibles des
+    /// quatre texels du niveau au-dessus.
+    fn average_visible_colour(&mut self, level: u32) {
+        {
             let (pw, ph) = self.level_extent(level - 1);
             let (w, h) = self.level_extent(level);
             let (previous, _) = self.level_range(level - 1);
             let (start, _) = self.level_range(level);
             for y in 0..h {
                 for x in 0..w {
-                    // Alpha : la moyenne ; couleur : la moyenne des seuls
-                    // texels visibles (sinon le fond masqué la ternirait).
-                    let (mut alpha, mut sum, mut count) = (0u32, [0u32; 3], 0u32);
+                    let (mut sum, mut count) = ([0u32; 3], 0u32);
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                         let sx = (x * 2 + dx).min(pw - 1);
                         let sy = (y * 2 + dy).min(ph - 1);
                         let at = previous + ((sy * pw + sx) * 4) as usize;
                         let texel = &self.data[at..at + 4];
-                        alpha += u32::from(texel[3]);
                         if texel[3] > 0 {
                             for c in 0..3 {
                                 sum[c] += u32::from(texel[c]);
@@ -362,7 +431,6 @@ impl TextureData {
                             self.data[at + c] = mean as u8;
                         }
                     }
-                    self.data[at + 3] = (alpha / 4) as u8;
                 }
             }
         }
@@ -607,6 +675,64 @@ mod tests {
                 "couleur ternie au niveau {mip}"
             );
             assert!(strongest[3] > 0, "trait perdu au niveau {mip}");
+        }
+    }
+
+    /// Part des texels gardés par la découpe, niveau par niveau.
+    fn coverages(texture: &TextureData) -> Vec<f64> {
+        (0..texture.mips)
+            .map(|mip| {
+                let texels = texture.level(mip).as_chunks::<4>().0;
+                let kept = texels.iter().filter(|p| p[3] >= 128).count();
+                kept as f64 / texels.len() as f64
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cutout_mipmaps_keep_thin_lines_and_do_not_grow_soft_spots() {
+        let side = 64u32;
+        // Trait d'un pixel : sans mise à l'échelle, sa moyenne passe sous
+        // le seuil dès le deuxième niveau et il disparaît au loin.
+        let mut line = Vec::new();
+        // Tache aux bords doux (alpha décroissant du centre) : sans
+        // mise à l'échelle, sa couverture change avec le niveau.
+        let mut spot = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                line.extend_from_slice(&[255, 255, 0, if x == 20 { 255 } else { 0 }]);
+                let d = ((x as f32 - 31.5).powi(2) + (y as f32 - 31.5).powi(2)).sqrt();
+                let a = (255.0 * (1.0 - d / 24.0)).clamp(0.0, 255.0) as u8;
+                spot.extend_from_slice(&[255, 255, 255, a]);
+            }
+        }
+        // Le trait reste continu à chaque niveau, une colonne de large (il
+        // ne peut pas être plus fin qu'un texel).
+        let mut texture = rgba8_with_mips(Format::Rgba8Srgb, side, side, line);
+        texture.keep_thin_alpha();
+        for mip in 0..texture.mips {
+            let (w, h) = texture.level_extent(mip);
+            let kept = texture
+                .level(mip)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] >= 128)
+                .count();
+            assert_eq!(kept as u32, h, "trait au niveau {mip} ({w}×{h})");
+        }
+        // La tache garde sa couverture : elle ne grossit pas au loin (sur
+        // les niveaux d'au moins 16 × 16 : en dessous, une tache ronde ne
+        // peut couvrir que quelques comptes de texels).
+        let mut texture = rgba8_with_mips(Format::Rgba8Srgb, side, side, spot);
+        texture.keep_thin_alpha();
+        let c = coverages(&texture);
+        for (mip, coverage) in c.iter().enumerate().take(3) {
+            assert!(
+                (coverage - c[0]).abs() <= c[0] * 0.15,
+                "tache : couverture {coverage:.3} au niveau {mip}, {:.3} au niveau 0",
+                c[0]
+            );
         }
     }
 

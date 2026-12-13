@@ -15,11 +15,13 @@ struct FrameParams
     float4 viewProjCol1;
     float4 viewProjCol2;
     float4 viewProjCol3;
-    // Direction vers la lumière (xyz, normalisée) ; w = relèvement de
-    // l'alpha des décalques par niveau de mipmap.
+    // Direction vers la lumière (xyz, normalisée) ; w inutilisé.
     float4 lightDirection;
     // Couleur de la lumière (rgb) ; w = intensité de l'ambiance.
     float4 lightColor;
+    // Position de l'œil (xyz) ; w = avancée des décalques vers l'œil, en
+    // mètres.
+    float4 eye;
 };
 
 ConstantBuffer<FrameParams> frame;
@@ -79,6 +81,17 @@ VertexOutput vertexMain(VertexInput input)
         + input.modelCol1 * input.position.y
         + input.modelCol2 * input.position.z
         + input.modelCol3;
+    // Décalques et couches superposées (sortie mélangée, hors vitres) :
+    // avancés vers l'œil le long du rayon de vue. Leur place à l'écran ne
+    // change pas, seule leur profondeur : ils restent au-dessus d'un sol
+    // un peu plus haut qu'eux par endroits, de près comme de loin (un
+    // décalage de profondeur fixe ne suffit plus de près).
+    if (input.options.w > 0.5 && input.options.w < 1.5 && input.options.y <= 0.0)
+    {
+        float3 ray = world.xyz - frame.eye.xyz;
+        float distance = max(length(ray), 1e-3);
+        world.xyz -= ray * min(frame.eye.w / distance, 0.5);
+    }
     output.position = frame.viewProjCol0 * world.x
         + frame.viewProjCol1 * world.y
         + frame.viewProjCol2 * world.z
@@ -106,25 +119,11 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float sky = normal.y * 0.5 + 0.5;
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));
-    // Décalques : les pixels hors du masque ne sont pas dessinés. Plus le
-    // niveau de mipmap lu est réduit, plus la moyenne y a dilué les détails
-    // fins : l'alpha est relevé par niveau (alpha-test anti-crénelé de Ben
-    // Golus ; 0,35 par défaut, réglé en jeu, F2 / F3), sans les épaissir comme un
-    // maximum.
-    // Dérivées hors de toute condition (contrôle de flux uniforme exigé).
-    uint width, height, layers;
-    baseColors.GetDimensions(width, height, layers);
-    float2 texels = input.uv * float2(width, height);
-    float2 dx = ddx(texels);
-    float2 dy = ddy(texels);
-    // Niveau lu par un filtrage anisotrope (jusqu'à 8 échantillons) : le
-    // grand axe divisé par le nombre d'échantillons, pas le grand axe seul,
-    // sinon les traits vus en biais seraient trop relevés et déformés.
-    float major = sqrt(max(max(dot(dx, dx), dot(dy, dy)), 1e-8));
-    float minor = sqrt(max(min(dot(dx, dx), dot(dy, dy)), 1e-8));
-    float samples = min(ceil(major / minor), 8.0);
-    float lod = log2(major / samples);
-    if (input.cutoff > 0.0 && texel.a * (1.0 + max(lod, 0.0) * frame.lightDirection.w) < input.cutoff)
+    // Décalques : les pixels hors du masque ne sont pas dessinés. Les
+    // mipmaps gardent la part des texels au-dessus du seuil (mise à
+    // l'échelle de l'alpha au chargement) : ni les traits fins ne
+    // disparaissent au loin, ni les taches ne grossissent.
+    if (input.cutoff > 0.0 && texel.a < input.cutoff)
         discard;
     float3 albedo = texel.rgb;
     // Matériau à deux couches : mélange selon l'alpha des sommets.

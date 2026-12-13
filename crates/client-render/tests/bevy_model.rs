@@ -768,6 +768,68 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
     );
 }
 
+/// Décalque 2 cm sous un sol (sol inégal du jeu), vu de près (1,5 m) :
+/// avancé vers l'œil (5 cm par défaut), il reste visible au lieu de
+/// s'enfoncer dans le sol.
+#[test]
+fn bevy_pass_lifts_decals_slightly_below_the_floor() {
+    let green = Arc::new(TextureData {
+        format: Format::Rgba8Srgb,
+        width: 4,
+        height: 4,
+        mips: 1,
+        data: [0, 255, 0, 255].repeat(16),
+    });
+    let red = Arc::new(
+        TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, [255, 0, 0])).expect("DDS de test"),
+    );
+    let mesh = Arc::new(textured_quad());
+    let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        mesh: mesh.clone(),
+        transform,
+        materials: Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(base_color.clone()),
+            cutout,
+            second_color: None,
+            hidden: false,
+            overlay: false,
+            translucent: None,
+            additive: false,
+        }])),
+    };
+    let scene = ModelScene {
+        instances: vec![
+            instance(&red, false, Mat4::from_scale(Vec3::splat(4.0))),
+            instance(
+                &green,
+                true,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, -0.02))
+                    * Mat4::from_scale(Vec3::splat(0.5)),
+            ),
+        ],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 1.5),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "decalque-sous-le-sol") else {
+        return;
+    };
+    let centre = pixel(&pixels, SIZE / 2, SIZE / 2);
+    let edge = pixel(&pixels, SIZE / 20, SIZE / 2);
+    eprintln!("centre {centre:?}, bord {edge:?}");
+    assert!(
+        centre[1] > 2 * centre[0].max(centre[2]),
+        "décalque enfoncé : {centre:?}"
+    );
+    assert!(
+        edge[0] > 2 * edge[1].max(edge[2]),
+        "sol rouge autour : {edge:?}"
+    );
+}
+
 fn assert_standing_figure(pixels: &[[u8; 4]]) {
     let filled = |x: u32, y: u32| !is_black(pixel(pixels, x, y));
     let middle = SIZE / 2;
