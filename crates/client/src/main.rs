@@ -200,6 +200,26 @@ fn is_connected(options: &cli::Options, config: &Config, hero: &str) -> bool {
     }
 }
 
+/// Runtime qu'ORPHEUS met en cache au premier lancement (`orpheus play` ou
+/// `orpheus serve` avec `--game`) : `%LOCALAPPDATA%\ORPHEUS\runtime-104319`,
+/// ou `$XDG_DATA_HOME/ORPHEUS/runtime-104319` (`~/.local/share` par défaut)
+/// ailleurs. `None` s'il n'existe pas.
+#[cfg(not(target_arch = "wasm32"))]
+fn orpheus_cached_runtime() -> Option<std::path::PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| std::path::Path::new(&home).join(".local/share"))
+            })?
+    };
+    let runtime = base.join("ORPHEUS").join("runtime-104319");
+    runtime.is_dir().then_some(runtime)
+}
+
 /// Réglages de connexion, ou `None` hors ligne. Problèmes signalés sur la console
 /// (le journal n'existe pas encore).
 #[cfg(not(target_arch = "wasm32"))]
@@ -215,7 +235,9 @@ fn session_config(
     let runtime = if let Some(dir) = &options.runtime {
         Some(std::path::PathBuf::from(dir))
     } else if config.server.runtime.as_os_str().is_empty() {
-        std::env::var_os("ORPHEUS_RUNTIME_DIR").map(std::path::PathBuf::from)
+        std::env::var_os("ORPHEUS_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(orpheus_cached_runtime)
     } else {
         Some(match config::exe_dir() {
             Some(base) if config.server.runtime.is_relative() => base.join(&config.server.runtime),
@@ -225,7 +247,8 @@ fn session_config(
     let Some(runtime) = runtime else {
         eprintln!(
             "promethee : connexion à {address} impossible sans runtime ORPHEUS \
-             (--runtime, [server] runtime dans promethee.toml, ou ORPHEUS_RUNTIME_DIR)"
+             (--runtime, [server] runtime dans promethee.toml, ORPHEUS_RUNTIME_DIR, \
+             ou celui qu'ORPHEUS met en cache : lance d'abord orpheus avec --game)"
         );
         return None;
     };

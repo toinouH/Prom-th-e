@@ -54,7 +54,7 @@ Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee
 
 ## Rejoindre un serveur ORPHEUS
 
-Le client sait rejoindre la Practice Range d'un serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS) (branche `rust`). Il se connecte directement au lobby (TCP 3724) : pas de Battle.net, ni de clé côté client. Il lit les schémas des messages dans le **runtime ORPHEUS** que tu as généré depuis ton jeu (`python scripts/runtime.py build`, dans le dépôt d'ORPHEUS) ; ces fichiers ne sont jamais dans ce dépôt.
+Le client sait rejoindre la Practice Range d'un serveur [ORPHEUS](https://github.com/leafall903/ORPHEUS) (branche `rust`). Il se connecte directement au lobby (TCP 3724) : pas de Battle.net, ni de clé côté client. Il lit les schémas des messages dans le **runtime ORPHEUS** tiré de ton jeu : ORPHEUS le crée au premier lancement avec `--game` (`orpheus serve --game "D:\Overwatch"`) et le garde dans `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (`$XDG_DATA_HOME/ORPHEUS/runtime-104319` sous Linux), où Prométhée le trouve tout seul ; `--runtime` ou `ORPHEUS_RUNTIME_DIR` pour un autre dossier. Ces fichiers ne sont jamais dans ce dépôt.
 
 ```sh
 promethee --connect 127.0.0.1 --name Joueur --runtime <dossier du runtime ORPHEUS>
@@ -66,7 +66,7 @@ ou, dans `promethee.toml` :
 [server]
 address = "127.0.0.1"                 # lobby ORPHEUS ; port 3724 par défaut
 name = "Joueur"                       # vide : compte local par défaut (même machine)
-runtime = 'C:\chemin\runtime-104319'  # vide : variable ORPHEUS_RUNTIME_DIR
+runtime = 'C:\chemin\runtime-104319'  # vide : ORPHEUS_RUNTIME_DIR, puis le cache d'ORPHEUS
 ```
 
 Étapes, visibles dans le journal et le titre de la fenêtre : lobby joint, connexion, Practice Range demandée, passation de partie, lien UDP ouvert, map à charger. Le client confirme aussitôt « map chargée » (ce qui déclenche l'entrée en jeu côté serveur), envoie un ping par seconde et renvoie ses messages fiables tant qu'ils ne sont pas acquittés. Le journal note le premier message reçu de chaque type, puis toutes les 5 s un bilan : messages reçus, octets de monde non décodés, ping. Le contenu du monde (entités, StateScript) est reçu mais **pas encore décodé** : le client n'affiche pas encore la map envoyée par le serveur (voir `--map` pour une carte installée). Pas encore dans le navigateur, qui ne peut ouvrir ni TCP ni UDP (il faudra une passerelle WebSocket/WebTransport).
