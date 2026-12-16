@@ -210,7 +210,15 @@ impl Plugin for SandboxPlugin {
             .init_resource::<CommandOutbox>()
             .init_resource::<LocalPlayer>()
             .add_systems(Startup, enter_world)
-            .add_systems(Update, (inspect_map, tune_decals, tune_translucency))
+            .add_systems(
+                Update,
+                (
+                    inspect_map,
+                    tune_decals,
+                    tune_translucency,
+                    cycle_layer_blend,
+                ),
+            )
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
@@ -255,6 +263,28 @@ fn tune_translucency(
     let next = (opacity.0.unwrap_or(0.35) + step).clamp(0.05, 1.0);
     opacity.0 = Some(next);
     info!("surfaces translucides : opacité {next:.2} (F4 / F5)");
+}
+
+/// F6 (essai) : change le poids des matériaux à deux couches (alpha des
+/// sommets, masque du matériau, les deux multipliés) et l'écrit dans le
+/// journal.
+fn cycle_layer_blend(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut blend: ResMut<client_render::LayerBlend>,
+) {
+    if !keys.just_pressed(KeyCode::F6) {
+        return;
+    }
+    blend.0 = (blend.0 + 1) % 3;
+    let name = [
+        "alpha des sommets",
+        "masque du matériau",
+        "masque × alpha des sommets",
+    ];
+    info!(
+        "couches superposées : poids = {} (F6)",
+        name[usize::from(blend.0)]
+    );
 }
 
 /// F1 : écrit dans le journal la partie de la carte visée par la caméra

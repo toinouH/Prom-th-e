@@ -529,6 +529,8 @@ pub struct MapAssets {
     /// Matériau → chemin de sa seconde couche de couleur (mêlée par l'alpha
     /// des couleurs de sommet).
     pub layers: std::collections::HashMap<String, String>,
+    /// Matériau → masque BC4 de mélange de la seconde couche.
+    pub layer_masks: std::collections::HashMap<String, String>,
     /// Matériau → opacité d'une surface translucide (vitre).
     pub translucent: std::collections::HashMap<String, f32>,
     /// Matériaux en mélange additif (hologrammes).
@@ -583,6 +585,12 @@ impl<'a> MaterialWriter<'a> {
                 .get(path)
                 .and_then(|layer| self.embed(b, assets, layer))
         });
+        let layer_mask = layer.and_then(|_| {
+            assets
+                .layer_masks
+                .get(path)
+                .and_then(|mask| self.embed(b, assets, mask))
+        });
         let mut pbr = json!({ "metallicFactor": 0.0 });
         if let Some(texture) = texture {
             pbr["baseColorTexture"] = json!({ "index": texture });
@@ -613,6 +621,10 @@ impl<'a> MaterialWriter<'a> {
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
             material["extras"]["owLayerTexture"] = json!(layer);
+        }
+        if let Some(mask) = layer_mask {
+            // Masque de mélange de la seconde couche (canal R).
+            material["extras"]["owLayerMask"] = json!(mask);
         }
         if let Some((mask, channel)) = mask {
             // Alpha d'un masque à part (pas celui de la texture de couleur) :
@@ -818,6 +830,7 @@ mod map_tests {
             translucent: Default::default(),
             additive: Default::default(),
             tints: Default::default(),
+            layer_masks: Default::default(),
             part_volumes: Default::default(),
             volumes: Default::default(),
             base_colors: [(

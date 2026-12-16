@@ -485,6 +485,16 @@ fn read_materials<'a>(
                         Ok(bytes) => {
                             assets.textures.insert(layer.clone(), bytes);
                             assets.layers.insert(material_path.clone(), layer);
+                            // Masque de mélange (BC4), si la table en donne un.
+                            if let Some(relative) = material.layer_mask(roles())
+                                && let Some(mask) = locate(base, &material_path, relative)
+                                && let Ok(bytes) = std::fs::read(base.join(&mask))
+                                && client_assets::texture::TextureData::from_dds(&bytes)
+                                    .is_ok_and(|t| t.format == client_assets::texture::Format::Bc4)
+                            {
+                                assets.textures.insert(mask.clone(), bytes);
+                                assets.layer_masks.insert(material_path.clone(), mask);
+                            }
                         }
                         Err(error) => bilan.problems.push(format!(
                             "seconde couche ignorée : {} ({error})",

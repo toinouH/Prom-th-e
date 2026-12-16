@@ -300,6 +300,26 @@ impl TextureData {
         )
     }
 
+    /// Comme [`Self::layer_pair`], avec le canal R de `mask` (masque de
+    /// mélange, redimensionné) dans l'alpha de la seconde couche, en RGBA8.
+    pub fn layer_pair_masked(first: &Self, second: &Self, mask: &Self) -> (Self, Self) {
+        let (width, height) = (
+            first.width.max(second.width),
+            first.height.max(second.height),
+        );
+        let first = first.resized_rgba8(width, height);
+        let mut second = second.resized_rgba8(width, height);
+        let mask = mask.resized_rgba8(width, height);
+        for level in 0..second.mips {
+            let (start, end) = second.level_range(level);
+            let (mask_start, _) = mask.level_range(level);
+            for (i, at) in (start..end).step_by(4).enumerate() {
+                second.data[at + 3] = mask.data[mask_start + i * 4];
+            }
+        }
+        (first, second)
+    }
+
     /// Texture de couleur dont l'alpha vient du canal `channel` de `mask`
     /// (masque d'opacité : décalques, autocollants), en RGBA8 avec une
     /// chaîne de mipmaps complète. `None` si les tailles diffèrent.
@@ -593,6 +613,19 @@ mod tests {
         assert_eq!((a.width, a.height), (16, 16));
         assert!(a.has_mip_chain() && b.has_mip_chain());
         assert_eq!(&b.level(0)[..3], &[10, 20, 30], "couleur unie conservée");
+    }
+
+    #[test]
+    fn masked_layer_pairs_carry_the_mask_in_the_second_alpha() {
+        let colour =
+            TextureData::from_dds(&testing::solid_dds(Format::Rgba8Srgb, 8, [10, 20, 30])).unwrap();
+        let mask =
+            TextureData::from_dds(&testing::solid_dds(Format::Rgba8, 4, [77, 0, 0])).unwrap();
+        let (a, b) = TextureData::layer_pair_masked(&colour, &colour, &mask);
+        assert_eq!((a.format, a.width, a.mips), (b.format, b.width, b.mips));
+        assert_eq!(&b.level(0)[..4], &[10, 20, 30, 77]);
+        let last = b.level(b.mips - 1);
+        assert_eq!(last[3], 77, "masque uni sur tous les niveaux");
     }
 
     #[test]

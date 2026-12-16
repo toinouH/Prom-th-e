@@ -193,6 +193,8 @@ pub struct SceneMaterial {
     /// couleur de base par l'alpha des couleurs de sommet (1 : base,
     /// 0 : seconde couche).
     pub layer: Option<usize>,
+    /// Masque de mélange de la seconde couche (`extras.owLayerMask`, canal R).
+    pub layer_mask: Option<usize>,
     /// Opacité d'une surface translucide (`alphaMode` `BLEND`, alpha du
     /// facteur de couleur) ; `None` : opaque.
     pub translucent: Option<f32>,
@@ -427,6 +429,11 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             .and_then(|e| e.get("owLayerTexture")?.as_u64())
             .and_then(|index| document.textures().nth(index as usize))
             .and_then(|texture| load_texture(&mut scene, texture));
+        let layer_mask = extras
+            .as_ref()
+            .and_then(|e| e.get("owLayerMask")?.as_u64())
+            .and_then(|index| document.textures().nth(index as usize))
+            .and_then(|texture| load_texture(&mut scene, texture));
         let shader = extras
             .as_ref()
             .and_then(|extras| extras.get("owShader")?.as_u64())
@@ -453,6 +460,7 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             opacity,
             opacity_channel,
             layer,
+            layer_mask,
             translucent,
             additive,
             tint,

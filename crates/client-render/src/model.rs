@@ -172,6 +172,12 @@ impl ModelCamera {
 #[extract_app(RenderApp)]
 pub struct TranslucentOpacity(pub Option<f32>);
 
+/// Poids des matériaux à deux couches, à comparer en jeu (F6) : 0 alpha
+/// des sommets, 1 masque BC4 du matériau, 2 masque × alpha des sommets.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct LayerBlend(pub u8);
+
 /// Avancée des décalques et couches superposées vers l'œil, en mètres
 /// (profondeur seule, leur place à l'écran ne change pas) : assez pour
 /// qu'ils ne s'enfoncent pas dans un sol inégal, pas trop pour ne pas
@@ -193,11 +199,13 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
         .init_resource::<DecalLift>()
+        .init_resource::<LayerBlend>()
         .init_resource::<TranslucentOpacity>()
         .add_plugins((
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalLift>::default(),
+            ExtractResourcePlugin::<LayerBlend>::default(),
             ExtractResourcePlugin::<TranslucentOpacity>::default(),
         ));
 
@@ -722,7 +730,7 @@ fn draw_model(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
-    lift: Option<Res<DecalLift>>,
+    tuning: (Option<Res<DecalLift>>, Option<Res<LayerBlend>>),
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
@@ -753,12 +761,15 @@ fn draw_model(
         view_proj_col1: columns[1],
         view_proj_col2: columns[2],
         view_proj_col3: columns[3],
-        light_direction: light.normalize().extend(0.0).to_array(),
+        light_direction: light
+            .normalize()
+            .extend(f32::from(tuning.1.map_or(0, |b| b.0)))
+            .to_array(),
         light_color: [0.85, 0.82, 0.78, 0.35],
         // w : avancée des décalques vers l'œil.
         eye: camera
             .eye
-            .extend(lift.map_or(DecalLift::default().0, |l| l.0))
+            .extend(tuning.0.map_or(DecalLift::default().0, |l| l.0))
             .to_array(),
     };
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.

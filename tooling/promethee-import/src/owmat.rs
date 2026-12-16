@@ -35,6 +35,8 @@ pub struct ColorRoles {
     /// la couleur de base par l'alpha des couleurs de sommet (1 : couleur de
     /// base, 0 : seconde couche).
     pub layers: std::collections::BTreeMap<u32, u32>,
+    /// Shader → rôle du masque BC4 qui mêle la seconde couche.
+    pub layer_masks: std::collections::BTreeMap<u32, u32>,
     /// Rôles de couleur de repli par shader, essayés dans l'ordre après le
     /// rôle principal.
     pub fallbacks: std::collections::BTreeMap<u32, Vec<u32>>,
@@ -105,6 +107,8 @@ struct ShaderEntry {
     #[serde(default)]
     mask_formats: Vec<String>,
     layer: Option<String>,
+    /// Masque BC4 (canal R) qui mêle la couche `role` sur `layer`.
+    layer_mask: Option<String>,
     #[serde(default)]
     fallback: Vec<String>,
     #[serde(default)]
@@ -135,6 +139,7 @@ impl ColorRoles {
         let mut by_shader = std::collections::BTreeMap::new();
         let mut masks = std::collections::BTreeMap::new();
         let mut layers = std::collections::BTreeMap::new();
+        let mut layer_masks = std::collections::BTreeMap::new();
         let mut fallbacks = std::collections::BTreeMap::new();
         let mut srgb = std::collections::BTreeSet::new();
         let mut ghosts = std::collections::BTreeSet::new();
@@ -195,6 +200,10 @@ impl ColorRoles {
                 }
                 translucent.insert(shader, opacity);
             }
+            if let Some(mask) = entry.layer_mask {
+                let mask = number(&mask).ok_or(format!("masque « {mask} » illisible"))?;
+                layer_masks.insert(shader, mask);
+            }
             if let Some(layer) = entry.layer {
                 let layer = number(&layer).ok_or(format!("couche « {layer} » illisible"))?;
                 layers.insert(shader, layer);
@@ -235,6 +244,7 @@ impl ColorRoles {
             by_shader,
             masks,
             layers,
+            layer_masks,
             fallbacks,
             srgb,
             ghosts,
@@ -318,6 +328,15 @@ impl Material {
             .iter()
             .find(|(_, role)| role == wanted)
             .map(|(path, _)| (path.as_str(), formats.as_slice()))
+    }
+
+    /// Masque de mélange de la seconde couche selon la table.
+    pub fn layer_mask(&self, roles: &ColorRoles) -> Option<&str> {
+        let wanted = roles.layer_masks.get(&self.shader)?;
+        self.textures
+            .iter()
+            .find(|(_, role)| role == wanted)
+            .map(|(path, _)| path.as_str())
     }
 
     /// Seconde couche de couleur selon la table (chemin de la texture).

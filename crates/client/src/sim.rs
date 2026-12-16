@@ -424,10 +424,18 @@ impl MapScene {
             .iter()
             .map(|material| {
                 let (base, layer) = (material.base_color?, material.layer?);
-                let (first, second) = client_assets::texture::TextureData::layer_pair(
-                    &scene.textures[base],
-                    &scene.textures[layer],
-                );
+                let (first, second) = match material.layer_mask {
+                    // Masque de mélange dans l'alpha de la seconde couche.
+                    Some(mask) => client_assets::texture::TextureData::layer_pair_masked(
+                        &scene.textures[base],
+                        &scene.textures[layer],
+                        &scene.textures[mask],
+                    ),
+                    None => client_assets::texture::TextureData::layer_pair(
+                        &scene.textures[base],
+                        &scene.textures[layer],
+                    ),
+                };
                 Some([Arc::new(first), Arc::new(second)])
             })
             .collect();
@@ -1136,6 +1144,7 @@ mod pick_tests {
                 opacity: None,
                 opacity_channel: 0,
                 layer: None,
+                layer_mask: None,
                 translucent: None,
                 additive: false,
                 tint: None,

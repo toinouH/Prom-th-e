@@ -15,7 +15,9 @@ struct FrameParams
     float4 viewProjCol1;
     float4 viewProjCol2;
     float4 viewProjCol3;
-    // Direction vers la lumière (xyz, normalisée) ; w inutilisé.
+    // Direction vers la lumière (xyz, normalisée) ; w = poids des couches
+    // superposées : 0 alpha des sommets, 1 masque (alpha de la seconde
+    // couche), 2 masque × alpha des sommets (essai, F6).
     float4 lightDirection;
     // Couleur de la lumière (rgb) ; w = intensité de l'ambiance.
     float4 lightColor;
@@ -129,8 +131,11 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     // Matériau à deux couches : mélange selon l'alpha des sommets.
     if (input.second > 0.5)
     {
-        float3 other = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.second) - 1.0)).rgb;
-        albedo = lerp(other, albedo, saturate(input.weight));
+        float4 other = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.second) - 1.0));
+        // Poids de la couche du rôle (1) sur l'autre (0).
+        float mode = frame.lightDirection.w;
+        float weight = mode < 0.5 ? input.weight : (mode < 1.5 ? other.a : other.a * input.weight);
+        albedo = lerp(other.rgb, albedo, saturate(weight));
     }
     float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
