@@ -31,6 +31,50 @@
 # règle aux masques de ces formats, avec le canal qui porte l'opacité
 # (« BC4 » ou « BC4:R », « BC1:G »). La partie est alors découpée (pixels du
 # masque sous 50 % non dessinés).
+#
+# Noms des rôles. Un rôle est l'empreinte CRC32 du nom de l'entrée du shader,
+# en minuscules (crc32("basecolor") = 0xAD10F602), son ordre dans le matériau
+# ne compte pas. Noms vérifiés en recalculant chaque empreinte ; le sens
+# donné à droite est déduit des formats observés, pas des shaders du jeu.
+#   0xAD10F602 basecolor          couleur (BC1/BC3 sRGB)
+#   0x169615AA basenormal         relief (BC5)
+#   0xBCBE747D baseemissive       masque d'émission (BC4)
+#   0xC6D17199 baseao             occlusion (BC4)
+#   0x5862A480 basemask           masque (BC4), souvent une texture par défaut
+#   0x7856AC8F baseroughnessspecular
+#   0x28AC4354 baseoverlay        couleur d'une seconde couche
+#   0x220BF945 basenormaloverlay  relief d'une seconde couche
+#   0xB02D5995 diffusemap         couleur (vitres : alpha utilisé)
+#   0x665648E9 color              couleur (avec opacity)
+#   0x49E5C1E3 diffusecolor       couleur
+#   0x0403F89A tintmap            teinte des vitres
+#   0xDFC2ABF2 layer1color        couleur, couche 1
+#   0x5956D95C layer2color        couleur, couche 2
+#   0x77BFC5D7 albedoao           couleur, occlusion dans l'alpha
+#   0x7DC1AB9F albedospecular     couleur, spéculaire dans l'alpha
+#   0x218568E4 normal             relief
+#   0x0DB044E6 normalmap          relief
+#   0xA92DB409 normalstrengthmap
+#   0xFCF02C64 emissive           masque d'émission (BC4)
+#   0x58FF5009 emissivemap
+#   0xEDCD5483 emissivecolor      couleur de lueur additive
+#   0x5ACB436A emissivemask
+#   0x43FD6D66 opacity            masque d'opacité (BC4)
+#   0xE03234D0 ao                 occlusion (BC4)
+#   0x6B8F3240 roughness
+#   0xE59AB49E roughnessspecular
+#   0x8B5A6290 flowmap            vecteurs d'écoulement (BC5)
+#   0xB9FF3CBE overlay            traînées, dégradés superposés
+#   0xB51B729E overlayao
+#   0x711E8C08 overlaynormal
+#   0x399B8667 texture_0          entrées génériques texture_0 à texture_70 :
+#                                 sens propre à chaque matériau
+# Sans nom connu (sens déduit des formats) : 0x20AF06CE carte combinée BC1
+# linéaire (G brillance, R spéculaire/métal) ; 0xB067E858, 0x9D35DA5E,
+# 0x312060C8, 0x66CED33B couleur, relief, carte combinée et masque BC4 de la
+# seconde couche du shader 0x25 ; 0x3B6790E6, 0x4C60A070 couleur, 0xD569F1CA
+# relief, 0xA26EC15C carte combinée du shader 0x32 ; 0x5118206D table de
+# valeurs (rampe ou courbe, pas une image).
 
 [default]
 role = "0xAD10F602"
@@ -58,7 +102,7 @@ source = "Soldier: 76 (partie 2) : seule texture sRGB du matériau (BC7 sRGB 512
 shader = "0x25"
 role = "0xB067E858"
 layer = "0xAD10F602"
-source = "Practice Range 2.25 : matériaux à deux couches (8, rochers et sols de béton). Couche 0xB067E858 : grès des rochers (7F20, BC1 sRGB 1024) mais texture presque blanche (522C) sur le béton ; couche 0xAD10F602 : l'inverse (522C sur les rochers, béton 2349/2874 sur les sols). L'alpha des couleurs de sommet les mêle : moyenne 0,56–0,60 sur les rochers, 0,35–0,41 sur les sols. Rochers vérifiés en jeu avec 0xB067E858 seul ; sol blanc avec cette seule couche ; la couche dominante selon l'alpha moyen se trompait sur certains rochers et toits, d'où le choix de la couche la plus sombre (la blanche, 522C, est commune)"
+source = "Practice Range 2.25 : matériaux à deux couches (8, rochers et sols de béton). Couche 0xB067E858 : grès des rochers (7F20, BC1 sRGB 1024) mais texture presque blanche (522C) sur le béton ; couche 0xAD10F602 : l'inverse (522C sur les rochers, béton 2349/2874 sur les sols). L'alpha des couleurs de sommet les mêle : moyenne 0,56–0,60 sur les rochers, 0,35–0,41 sur les sols. Rochers vérifiés en jeu avec 0xB067E858 seul ; sol blanc avec cette seule couche ; la couche dominante selon l'alpha moyen se trompait sur certains rochers et toits, d'où le choix de la couche la plus sombre (la blanche, 522C, est commune). Les 12 matériaux 0x25 ont aussi un masque BC4 (0x66CED33B) : mêler par ce masque, ou par masque × alpha des sommets, tachette de gris le sol enneigé du Practice Range, moins proche du jeu que l'alpha des sommets seul (essai, branche poc/masque-couche-0x25, 16 décembre 2026)"
 
 [[shader]]
 shader = "0x23"
