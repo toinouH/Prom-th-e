@@ -26,6 +26,7 @@ bevy = { workspace = true, features = [
     "bevy_core_pipeline",
 ] }
 client-assets = { workspace = true }
+client-game = { workspace = true }
 client-net = { workspace = true }
 promethee-sim = { workspace = true }
 client-render = { workspace = true }

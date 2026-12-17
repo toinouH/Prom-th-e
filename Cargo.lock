@@ -2148,6 +2148,7 @@ dependencies = [
  "bevy",
  "bevy_render",
  "client-assets",
+ "client-game",
  "client-net",
  "client-render",
  "promethee-sim",
@@ -2166,6 +2167,15 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "client-game"
+version = "0.1.0"
+dependencies = [
+ "client-net",
+ "glam",
+ "promethee-sim",
 ]
 
 [[package]]

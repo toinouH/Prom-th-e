@@ -6,6 +6,7 @@ members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "crates/game",
     "crates/proto",
     "crates/sim",
     "tooling/orpheus-bouchon",
@@ -63,6 +64,7 @@ toml = "1"
 
 client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }
+client-game = { path = "crates/game" }
 promethee-sim = { path = "crates/sim" }
 promethee-proto = { path = "crates/proto" }
 client-render = { path = "crates/client-render" }
