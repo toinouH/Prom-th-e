@@ -19,6 +19,15 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Rust figé : un nouveau stable change l'empreinte de tous les caches et
+  # forçait une compilation complète (~30 min sous Windows). Monter cette
+  # version exprès, en une fois.
+  RUST_TOOLCHAIN: "1.100.1"
+  # sccache garde chaque crate compilée dans le cache de GitHub : après un
+  # changement de Cargo.lock, seules les crates touchées sont recompilées
+  # (le cache de rust-cache, lui, se perd en entier).
+  SCCACHE_GHA_ENABLED: "true"
+  RUSTC_WRAPPER: sccache
   # Binaires de test bien plus légers (le disque des runners est limité) et
   # éditions de liens plus rapides ; les backtraces gardent les numéros de ligne.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -35,9 +44,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: ./.github/actions/setup-slang
       - name: Dépendances système (fenêtre X11 / Wayland)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
@@ -72,7 +83,10 @@ jobs:
             gpu_backends: metal
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: ./.github/actions/setup-slang
       - name: Dépendances système (fenêtre X11 / Wayland, GPU logiciels Mesa)
         if: runner.os == 'Linux'
@@ -117,6 +131,10 @@ jobs:
 
       - run: cargo build --release --locked --bin promethee
 
+      - name: Efficacité du cache de compilation
+        if: always()
+        run: sccache --show-stats
+
       - name: Préparer le snapshot
         if: github.event_name != 'pull_request'
         shell: bash
@@ -159,9 +177,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
+      - uses: mozilla-actions/sccache-action@v0.0.9
       # Les shaders sont compilés par le build.rs, sur la machine hôte.
       - uses: ./.github/actions/setup-slang
       - uses: Swatinem/rust-cache@v2
