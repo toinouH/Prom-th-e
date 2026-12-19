@@ -22,7 +22,8 @@ use client_shaders::{MODEL, TRIANGLE};
 
 pub use backend::GraphicsBackend;
 pub use model::{
-    DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, TranslucentOpacity,
+    DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, RenderStatsLog,
+    TranslucentOpacity,
 };
 pub use quality::{GpuCapabilities, QualityTier};
 pub use triangle::TriangleTint;

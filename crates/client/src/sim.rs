@@ -47,7 +47,9 @@ pub fn transform(state: &EntityState) -> Mat4 {
 /// Carte affichée : ses instances, décalées verticalement de `offset`.
 #[derive(Resource, Clone)]
 pub struct MapScene {
-    pub instances: Vec<ModelInstance>,
+    /// Instances de la carte, partagées avec la scène de rendu (fixes : la
+    /// passe ne les range qu'une fois tant que l'`Arc` ne change pas).
+    pub instances: Arc<Vec<ModelInstance>>,
     /// Pour l'inspection (touche F1) : nom du modèle de chaque instance et
     /// description du matériau de chacune de ses parties.
     pub labels: Vec<Arc<(String, Vec<String>)>>,
@@ -74,7 +76,7 @@ impl MapScene {
             return;
         }
         let shift = Mat4::from_translation(Vec3::new(0.0, delta, 0.0));
-        for instance in &mut self.instances {
+        for instance in Arc::make_mut(&mut self.instances) {
             instance.transform = shift * instance.transform;
         }
         self.offset = offset;
@@ -403,7 +405,8 @@ impl MapScene {
                     transform: shift * transform,
                     materials: Some(looks[look].1.clone()),
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         }
     }
 }
@@ -583,8 +586,11 @@ fn build_scene(
     map: Option<Res<MapScene>>,
 ) {
     let mut instances = Vec::new();
-    if let Some(map) = &map {
-        instances.extend(map.instances.iter().cloned());
+    let map_instances = map
+        .as_ref()
+        .map_or_else(|| Arc::new(Vec::new()), |map| map.instances.clone());
+    if !Arc::ptr_eq(&map_instances, &scene.fixed) {
+        scene.fixed = map_instances;
     }
     // Le joueur local n'est piloté que dans le bac à sable (entrées présentes).
     let local = sandbox.as_ref().map(|input| (&game.local, input));

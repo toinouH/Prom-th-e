@@ -166,7 +166,8 @@ fn main() {
         app.add_plugins(sandbox::SandboxPlugin);
     }
     if config.debug.log_fps || options.fps {
-        app.add_plugins(diagnostics::FpsLogPlugin);
+        app.add_plugins(diagnostics::FpsLogPlugin)
+            .insert_resource(client_render::RenderStatsLog(true));
     }
     app.run();
 }

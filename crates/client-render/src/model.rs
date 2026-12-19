@@ -106,6 +106,10 @@ impl ModelInstance {
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct ModelScene {
+    /// Instances fixes (la carte) : rangées une fois par la passe tant que
+    /// l'`Arc` ne change pas. Pour en changer une, remplacer l'`Arc`.
+    pub fixed: Arc<Vec<ModelInstance>>,
+    /// Instances mobiles (héros, entités) : rangées à chaque image.
     pub instances: Vec<ModelInstance>,
 }
 
@@ -114,6 +118,7 @@ impl ModelScene {
     pub fn single(mesh: Arc<ModelMesh>) -> Self {
         Self {
             instances: vec![ModelInstance::new(mesh, Mat4::IDENTITY)],
+            ..Self::default()
         }
     }
 }
@@ -166,6 +171,12 @@ impl ModelCamera {
     }
 }
 
+/// Mesures de la préparation du rendu dans le journal, chaque seconde
+/// (`--fps`) : temps, fiches visibles sur le total, appels de dessin.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct RenderStatsLog(pub bool);
+
 /// Opacité des surfaces translucides imposée en jeu (F4 / F5), à la place
 /// de celle de leur matériau ; `None` : celle du matériau.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, ExtractResource)]
@@ -192,6 +203,7 @@ struct ModelShader(Handle<Shader>);
 pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
+        .init_resource::<RenderStatsLog>()
         .init_resource::<DecalLift>()
         .init_resource::<TranslucentOpacity>()
         .add_plugins((
@@ -199,6 +211,7 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalLift>::default(),
             ExtractResourcePlugin::<TranslucentOpacity>::default(),
+            ExtractResourcePlugin::<RenderStatsLog>::default(),
         ));
 
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -240,10 +253,21 @@ struct ModelPipeline {
     instances: Option<Buffer>,
     /// Lots de la frame, triés par tableau de textures.
     batches: Vec<Batch>,
+    /// Lots de la carte, rangés une fois.
+    fixed: Option<FixedCache>,
+    /// Textures de couleur de la carte.
+    fixed_textures: HashMap<usize, Arc<TextureData>>,
+    /// Maillages des instances mobiles à la dernière image.
+    mobile_meshes: Vec<usize>,
+    /// Numéro des tableaux de textures (change à chaque reconstruction).
+    texture_generation: usize,
+    /// Fiches écrites à la dernière image (réécrites seulement si elles changent).
+    bytes: Vec<u8>,
+    /// Proportions de la dernière vue.
+    aspect: f32,
+    stats: PrepareStats,
+    stats_started: Option<std::time::Instant>,
 }
-
-/// Clé d'un lot : (passe, ordre dans la passe, tableau, maillage, partie).
-type BatchKey = (u8, u64, usize, usize, usize);
 
 /// Un appel de dessin : une partie d'un maillage, ses instances, et le
 /// tableau où elles lisent leur texture.
@@ -347,6 +371,14 @@ fn init_model_pipeline(
         meshes: HashMap::new(),
         textures: None,
         instances: None,
+        fixed: None,
+        fixed_textures: HashMap::new(),
+        mobile_meshes: Vec::new(),
+        texture_generation: 0,
+        bytes: Vec::new(),
+        aspect: 16.0 / 9.0,
+        stats: PrepareStats::default(),
+        stats_started: None,
         batches: Vec::new(),
     });
 }
@@ -455,86 +487,113 @@ impl SpecializedRenderPipeline for ModelPipeline {
     }
 }
 
-/// Téléverse les maillages nouveaux, libère ceux qui ne servent plus, écrit
-/// les instances regroupées par maillage.
-fn upload_scene(
-    device: &RenderDevice,
-    queue: &RenderQueue,
-    pipeline_cache: &PipelineCache,
-    pipeline: &mut ModelPipeline,
-    scene: &ModelScene,
-    eye: Vec3,
-    opacity: Option<f32>,
-) {
-    let key = |mesh: &Arc<ModelMesh>| Arc::as_ptr(mesh) as usize;
-    pipeline
-        .meshes
-        .retain(|address, _| scene.instances.iter().any(|i| key(&i.mesh) == *address));
-    for instance in &scene.instances {
-        let mesh = &instance.mesh;
-        pipeline.meshes.entry(key(mesh)).or_insert_with(|| GpuMesh {
-            _source: mesh.clone(),
-            vertices: device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("model_vertices"),
-                contents: &mesh.vertex_bytes(),
-                usage: BufferUsages::VERTEX,
-            }),
-            indices: device.create_buffer_with_data(&BufferInitDescriptor {
-                label: Some("model_indices"),
-                contents: &mesh.index_bytes(),
-                usage: BufferUsages::INDEX,
-            }),
-            parts: mesh
-                .parts
-                .iter()
-                .map(|part| part.first_index..part.first_index + part.index_count)
-                .collect(),
-        });
-    }
+/// Fiche d'une instance pour une partie, et sa sphère englobante (pour le
+/// tri par champ de vision et la distance des surfaces translucides).
+#[derive(Clone, Copy)]
+struct Entry {
+    record: [f32; INSTANCE_FLOATS],
+    center: Vec3,
+    radius: f32,
+}
 
-    // Textures de couleur : rangées de nouveau si l'ensemble a changé.
-    let mut used: HashMap<usize, Arc<TextureData>> = HashMap::new();
-    for instance in &scene.instances {
-        for material in instance.materials.iter().flat_map(|m| m.iter()) {
-            for texture in [&material.base_color, &material.second_color]
-                .into_iter()
-                .flatten()
-            {
-                used.entry(textures::key(texture))
-                    .or_insert_with(|| texture.clone());
-            }
+/// Clé d'un lot : (passe, tableau, maillage, partie). Passes : 0 opaque,
+/// 1 couches superposées, décalques et additifs, 2 translucides.
+type GroupKey = (u8, usize, usize, usize);
+
+/// Instances rangées par lot.
+#[derive(Default)]
+struct Groups {
+    batches: BTreeMap<GroupKey, Vec<Entry>>,
+    /// Une entrée par instance translucide : triées à chaque image.
+    translucent: Vec<(GroupKey, Entry)>,
+}
+
+/// Lots de la carte (instances fixes), rangés une fois tant que la carte,
+/// les tableaux de textures et l'opacité imposée ne changent pas.
+struct FixedCache {
+    scene: usize,
+    textures: usize,
+    opacity: Option<f32>,
+    groups: Groups,
+}
+
+/// Mesures de la préparation, écrites dans le journal avec `--fps`.
+#[derive(Default, Clone, Copy)]
+struct PrepareStats {
+    frames: u32,
+    time: std::time::Duration,
+    longest: std::time::Duration,
+    instances: usize,
+    visible: usize,
+    batches: usize,
+    uploads: u32,
+    rebuilds: u32,
+}
+
+fn mesh_key(mesh: &Arc<ModelMesh>) -> usize {
+    Arc::as_ptr(mesh) as usize
+}
+
+/// Sphère englobante d'une instance, en coordonnées du monde.
+fn bounding_sphere(instance: &ModelInstance) -> (Vec3, f32) {
+    let [min, max] = instance.mesh.bounds.map(Vec3::from);
+    let center = instance.transform.transform_point3((min + max) * 0.5);
+    let scale = [
+        instance.transform.x_axis,
+        instance.transform.y_axis,
+        instance.transform.z_axis,
+    ]
+    .iter()
+    .map(|axis| axis.truncate().length())
+    .fold(0.0, f32::max);
+    (center, (max - min).length() * 0.5 * scale)
+}
+
+/// Cône de vision : plans des côtés de la vue (normales vers l'intérieur)
+/// et plan proche, pour écarter ce que la caméra ne voit pas.
+pub(crate) struct Frustum {
+    planes: [glam::Vec4; 5],
+}
+
+impl Frustum {
+    /// Plans tirés de la matrice vue-projection (clip en z de 0 à w, comme
+    /// DirectX ; profondeur inversée : le plan lointain est écarté, la
+    /// distance est bornée ailleurs).
+    pub(crate) fn new(view_projection: Mat4, eye: Vec3, forward: Vec3) -> Self {
+        let row = |i: usize| view_projection.row(i);
+        let normalize = |plane: glam::Vec4| plane / plane.truncate().length().max(1e-6);
+        let forward = forward.normalize_or(Vec3::NEG_Z);
+        Self {
+            planes: [
+                normalize(row(3) + row(0)),
+                normalize(row(3) - row(0)),
+                normalize(row(3) + row(1)),
+                normalize(row(3) - row(1)),
+                // Derrière l'œil.
+                forward.extend(-forward.dot(eye)),
+            ],
         }
     }
-    let mut signature: Vec<usize> = used.keys().copied().collect();
-    signature.sort_unstable();
-    if pipeline
-        .textures
-        .as_ref()
-        .is_none_or(|arrays| !arrays.covers(&signature))
-    {
-        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
-        let arrays = TextureArrays::build(
-            device,
-            queue,
-            &layout,
-            &pipeline.sampler,
-            used.into_values().collect(),
-        );
-        info!("modèles : {}", arrays.summary);
-        pipeline.textures = Some(arrays);
-    }
-    let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
 
-    // Instances regroupées par (passe, ordre, tableau, maillage, partie) :
-    // un appel de dessin par groupe, un changement de tableau aussi rare que
-    // possible. Passes : surfaces opaques, puis couches superposées et
-    // mélanges additifs, puis surfaces translucides, une par appel, de la
-    // plus lointaine à la plus proche (ordre du mélange).
-    let mut groups: BTreeMap<BatchKey, Vec<[f32; INSTANCE_FLOATS]>> = BTreeMap::new();
-    let mut translucent_count = 0u64;
-    for instance in &scene.instances {
+    /// Faux seulement si la sphère est entièrement hors du cône.
+    pub(crate) fn sees(&self, center: Vec3, radius: f32) -> bool {
+        self.planes
+            .iter()
+            .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+    }
+}
+
+/// Range des instances par lot (voir [`Groups`]).
+fn group(
+    instances: &[ModelInstance],
+    arrays: &TextureArrays,
+    opacity: Option<f32>,
+    groups: &mut Groups,
+) {
+    for instance in instances {
         let mut record = [0f32; INSTANCE_FLOATS];
         record[..16].copy_from_slice(&instance.transform.to_cols_array());
+        let (center, radius) = bounding_sphere(instance);
         for part in 0..instance.mesh.parts.len() {
             let material = instance
                 .materials
@@ -571,22 +630,12 @@ fn upload_scene(
                 .map(|own| opacity.unwrap_or(own).clamp(0.01, 1.0));
             record[21] = translucent.unwrap_or(0.0);
             let additive = material.is_some_and(|m| m.additive);
-            let (pass, order) = if translucent.is_some() && !additive {
-                // Distance au point de vue : la plus lointaine d'abord.
-                let center = instance.transform.transform_point3({
-                    let [min, max] = instance.mesh.bounds.map(Vec3::from);
-                    (min + max) * 0.5
-                });
-                let distance = center.distance(eye).max(0.0).to_bits();
-                translucent_count += 1;
-                (
-                    2,
-                    (u64::from(u32::MAX - distance) << 32) | translucent_count,
-                )
+            let pass = if translucent.is_some() && !additive {
+                2
             } else if material.is_some_and(|m| m.overlay || m.cutout) || additive {
-                (1, 0)
+                1
             } else {
-                (0, 0)
+                0
             };
             // Mode de sortie : 0 opaque, 1 mélangé (alpha prémultiplié),
             // 2 additif.
@@ -595,50 +644,242 @@ fn upload_scene(
                 (0, false) => 0.0,
                 _ => 1.0,
             };
-            groups
-                .entry((pass, order, slot.array, key(&instance.mesh), part))
-                .or_default()
-                .push(record);
-        }
-    }
-    pipeline.batches.clear();
-    let mut bytes = Vec::with_capacity(scene.instances.len() * INSTANCE_SIZE as usize);
-    let mut next = 0u32;
-    for ((pass, _, array, mesh, part), records) in groups {
-        let count = records.len() as u32;
-        pipeline.batches.push(Batch {
-            overlay: pass > 0,
-            array,
-            mesh,
-            part,
-            instances: next..next + count,
-        });
-        next += count;
-        for record in records {
-            for value in record {
-                bytes.extend_from_slice(&value.to_le_bytes());
+            let entry = Entry {
+                record,
+                center,
+                radius,
+            };
+            let key = (pass, slot.array, mesh_key(&instance.mesh), part);
+            if pass == 2 {
+                groups.translucent.push((key, entry));
+            } else {
+                groups.batches.entry(key).or_default().push(entry);
             }
         }
     }
-    if bytes.is_empty() {
-        return;
-    }
-    let needed = bytes.len() as u64;
-    if pipeline
-        .instances
+}
+
+/// Téléverse les maillages nouveaux, libère ceux qui ne servent plus, range
+/// les instances par lot et écrit celles que la caméra peut voir.
+///
+/// Les instances fixes (la carte, [`ModelScene::fixed`]) ne sont rangées
+/// qu'une fois tant que la carte ne change pas ; à chaque image, seules
+/// leurs fiches visibles sont recopiées, avec les instances mobiles. Le
+/// tampon n'est réécrit que si ce qui est visible a changé.
+#[expect(clippy::too_many_arguments, reason = "état de la passe")]
+fn upload_scene(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    pipeline_cache: &PipelineCache,
+    pipeline: &mut ModelPipeline,
+    scene: &ModelScene,
+    camera: &ModelCamera,
+    aspect: f32,
+    opacity: Option<f32>,
+) {
+    let started = std::time::Instant::now();
+    let fixed_key = Arc::as_ptr(&scene.fixed) as *const () as usize;
+    let all = || scene.fixed.iter().chain(&scene.instances);
+
+    // Maillages : la carte n'est parcourue que quand elle change ; les
+    // instances mobiles, à chaque image (quelques-unes).
+    let fixed_changed = pipeline
+        .fixed
         .as_ref()
-        .is_none_or(|buffer| buffer.size() < needed)
+        .is_none_or(|cache| cache.scene != fixed_key);
+    let mut mobile_meshes: Vec<usize> = scene.instances.iter().map(|i| mesh_key(&i.mesh)).collect();
+    mobile_meshes.sort_unstable();
+    mobile_meshes.dedup();
+    if fixed_changed || mobile_meshes != pipeline.mobile_meshes {
+        let used: std::collections::HashSet<usize> = all().map(|i| mesh_key(&i.mesh)).collect();
+        pipeline.meshes.retain(|address, _| used.contains(address));
+        for instance in all() {
+            let mesh = &instance.mesh;
+            pipeline
+                .meshes
+                .entry(mesh_key(mesh))
+                .or_insert_with(|| GpuMesh {
+                    _source: mesh.clone(),
+                    vertices: device.create_buffer_with_data(&BufferInitDescriptor {
+                        label: Some("model_vertices"),
+                        contents: &mesh.vertex_bytes(),
+                        usage: BufferUsages::VERTEX,
+                    }),
+                    indices: device.create_buffer_with_data(&BufferInitDescriptor {
+                        label: Some("model_indices"),
+                        contents: &mesh.index_bytes(),
+                        usage: BufferUsages::INDEX,
+                    }),
+                    parts: mesh
+                        .parts
+                        .iter()
+                        .map(|part| part.first_index..part.first_index + part.index_count)
+                        .collect(),
+                });
+        }
+        pipeline.mobile_meshes = mobile_meshes;
+    }
+
+    // Textures de couleur : rangées de nouveau si l'ensemble a changé.
+    let mut used: HashMap<usize, Arc<TextureData>> = HashMap::new();
+    let textured = |instances: &mut dyn Iterator<Item = &ModelInstance>,
+                    used: &mut HashMap<usize, Arc<TextureData>>| {
+        for instance in instances {
+            for material in instance.materials.iter().flat_map(|m| m.iter()) {
+                for texture in [&material.base_color, &material.second_color]
+                    .into_iter()
+                    .flatten()
+                {
+                    used.entry(textures::key(texture))
+                        .or_insert_with(|| texture.clone());
+                }
+            }
+        }
+    };
+    if fixed_changed {
+        let mut fixed_textures = HashMap::new();
+        textured(&mut scene.fixed.iter(), &mut fixed_textures);
+        pipeline.fixed_textures = fixed_textures;
+    }
+    used.extend(pipeline.fixed_textures.iter().map(|(k, v)| (*k, v.clone())));
+    textured(&mut scene.instances.iter(), &mut used);
+    let mut signature: Vec<usize> = used.keys().copied().collect();
+    signature.sort_unstable();
+    if pipeline
+        .textures
+        .as_ref()
+        .is_none_or(|arrays| !arrays.covers(&signature))
     {
-        pipeline.instances = Some(device.create_buffer(&BufferDescriptor {
-            label: Some("model_instances"),
-            size: needed.next_power_of_two().max(INSTANCE_SIZE * 16),
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }));
+        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
+        let arrays = TextureArrays::build(
+            device,
+            queue,
+            &layout,
+            &pipeline.sampler,
+            used.into_values().collect(),
+        );
+        info!("modèles : {}", arrays.summary);
+        pipeline.textures = Some(arrays);
+        pipeline.texture_generation += 1;
     }
-    if let Some(buffer) = &pipeline.instances {
-        queue.write_buffer(buffer, 0, &bytes);
+    let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
+
+    // Lots de la carte, rangés de nouveau seulement si nécessaire.
+    if pipeline.fixed.as_ref().is_none_or(|cache| {
+        cache.scene != fixed_key
+            || cache.textures != pipeline.texture_generation
+            || cache.opacity != opacity
+    }) {
+        let mut groups = Groups::default();
+        group(&scene.fixed, arrays, opacity, &mut groups);
+        pipeline.fixed = Some(FixedCache {
+            scene: fixed_key,
+            textures: pipeline.texture_generation,
+            opacity,
+            groups,
+        });
+        pipeline.stats.rebuilds += 1;
     }
+    let mut mobile = Groups::default();
+    group(&scene.instances, arrays, opacity, &mut mobile);
+    let fixed = &pipeline.fixed.as_ref().expect("lots de la carte").groups;
+
+    // Ce que la caméra peut voir.
+    let frustum = Frustum::new(
+        camera.view_projection(aspect),
+        camera.eye,
+        camera.target - camera.eye,
+    );
+    let visible = |entry: &Entry| frustum.sees(entry.center, entry.radius);
+
+    // Lots opaques et superposés : carte et mobiles, par (passe, tableau,
+    // maillage, partie) pour changer de tableau aussi rarement que possible.
+    let mut keys: Vec<(GroupKey, u8)> = fixed
+        .batches
+        .keys()
+        .map(|k| (*k, 0))
+        .chain(mobile.batches.keys().map(|k| (*k, 1)))
+        .collect();
+    keys.sort_unstable();
+    let mut batches = Vec::with_capacity(keys.len());
+    let mut bytes = Vec::with_capacity(pipeline.bytes.len());
+    let mut next = 0u32;
+    let mut count = 0usize;
+    let mut push =
+        |key: GroupKey, entries: &mut dyn Iterator<Item = &Entry>, bytes: &mut Vec<u8>| {
+            let start = next;
+            for entry in entries {
+                for value in entry.record {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                next += 1;
+            }
+            if next > start {
+                let (pass, array, mesh, part) = key;
+                batches.push(Batch {
+                    overlay: pass > 0,
+                    array,
+                    mesh,
+                    part,
+                    instances: start..next,
+                });
+            }
+        };
+    for (key, source) in keys {
+        let entries = if source == 0 {
+            &fixed.batches[&key]
+        } else {
+            &mobile.batches[&key]
+        };
+        count += entries.len();
+        push(key, &mut entries.iter().filter(|e| visible(e)), &mut bytes);
+    }
+    // Translucides visibles, de la plus lointaine à la plus proche.
+    let mut translucent: Vec<&(GroupKey, Entry)> = fixed
+        .translucent
+        .iter()
+        .chain(&mobile.translucent)
+        .filter(|(_, e)| visible(e))
+        .collect();
+    count += fixed.translucent.len() + mobile.translucent.len();
+    translucent.sort_by(|(_, a), (_, b)| {
+        b.center
+            .distance_squared(camera.eye)
+            .total_cmp(&a.center.distance_squared(camera.eye))
+    });
+    for (key, entry) in translucent {
+        push(*key, &mut std::iter::once(entry), &mut bytes);
+    }
+    pipeline.batches = batches;
+
+    let stats = &mut pipeline.stats;
+    stats.instances = count;
+    stats.visible = next as usize;
+    stats.batches = pipeline.batches.len();
+    if !bytes.is_empty() && bytes != pipeline.bytes {
+        let needed = bytes.len() as u64;
+        if pipeline
+            .instances
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < needed)
+        {
+            pipeline.instances = Some(device.create_buffer(&BufferDescriptor {
+                label: Some("model_instances"),
+                size: needed.next_power_of_two().max(INSTANCE_SIZE * 16),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &pipeline.instances {
+            queue.write_buffer(buffer, 0, &bytes);
+        }
+        pipeline.bytes = bytes;
+        stats.uploads += 1;
+    }
+    let elapsed = started.elapsed();
+    stats.frames += 1;
+    stats.time += elapsed;
+    stats.longest = stats.longest.max(elapsed);
 }
 
 #[expect(clippy::too_many_arguments, reason = "système de préparation Bevy")]
@@ -650,18 +891,49 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
-    (camera, opacity): (Res<ModelCamera>, Res<TranslucentOpacity>),
+    (camera, opacity, log): (
+        Res<ModelCamera>,
+        Res<TranslucentOpacity>,
+        Res<RenderStatsLog>,
+    ),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
+    if let Some((_, target, _, _)) = views.iter().next() {
+        let size = target.main_texture().size();
+        pipeline.aspect = size.width as f32 / size.height.max(1) as f32;
+    }
+    let aspect = pipeline.aspect;
     upload_scene(
         &device,
         &queue,
         &pipeline_cache,
         &mut pipeline,
         &scene,
-        camera.eye,
+        &camera,
+        aspect,
         opacity.0,
     );
+    if log.0 {
+        let now = std::time::Instant::now();
+        let started = *pipeline.stats_started.get_or_insert(now);
+        if now - started >= std::time::Duration::from_secs(1) {
+            let s = pipeline.stats;
+            info!(
+                "rendu : préparation {:.2} ms en moyenne ({:.2} ms au plus), \
+                 {} fiches visibles sur {}, {} appels de dessin, \
+                 {} envois d'instances, {} rangements de la carte",
+                s.time.as_secs_f64() * 1000.0 / f64::from(s.frames.max(1)),
+                s.longest.as_secs_f64() * 1000.0,
+                s.visible,
+                s.instances,
+                s.batches,
+                s.uploads,
+                s.rebuilds
+            );
+            pipeline.stats = PrepareStats::default();
+            pipeline.stats_started = Some(now);
+        }
+    }
     if pipeline.batches.is_empty() {
         return;
     }
@@ -815,5 +1087,49 @@ fn draw_model(
         let end = u64::from(batch.instances.end) * INSTANCE_SIZE;
         pass.set_vertex_buffer(1, (**instances).slice(start..end));
         pass.draw_indexed(indices.clone(), 0, 0..batch.instances.len() as u32);
+    }
+}
+
+#[cfg(test)]
+mod culling_tests {
+    use super::*;
+
+    #[test]
+    fn frustum_keeps_what_the_camera_sees() {
+        let camera = ModelCamera {
+            eye: Vec3::ZERO,
+            target: Vec3::NEG_Z,
+            ..ModelCamera::default()
+        };
+        let frustum = Frustum::new(camera.view_projection(1.0), camera.eye, camera.target);
+        assert!(frustum.sees(Vec3::new(0.0, 0.0, -10.0), 0.5), "devant");
+        assert!(!frustum.sees(Vec3::new(0.0, 0.0, 10.0), 0.5), "derrière");
+        assert!(
+            !frustum.sees(Vec3::new(50.0, 0.0, -10.0), 0.5),
+            "à droite, hors champ"
+        );
+        assert!(
+            frustum.sees(Vec3::new(4.0, 0.0, -10.0), 1.0),
+            "au bord, sphère à cheval"
+        );
+        assert!(
+            frustum.sees(Vec3::new(0.0, 0.0, 1.0), 2.0),
+            "autour de l'œil"
+        );
+    }
+
+    #[test]
+    fn bounding_sphere_follows_scale_and_position() {
+        let mesh = Arc::new(ModelMesh {
+            bounds: [[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]],
+            ..Default::default()
+        });
+        let instance = ModelInstance::new(
+            mesh,
+            Mat4::from_scale_rotation_translation(Vec3::splat(2.0), Quat::IDENTITY, Vec3::X * 5.0),
+        );
+        let (center, radius) = bounding_sphere(&instance);
+        assert!((center - Vec3::X * 5.0).length() < 1e-5);
+        assert!((radius - 2.0 * 3f32.sqrt()).abs() < 1e-5);
     }
 }

@@ -156,6 +156,7 @@ fn bevy_pass_draws_instances_side_by_side() {
                 ModelInstance::new(mesh.clone(), Mat4::from_translation(Vec3::new(x, 0.0, 0.0)))
             })
             .collect(),
+        ..ModelScene::default()
     };
     let camera = ModelCamera::framing(Vec3::from(center), radius * 2.0, Vec3::Z);
     let Some(pixels) = render(scene, camera, "mannequins-instances") else {
@@ -249,6 +250,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                 }])),
             })
             .collect(),
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 6.0),
@@ -331,6 +333,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             instance(&solid, -0.6, material([255, 0, 0], false)),
             instance(&solid, 0.6, material([255, 0, 0], false)),
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 4.0),
@@ -395,6 +398,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
                 materials: material([0, 0, 255]),
             },
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 0.0),
@@ -460,6 +464,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             instance(&layers[1], Mat4::IDENTITY, true),
             instance(&layers[2], transform, false),
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 1.7, 0.0),
@@ -487,6 +492,65 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
 
 /// Silhouette d'un personnage debout, centré, éclairé, sur fond noir, sans
 /// le triangle de démonstration.
+/// Carte (instances fixes) et héros (mobiles) dessinés ensemble : un carré
+/// rouge fixe derrière un carré vert mobile, et un carré bleu fixe derrière
+/// la caméra, écarté par le champ de vision sans rien changer à l'image.
+#[test]
+fn bevy_pass_draws_fixed_and_mobile_instances() {
+    let solid = |rgb| {
+        Arc::new(
+            TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, rgb)).expect("DDS de test"),
+        )
+    };
+    let mesh = Arc::new(textured_quad());
+    let part = |texture: Arc<TextureData>| {
+        Some(Arc::from([PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(texture),
+            cutout: false,
+            second_color: None,
+            hidden: false,
+            overlay: false,
+            translucent: None,
+            additive: false,
+        }]))
+    };
+    let at = |x: f32, z: f32, scale: f32| {
+        Mat4::from_translation(Vec3::new(x, 0.0, z)) * Mat4::from_scale(Vec3::splat(scale))
+    };
+    let instance = |texture, transform| ModelInstance {
+        mesh: mesh.clone(),
+        transform,
+        materials: part(texture),
+    };
+    let scene = ModelScene {
+        fixed: Arc::new(vec![
+            instance(solid([255, 0, 0]), at(0.0, -1.0, 4.0)),
+            instance(solid([0, 0, 255]), at(0.0, 20.0, 4.0)),
+        ]),
+        instances: vec![instance(solid([0, 255, 0]), at(1.0, 0.0, 1.0))],
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "fixe-et-mobile") else {
+        return;
+    };
+    let half = 6.0 * 20f32.to_radians().tan();
+    let at = |x: f32| {
+        let u = x / half * 0.5 + 0.5;
+        pixel(&pixels, (u * SIZE as f32) as u32, SIZE / 2)
+    };
+    let (red, green) = (at(-1.0), at(1.0));
+    assert!(
+        red[0] > 150 && red[1] < 40 && red[2] < 40,
+        "carte : {red:?}"
+    );
+    assert!(green[1] > 150 && green[0] < 40, "héros : {green:?}");
+}
+
 /// Vitre bleue à moitié opaque devant un carré rouge, et lueur verte
 /// additive à côté sur le même fond : violet derrière la vitre, rouge et
 /// vert ajoutés sous la lueur.
@@ -531,6 +595,7 @@ fn bevy_pass_blends_glass_and_adds_glows() {
                 materials: part(solid([0, 255, 0]), None, true),
             },
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 6.0),
@@ -591,6 +656,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
                 additive: false,
             }])),
         }],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 6.0),
@@ -659,6 +725,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             ),
             instance(&decal, true, Mat4::from_scale(Vec3::splat(2.0))),
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 6.0),
@@ -741,6 +808,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
                 ..instance(&decal, true, Mat4::from_scale(Vec3::splat(2.0)))
             },
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 6.0),
@@ -808,6 +876,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
                     * Mat4::from_scale(Vec3::splat(0.5)),
             ),
         ],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 1.5),
