@@ -206,6 +206,29 @@ pub struct SceneMaterial {
     /// Règles d'un volume de collision (`extras.owVolume`, bits de
     /// `promethee_sim::collision::flags`) : surface invisible en jeu. 0 sinon.
     pub volume: u8,
+    /// Occlusion ambiante (`occlusionTexture`, premier jeu d'UV seulement) :
+    /// indice dans [`SceneModel::textures`], valeur dans le canal rouge.
+    pub occlusion: Option<usize>,
+}
+
+/// Une lumière de la carte (extension `KHR_lights_punctual`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneLight {
+    /// Position dans le repère de la scène.
+    pub position: Vec3,
+    /// Orientation dans le repère de la scène.
+    pub rotation: glam::Quat,
+    /// Couleur × intensité, en valeurs du jeu (`extras.owColor` ×
+    /// `extras.owIntensity`) si l'importeur les a notées, sinon couleur ×
+    /// intensité glTF. L'échelle est inconnue : le rendu la règle.
+    pub radiance: [f32; 3],
+    /// Demi-angle du cône en radians (lumière à cône), `None` : ponctuelle.
+    pub cone: Option<f32>,
+    /// Lumière « frustum » du jeu (`extras.owKind` = 1).
+    pub projected: bool,
+    /// Texture de projection (`extras.owProjection`) : indice dans
+    /// [`SceneModel::textures`].
+    pub projection: Option<usize>,
 }
 
 /// Une géométrie habillée : un maillage glTF.
@@ -234,6 +257,11 @@ pub struct SceneModel {
     pub second_uv_set: usize,
     /// (indice dans `looks`, repère du maillage → repère de la scène)
     pub instances: Vec<(usize, Mat4)>,
+    /// Lumières placées.
+    pub lights: Vec<SceneLight>,
+    /// Matériaux dont l'occlusion lit un autre jeu d'UV que le premier
+    /// (non pris en charge : occlusion ignorée).
+    pub skipped_occlusion: usize,
 }
 
 /// Triangle traversé par une verticale.
@@ -447,7 +475,15 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             let channel = |i: usize| Some(values.get(i)?.as_f64()? as f32);
             Some([channel(0)?, channel(1)?, channel(2)?])
         });
+        let occlusion = material.occlusion_texture().and_then(|info| {
+            if info.tex_coord() != 0 {
+                scene.skipped_occlusion += 1;
+                return None;
+            }
+            load_texture(&mut scene, info.texture())
+        });
         scene.materials.push(SceneMaterial {
+            occlusion,
             name: material.name().unwrap_or("").to_owned(),
             base_color,
             opacity,
@@ -522,6 +558,48 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
                 materials,
             });
         }
+    }
+    // Lumières : position et orientation du nœud qui les porte.
+    for node in document.nodes() {
+        let Some(light) = node.light() else { continue };
+        if scene.lights.len() >= MAX_INSTANCES {
+            break;
+        }
+        let (_, rotation, position) = globals[node.index()].to_scale_rotation_translation();
+        let extras: Option<serde_json::Value> = light
+            .extras()
+            .as_ref()
+            .and_then(|raw| serde_json::from_str(raw.get()).ok());
+        let number = |key: &str| extras.as_ref().and_then(|e| e.get(key)?.as_f64());
+        let own_color = extras.as_ref().and_then(|e| {
+            let values = e.get("owColor")?.as_array()?;
+            let channel = |i: usize| Some(values.get(i)?.as_f64()? as f32);
+            Some([channel(0)?, channel(1)?, channel(2)?])
+        });
+        let radiance = match (own_color, number("owIntensity")) {
+            (Some(color), Some(intensity)) => color.map(|c| c * intensity as f32),
+            _ => light.color().map(|c| c * light.intensity()),
+        };
+        if !radiance.iter().all(|c| c.is_finite()) || !position.is_finite() {
+            continue;
+        }
+        let cone = match light.kind() {
+            gltf::khr_lights_punctual::Kind::Spot {
+                outer_cone_angle, ..
+            } => Some(outer_cone_angle),
+            _ => None,
+        };
+        let projection = number("owProjection")
+            .and_then(|index| document.textures().nth(index as usize))
+            .and_then(|texture| load_texture(&mut scene, texture));
+        scene.lights.push(SceneLight {
+            position,
+            rotation,
+            radiance: radiance.map(|c| c.max(0.0)),
+            cone,
+            projected: number("owKind") == Some(1.0),
+            projection,
+        });
     }
     for node in document.nodes() {
         if let Some(look) = node.mesh().and_then(|mesh| look_of[mesh.index()]) {

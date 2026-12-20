@@ -172,6 +172,27 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
         map.placements.iter().map(|p| p.material.as_str()),
         &mut assets,
     );
+    // Textures de projection des lumières : `Textures/<GUID>.dds` à côté
+    // de la carte (DataTool les nomme d'après les 48 bits bas du GUID).
+    let mut missing_projections = std::collections::BTreeSet::new();
+    for guid in map.lights.iter().flat_map(|l| l.projections) {
+        if guid == 0 || assets.projections.contains_key(&guid) {
+            continue;
+        }
+        let relative = format!("Textures/{:012X}.dds", guid & 0xFFFF_FFFF_FFFF);
+        let checked = std::fs::read(base.join(&relative))
+            .ok()
+            .filter(|bytes| client_assets::texture::TextureData::from_dds(bytes).is_ok());
+        match checked {
+            Some(bytes) => {
+                assets.textures.insert(relative.clone(), bytes);
+                assets.projections.insert(guid, relative);
+            }
+            None => {
+                missing_projections.insert(relative);
+            }
+        }
+    }
     let (glb, report) = to_gltf::map_to_glb(&map, &assets);
     println!(
         "{} : carte « {} », {} modèle(s), {} placement(s)",
@@ -219,8 +240,33 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
             map.skipped_entities
         );
     }
-    if map.lights > 0 {
-        println!("  {} lumière(s) ignorée(s)", map.lights);
+    if !map.lights.is_empty() {
+        let frustum = map
+            .lights
+            .iter()
+            .filter(|l| l.kind == owmap::LightKind::Frustum)
+            .count();
+        let cones = map.lights.iter().filter(|l| l.fov > 0.0).count();
+        println!(
+            "  lumières : {} gardée(s), dont {frustum} projetée(s) (« frustum »), {cones} avec un cône, \
+             {} avec texture de projection embarquée",
+            report.lights, report.projected_lights
+        );
+        if !missing_projections.is_empty() {
+            println!(
+                "  textures de projection absentes ou illisibles : {}",
+                missing_projections
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    if report.occluded_materials > 0 {
+        println!(
+            "  occlusion ambiante : {} matériau(x) avec texture (BC4)",
+            report.occluded_materials
+        );
     }
     if report.placements == 0 {
         return Err("aucun placement exploitable dans la carte".to_owned());
@@ -490,6 +536,20 @@ fn read_materials<'a>(
                             "seconde couche ignorée : {} ({error})",
                             path.display()
                         )),
+                    }
+                }
+                // Occlusion ambiante : BC4 seulement (une valeur par pixel) ;
+                // les BC1 sRGB 8 × 8 du même rôle sont des remplissages.
+                if let Some(relative) = material.occlusion()
+                    && let Some(occlusion) = locate(base, &material_path, relative)
+                {
+                    let loaded = std::fs::read(base.join(&occlusion)).ok().filter(|bytes| {
+                        client_assets::texture::TextureData::from_dds(bytes)
+                            .is_ok_and(|t| t.format == client_assets::texture::Format::Bc4)
+                    });
+                    if let Some(bytes) = loaded {
+                        assets.textures.insert(occlusion.clone(), bytes);
+                        assets.occlusion.insert(material_path.clone(), occlusion);
                     }
                 }
                 assets.base_colors.insert(material_path, texture);

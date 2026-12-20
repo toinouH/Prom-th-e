@@ -90,7 +90,7 @@ Les indices d'os pointent dans la liste des os de l'en-tête.
 | nom | `string` | |
 | objets | `u32` | modèles instanciés par groupes |
 | détails | `u32` | placements isolés (modèles ou entités) |
-| lumières | `u32` | annoncées, pas lues |
+| lumières | `u32` | lues (extension 1.1, version mineure ≥ 1) |
 
 ### Objets
 
@@ -102,7 +102,13 @@ Un placement fait 40 octets : translation `vec3`, échelle `vec3`, rotation `qua
 
 Pour chaque détail : chemin du modèle (`string`), chemin du `.owmat` (`string`), puis un placement. Seuls ceux dont le chemin finit par `.owmdl` sont gardés ; les entités (`.owentity`) sont comptées et signalées.
 
-Lumières, sons et effets suivent : ils sont ignorés pour l'instant.
+### Lumières
+
+Après les détails, pour chaque lumière (68 octets, ordre d'écriture de DataTool) : translation `vec3`, rotation `quat`, genre `u32` (`teLIGHTTYPE` d'OWLib : 0 ponctuelle, 1 « frustum »), angle du cône `f32` (degrés, -1 sans cône), couleur `vec3` (linéaire, dépasse 1), intensité `f32` (notée « GUESS » par OWLib), deux GUID de texture de projection `u64` (0 : aucune). DataTool n'écrit qu'une partie de la structure du jeu (`teMapPlaceableLight`) : ni portée, ni atténuation, ni le sens dans lequel une lumière à cône éclaire. Il n'y a pas de soleil parmi elles.
+
+Les textures de projection sont exportées dans `Textures/<GUID>.dds` à côté de la carte (48 bits bas du GUID, 12 chiffres hexadécimaux). Practice Range 2.26 : 143 lumières, 85 ponctuelles et 58 « frustum », celles-ci presque toutes sans cône (-1) avec une texture de projection (BC7 sRGB 256 × 256 : disques flous, forme de fenêtre).
+
+Sons et effets suivent : ils sont ignorés pour l'instant.
 
 Le second chemin de chaque objet ou détail est celui d'un **model look** (`.owmat`, voir ci-dessous) : l'habillage de ce placement. Un même modèle peut avoir plusieurs habillages dans la carte.
 
@@ -132,10 +138,10 @@ DataTool ne nomme pas les rôles. Ceux établis sur un export de la 2.25 (742 ma
 | `0xAD10F602` | BC1 sRGB, BC7 sRGB | couleur de base (lue) |
 | `0x169615AA` | BC5 | normales |
 | `0x20AF06CE` | BC1 linéaire | paramètres de surface (à confirmer) |
-| `0xC6D17199` | BC4 | masque à un canal (à confirmer) |
+| `0xC6D17199` | BC4 | occlusion ambiante « baseao » (nom vérifié par son CRC32), lue avec le premier jeu d'UV |
 | `0x28AC4354`, `0x220BF945` | BC1 sRGB, BC5 | seconde couche couleur et normales (shader `0x24`) |
 | `0x665648E9` | BC1 sRGB, BC7 sRGB | couleur de base du shader `0x22` (sol, terrain) |
-| `0x218568E4`, `0xE03234D0` | BC5, BC4 | normales et masque du shader `0x22` |
+| `0x218568E4`, `0xE03234D0` | BC5, BC4 | normales et occlusion ambiante « ao » du shader `0x22` |
 | `0x43FD6D66` | BC4 (décalques), BC1 (terrain) | en BC4 sur le shader `0x22` : masque d'opacité des décalques (vérifié sur le mur des sprays du champ de tir : blanc exactement sur les vignettes) |
 
 Le rôle de la couleur de base dépend du shader. La table [`data/base-color-roles.toml`](data/base-color-roles.toml) le donne par shader, avec la source de chaque entrée, et un rôle par défaut (`0xAD10F602`). Rien n'est deviné : un matériau dont le shader n'a pas d'entrée et qui n'a pas le rôle par défaut reste sans texture. L'importeur liste alors, pour chaque shader concerné, les rôles et formats de ses textures, de quoi compléter la table après vérification du rendu. `--roles <fichier>` remplace la table livrée.
@@ -154,7 +160,9 @@ L'en-tête d'un `.owmdl` donne le chemin de son premier model look, relatif au d
 - Entités (`.owentity`, format décrit dans `src/owentity.rs`) : placées comme les autres modèles, avec le modèle et le model look de l'entité (`Models/<modèle>/<modèle>.owmdl`, `ModelLooks/<look>.owmat`). Les enfants accrochés aux points d'attache et les effets ne sont pas encore placés ; les entités sans modèle sont comptées.
 - Volumes de collision : les surfaces invisibles en jeu (étiquetées « Player Only », « No Walk », « No Grapple » sur leur texture) sont reconnues à leur texture de couleur, d'après [`data/collision-volumes.toml`](data/collision-volumes.toml). Leur matériau glTF porte `extras.owVolume` (bits des règles). Le client les masque ; la collision les garde avec leurs règles.
 - La géométrie de collision est tirée du `.glb` produit : tous les triangles de toutes les instances, dans le repère de la carte, avec les sommets identiques fusionnés. Elle est écrite dans `collision.bin` du paquet (format `PCOL` v2, décrit dans `crates/sim/src/collision.rs`), avec les règles de chaque triangle : une surface « No Walk » ne se tient pas, on y glisse. Le client et les serveurs reconstruisent la même hiérarchie de boîtes au chargement.
-- Pas encore de normales ni de lumières.
+- Occlusion ambiante : la texture BC4 au rôle `0xC6D17199` (« baseao ») ou `0xE03234D0` (« ao ») devient l'`occlusionTexture` du matériau, lue avec le premier jeu d'UV (`texCoord` 0). Sur le Practice Range 2.26, beaucoup de maillages qui l'utilisent n'ont pas d'autre jeu d'UV, et ce jeu est répété comme celui de la couleur : c'est une occlusion de matériau, pas une occlusion précalculée de la carte. Les BC1 sRGB 8 × 8 du même rôle sont des textures de remplissage, écartées.
+- Lumières : extension standard [`KHR_lights_punctual`](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_lights_punctual), un nœud par lumière (position, rotation du jeu). Les valeurs du jeu sont gardées telles quelles en extras (`owKind`, `owFov`, `owColor`, `owIntensity`), la texture de projection est embarquée (`owProjection`). Le type glTF est `spot` pour une lumière « frustum » avec un cône (demi-angle = angle du jeu / 2, à confirmer), sinon `point`. Couleur glTF : celle du jeu divisée par sa plus forte composante, reportée dans l'intensité. Le sens d'éclairage d'une lumière à cône n'est pas connu : glTF la fait éclairer vers -Z local.
+- Pas encore de normales.
 
 ## Conversion en glTF (promethee-import v0)
 

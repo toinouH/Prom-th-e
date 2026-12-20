@@ -511,6 +511,12 @@ pub struct MapReport {
     /// Parties de modèle sans texture de couleur (matériau absent, sans
     /// rôle de couleur, ou texture illisible) : couleur unie.
     pub untextured_parts: usize,
+    /// Lumières écrites (extension `KHR_lights_punctual`).
+    pub lights: usize,
+    /// Lumières avec une texture de projection embarquée.
+    pub projected_lights: usize,
+    /// Matériaux avec une texture d'occlusion ambiante.
+    pub occluded_materials: usize,
 }
 
 /// Ce qu'une carte référence, lu depuis l'export. Les chemins sont relatifs
@@ -543,6 +549,11 @@ pub struct MapAssets {
     /// Modèle → sous-parties (rang dans le `.owmdl`) qui sont des volumes de
     /// collision, avec leurs règles : invisibles, quel que soit le matériau.
     pub part_volumes: std::collections::HashMap<String, std::collections::HashMap<usize, u8>>,
+    /// Matériau → chemin de sa texture d'occlusion ambiante (BC4, lue avec
+    /// le premier jeu d'UV).
+    pub occlusion: std::collections::HashMap<String, String>,
+    /// GUID d'une texture de projection de lumière → chemin de la texture.
+    pub projections: std::collections::HashMap<u64, String>,
     /// Textures DDS, par chemin (vérifiées).
     pub textures: std::collections::HashMap<String, Vec<u8>>,
 }
@@ -609,6 +620,15 @@ impl<'a> MaterialWriter<'a> {
         if let Some(tint) = assets.tints.get(path) {
             // Teinte HDR (au-delà de 1) : pas de baseColorFactor, en extras.
             material["extras"]["owTint"] = json!(tint);
+        }
+        if let Some(occlusion) = texture.and_then(|_| {
+            assets
+                .occlusion
+                .get(path)
+                .and_then(|occlusion| self.embed(b, assets, occlusion))
+        }) {
+            // Occlusion ambiante (glTF standard : canal rouge, ici le seul).
+            material["occlusionTexture"] = json!({ "index": occlusion, "texCoord": 0 });
         }
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
@@ -735,7 +755,68 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
     }
     report.models = geometries.values().filter(|g| g.is_some()).count();
     report.placements = nodes.len();
+
+    // Lumières : extension standard `KHR_lights_punctual`, avec les valeurs
+    // du jeu telles quelles en extras (unités inconnues, couleur au-delà
+    // de 1). Le sens d'une lumière à cône n'est pas connu non plus : la
+    // rotation du jeu est gardée, et glTF la fait éclairer vers -Z local.
+    let mut lights = Vec::new();
+    for light in &map.lights {
+        use crate::owmap::LightKind;
+        let projection = light
+            .projections
+            .iter()
+            .find(|guid| **guid != 0)
+            .and_then(|guid| assets.projections.get(guid))
+            .and_then(|path| writer.embed(&mut b, assets, path));
+        let brightest = light.color.max_element();
+        let normalized = if brightest > 0.0 {
+            light.color / brightest
+        } else {
+            glam::Vec3::ZERO
+        };
+        let kind = match light.kind {
+            LightKind::Point => 0,
+            LightKind::Frustum => 1,
+            LightKind::Other(other) => other,
+        };
+        let mut entry = json!({
+            "type": "point",
+            "color": normalized.to_array(),
+            "intensity": (light.intensity * brightest).max(0.0),
+            "extras": {
+                "owKind": kind,
+                "owFov": light.fov,
+                "owColor": light.color.to_array(),
+                "owIntensity": light.intensity,
+            },
+        });
+        if light.kind == LightKind::Frustum && light.fov > 0.0 {
+            entry["type"] = json!("spot");
+            entry["spot"] = json!({
+                "innerConeAngle": 0.0,
+                "outerConeAngle": (light.fov * 0.5).to_radians().clamp(1e-3, std::f32::consts::FRAC_PI_2),
+            });
+        }
+        if let Some(texture) = projection {
+            entry["extras"]["owProjection"] = json!(texture);
+            report.projected_lights += 1;
+        }
+        lights.push(entry);
+        nodes.push(json!({
+            "name": format!("lumière {}", lights.len() - 1),
+            "translation": light.translation.to_array(),
+            "rotation": light.rotation.normalize().to_array(),
+            "extensions": { "KHR_lights_punctual": { "light": lights.len() - 1 } },
+        }));
+    }
+    report.lights = lights.len();
     report.materials = writer.materials.len();
+    report.occluded_materials = writer
+        .materials
+        .iter()
+        .filter(|m| m["occlusionTexture"].is_object())
+        .count();
     report.textures = writer.images.len();
 
     let roots: Vec<usize> = (0..nodes.len()).collect();
@@ -750,6 +831,15 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
         "buffers": [{ "byteLength": b.bin.len() }],
     });
     writer.finish(&mut document);
+    if !lights.is_empty() {
+        document["extensions"] = json!({ "KHR_lights_punctual": { "lights": lights } });
+        let mut used = document["extensionsUsed"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        used.push(json!("KHR_lights_punctual"));
+        document["extensionsUsed"] = json!(used);
+    }
     (glb(&document, b.bin), report)
 }
 
@@ -791,7 +881,7 @@ mod map_tests {
             ],
             entities: Vec::new(),
             skipped_entities: 0,
-            lights: 0,
+            lights: Vec::new(),
         };
         let mut model = read(&sample_file()).unwrap();
         model.bones.clear();
@@ -825,6 +915,8 @@ mod map_tests {
                 "Textures/red.dds".to_owned(),
             )]
             .into(),
+            occlusion: Default::default(),
+            projections: Default::default(),
             textures: [(
                 "Textures/red.dds".to_owned(),
                 solid_dds(Format::Bc1Srgb, 8, [255, 0, 0]),
@@ -832,6 +924,70 @@ mod map_tests {
             .into(),
         };
         (map, assets)
+    }
+
+    #[test]
+    fn occlusion_and_lights_travel_to_the_scene_loader() {
+        use crate::owmap::{Light, LightKind};
+        use client_assets::texture::{Format, testing::solid_dds};
+        use glam::Vec3;
+        let (mut map, mut assets) = mini_map();
+        assets
+            .occlusion
+            .insert("Materials/red.owmat".into(), "Textures/ao.dds".into());
+        assets.textures.insert(
+            "Textures/ao.dds".into(),
+            solid_dds(Format::Rgba8, 8, [128, 0, 0]),
+        );
+        assets
+            .projections
+            .insert(0x0C00_0000_0000_2609, "Textures/cookie.dds".into());
+        assets.textures.insert(
+            "Textures/cookie.dds".into(),
+            solid_dds(Format::Rgba8Srgb, 8, [255, 255, 255]),
+        );
+        let point = Light {
+            translation: Vec3::new(1.0, 2.0, 3.0),
+            rotation: Quat::IDENTITY,
+            kind: LightKind::Point,
+            fov: -1.0,
+            color: Vec3::new(2.0, 4.0, 5.0),
+            intensity: 0.5,
+            projections: [0, 0],
+        };
+        let spot = Light {
+            kind: LightKind::Frustum,
+            fov: 40.0,
+            projections: [0x0C00_0000_0000_2609, 0],
+            rotation: Quat::from_rotation_x(-1.0),
+            ..point.clone()
+        };
+        map.lights = vec![point, spot];
+        let (glb, report) = map_to_glb(&map, &assets);
+        assert_eq!((report.lights, report.projected_lights), (2, 1));
+        assert_eq!(report.occluded_materials, 1);
+        assert_eq!(
+            report.placements, 2,
+            "les lumières ne comptent pas comme placements"
+        );
+        let scene = client_assets::model::load_glb_scene(&glb).expect("scène lisible");
+        assert_eq!(scene.instances.len(), 2);
+        let occlusion = scene.materials[0].occlusion.expect("occlusion");
+        assert_eq!(scene.textures[occlusion].level(0)[0], 128);
+        assert_eq!(scene.lights.len(), 2);
+        let (point, spot) = (&scene.lights[0], &scene.lights[1]);
+        assert_eq!(point.position, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(point.radiance, [1.0, 2.0, 2.5], "valeurs du jeu gardées");
+        assert_eq!(
+            (point.cone, point.projected, point.projection),
+            (None, false, None)
+        );
+        let cone = spot.cone.expect("cône");
+        assert!((cone - 20f32.to_radians()).abs() < 1e-5, "demi-angle");
+        assert!(spot.projected && spot.projection.is_some());
+        assert!(spot.rotation.abs_diff_eq(Quat::from_rotation_x(-1.0), 1e-5));
+        // La collision ignore les nœuds de lumière.
+        assert!(map_collision(&glb).is_ok());
     }
 
     #[test]
@@ -975,6 +1131,7 @@ mod map_tests {
                 materials: 1,
                 textures: 1,
                 untextured_parts: 1,
+                ..MapReport::default()
             }
         );
         let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");

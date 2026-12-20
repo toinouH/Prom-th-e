@@ -20,9 +20,18 @@ pub const ROLE_BASE_COLOR: u32 = 0xAD10_F602;
 /// Table livrée avec l'outil.
 pub const DEFAULT_ROLES: &str = include_str!("../data/base-color-roles.toml");
 
+/// Rôles des textures d'occlusion ambiante : CRC32 de « baseao »
+/// (0xC6D17199) et de « ao » (0xE03234D0), noms vérifiés (voir
+/// `data/base-color-roles.toml`). Practice Range 2.26 : BC4 de 256 à
+/// 1024 px, lues avec le premier jeu d'UV (beaucoup de maillages n'en ont
+/// pas d'autre, et il est répété comme celui de la couleur) ; les BC1 sRGB
+/// 8 × 8 du même rôle sont des textures de remplissage, écartées.
+pub const OCCLUSION_ROLES: [u32; 2] = [0xC6D1_7199, 0xE032_34D0];
+
 /// Rôle de la couleur de base, par shader : une entrée par shader observé,
 /// et un rôle par défaut pour les autres.
 #[derive(Clone, Debug, PartialEq)]
+
 pub struct ColorRoles {
     pub default: u32,
     pub by_shader: std::collections::BTreeMap<u32, u32>,
@@ -321,6 +330,17 @@ impl Material {
     }
 
     /// Seconde couche de couleur selon la table (chemin de la texture).
+    /// Texture d'occlusion ambiante : premier rôle de [`OCCLUSION_ROLES`]
+    /// présent. Le format n'est pas vérifié ici.
+    pub fn occlusion(&self) -> Option<&str> {
+        OCCLUSION_ROLES.iter().find_map(|wanted| {
+            self.textures
+                .iter()
+                .find(|(_, role)| role == wanted)
+                .map(|(path, _)| path.as_str())
+        })
+    }
+
     pub fn layer(&self, roles: &ColorRoles) -> Option<&str> {
         let wanted = roles.layers.get(&self.shader)?;
         self.textures
