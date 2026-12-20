@@ -57,6 +57,8 @@ pub struct MapScene {
     pub hidden_sheets: usize,
     /// Décalage vertical appliqué à toute la carte.
     pub offset: f32,
+    /// Lumières de la carte, partagées avec la scène de rendu.
+    pub lights: Arc<Vec<client_render::MapLight>>,
 }
 
 /// Ce que vise un rayon dans la carte.
@@ -78,6 +80,9 @@ impl MapScene {
         let shift = Mat4::from_translation(Vec3::new(0.0, delta, 0.0));
         for instance in Arc::make_mut(&mut self.instances) {
             instance.transform = shift * instance.transform;
+        }
+        for light in Arc::make_mut(&mut self.lights) {
+            light.position.y += delta;
         }
         self.offset = offset;
     }
@@ -289,6 +294,7 @@ impl MapScene {
                         .is_some_and(|s| filter.overlays.contains(&s)),
                     translucent: material.translucent,
                     additive: material.additive,
+                    occlusion: material.occlusion.and_then(|t| textures.get(t)).cloned(),
                 },
                 None => PartMaterial {
                     color: [0.8; 3],
@@ -299,6 +305,7 @@ impl MapScene {
                     overlay: false,
                     translucent: None,
                     additive: false,
+                    occlusion: None,
                 },
             };
         // Matériaux à deux couches : les deux couleurs rendues compatibles
@@ -393,10 +400,24 @@ impl MapScene {
             .iter()
             .filter(|(look, _)| sheets[*look])
             .count();
+        let lights = scene
+            .lights
+            .iter()
+            .map(|light| client_render::MapLight {
+                position: light.position + Vec3::new(0.0, offset, 0.0),
+                rotation: light.rotation,
+                radiance: light.radiance,
+                cone: light.cone,
+                projected: light.projected,
+                projection: light.projection.and_then(|t| textures.get(t)).cloned(),
+            })
+            .collect::<Vec<_>>()
+            .into();
         Self {
             labels,
             hidden_sheets,
             offset,
+            lights,
             instances: scene
                 .instances
                 .into_iter()
@@ -435,6 +456,7 @@ impl HeroModel {
                     overlay: false,
                     translucent: None,
                     additive: false,
+                    occlusion: None,
                 })
                 .collect()
         });
@@ -591,6 +613,12 @@ fn build_scene(
         .map_or_else(|| Arc::new(Vec::new()), |map| map.instances.clone());
     if !Arc::ptr_eq(&map_instances, &scene.fixed) {
         scene.fixed = map_instances;
+    }
+    let map_lights = map
+        .as_ref()
+        .map_or_else(|| Arc::new(Vec::new()), |map| map.lights.clone());
+    if !Arc::ptr_eq(&map_lights, &scene.lights) {
+        scene.lights = map_lights;
     }
     // Le joueur local n'est piloté que dans le bac à sable (entrées présentes).
     let local = sandbox.as_ref().map(|input| (&game.local, input));
@@ -888,6 +916,7 @@ mod pick_tests {
                 tint: None,
                 shader: Some(0x21),
                 volume,
+                occlusion: None,
             }],
             instances: vec![
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),

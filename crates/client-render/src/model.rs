@@ -19,16 +19,17 @@ use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
-    BlendState, Buffer, BufferBindingType, BufferDescriptor, BufferInitDescriptor, BufferUsages,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
-    DepthStencilState, Extent3d, Face, FragmentState, IndexFormat, LoadOp, MultisampleState,
-    Operations, PipelineCache, PrimitiveState, RenderPassDepthStencilAttachment,
-    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, ShaderStages,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension, VertexAttribute, VertexFormat, VertexState,
-    VertexStepMode,
+    AddressMode, BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor,
+    BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    CompareFunction, DepthBiasState, DepthStencilState, Extent3d, Face, FilterMode, FragmentState,
+    IndexFormat, LoadOp, MultisampleState, Operations, Origin3d, PipelineCache, PrimitiveState,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, StoreOp, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexAttribute,
+    VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{Msaa, ViewTarget};
@@ -36,16 +37,33 @@ use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSy
 use bevy::shader::Shader;
 use client_assets::model::{ModelMesh, Vertex};
 use client_assets::texture::TextureData;
-use client_shaders::{MODEL, Stage, model};
+use client_shaders::{MODEL, SHADOW, Stage, model, shadow};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
 
+use crate::lighting::{self, Lighting, MapLight};
 use crate::textures::{self, TextureArrays};
 
 const _: () = assert!(model::frame::GROUP == 0);
 const _: () = assert!(model::base_colors::GROUP == 1 && model::base_color_sampler::GROUP == 1);
+// Les tableaux d'occlusion ont la même forme que ceux de couleur (même
+// disposition de groupe, liaisons 0 et 1).
+const _: () = assert!(
+    model::occlusions::GROUP == 2
+        && model::occlusions::BINDING == model::base_colors::BINDING
+        && model::occlusion_sampler::BINDING == model::base_color_sampler::BINDING
+);
+const _: () = assert!(
+    model::projections::GROUP == 0
+        && model::projection_sampler::GROUP == 0
+        && model::shadow_map::GROUP == 0
+        && model::shadow_sampler::GROUP == 0
+        && shadow::sun::GROUP == 0
+);
 
 /// Format du tampon de profondeur de la passe.
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// Format de la carte d'ombre.
+const SHADOW_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
 /// Matériau d'une partie de maillage.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +95,9 @@ pub struct PartMaterial {
     /// éclairée, s'ajoute à ce qu'il y a derrière. Dessinée avec les
     /// couches superposées, sans tri.
     pub additive: bool,
+    /// Occlusion ambiante (canal rouge), lue avec les mêmes coordonnées que
+    /// `base_color` ; assombrit l'ambiance. Ignorée sans `base_color`.
+    pub occlusion: Option<Arc<TextureData>>,
 }
 
 /// Un modèle placé dans la scène.
@@ -111,6 +132,9 @@ pub struct ModelScene {
     pub fixed: Arc<Vec<ModelInstance>>,
     /// Instances mobiles (héros, entités) : rangées à chaque image.
     pub instances: Vec<ModelInstance>,
+    /// Lumières de la carte ; leurs textures de projection sont rangées
+    /// une fois tant que l'`Arc` ne change pas.
+    pub lights: Arc<Vec<MapLight>>,
 }
 
 impl ModelScene {
@@ -198,15 +222,20 @@ impl Default for DecalLift {
 }
 
 #[derive(Resource, Clone)]
-struct ModelShader(Handle<Shader>);
+struct ModelShader {
+    model: Handle<Shader>,
+    shadow: Handle<Shader>,
+}
 
-pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
+pub(crate) fn build(app: &mut App, shader: Handle<Shader>, shadow: Handle<Shader>) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
         .init_resource::<RenderStatsLog>()
         .init_resource::<DecalLift>()
         .init_resource::<TranslucentOpacity>()
+        .init_resource::<Lighting>()
         .add_plugins((
+            ExtractResourcePlugin::<Lighting>::default(),
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalLift>::default(),
@@ -218,7 +247,10 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>) {
         return;
     };
     render_app
-        .insert_resource(ModelShader(shader))
+        .insert_resource(ModelShader {
+            model: shader,
+            shadow,
+        })
         .allow_ambiguous_resource::<SpecializedRenderPipelines<ModelPipeline>>()
         .init_gpu_resource::<SpecializedRenderPipelines<ModelPipeline>>()
         .add_systems(RenderStartup, (init_model_pipeline, forget_model_views))
@@ -250,6 +282,30 @@ struct ModelPipeline {
     meshes: HashMap<usize, GpuMesh>,
     /// Textures de couleur de la scène, rangées en tableaux.
     textures: Option<TextureArrays>,
+    /// Textures d'occlusion de la scène, rangées de même (groupe 2).
+    occlusions: Option<TextureArrays>,
+    /// Textures d'occlusion de la carte.
+    fixed_occlusions: HashMap<usize, Arc<TextureData>>,
+    /// Textures de projection des lumières de la carte.
+    projections: Option<Projections>,
+    /// Carte d'ombre du soleil (ou une carte vide d'un texel sans ombre).
+    shadow: ShadowTarget,
+    shadow_sampler: Sampler,
+    shadow_layout: BindGroupLayoutDescriptor,
+    shadow_shader: Handle<Shader>,
+    shadow_uniform: Buffer,
+    shadow_bind_group: Option<BindGroup>,
+    /// Vue-projection du soleil à cette image (ombre active).
+    shadow_matrix: Option<Mat4>,
+    /// Instances qui projettent une ombre, et leurs lots (maillage, partie).
+    casters: Option<Buffer>,
+    caster_batches: Vec<(usize, usize, std::ops::Range<u32>)>,
+    caster_bytes: Vec<u8>,
+    /// Pipeline de la carte d'ombre (profondeur seule), créé au premier
+    /// besoin.
+    shadow_pipeline: Option<CachedRenderPipelineId>,
+    /// Groupe 0 à refaire (textures de projection ou carte d'ombre changées).
+    frame_stale: bool,
     instances: Option<Buffer>,
     /// Lots de la frame, triés par tableau de textures.
     batches: Vec<Batch>,
@@ -269,11 +325,28 @@ struct ModelPipeline {
     stats_started: Option<std::time::Instant>,
 }
 
-/// Un appel de dessin : une partie d'un maillage, ses instances, et le
-/// tableau où elles lisent leur texture.
+/// Textures de projection des lumières, dans un seul tableau.
+struct Projections {
+    /// Adresse du vecteur de lumières rangé.
+    lights: usize,
+    _texture: bevy::render::render_resource::Texture,
+    view: TextureView,
+    /// Couche de chaque lumière (`None` : sans texture utilisable).
+    layers: Vec<Option<u32>>,
+}
+
+/// Carte d'ombre : la cible de profondeur et sa vue pour la lecture.
+struct ShadowTarget {
+    resolution: u32,
+    view: TextureView,
+}
+
+/// Un appel de dessin : une partie d'un maillage, ses instances, et les
+/// tableaux où elles lisent leurs textures de couleur et d'occlusion.
 struct Batch {
     overlay: bool,
     array: usize,
+    occlusion: usize,
     mesh: usize,
     part: usize,
     instances: std::ops::Range<u32>,
@@ -289,8 +362,9 @@ struct GpuMesh {
 }
 
 /// Taille d'une instance : une matrice 4×4 de `f32`, la couleur (rgb) et la
-/// couche de texture (a), puis les options (seuil de découpe, 3 réservés).
-const INSTANCE_SIZE: u64 = 96;
+/// couche de texture (a), les options (découpe, opacité, seconde couche,
+/// sortie), puis l'éclairage (couche d'occlusion, 3 réservés).
+const INSTANCE_SIZE: u64 = 112;
 /// Flottants par instance.
 const INSTANCE_FLOATS: usize = INSTANCE_SIZE as usize / 4;
 /// Seuil de découpe des parties `cutout`.
@@ -323,9 +397,56 @@ fn init_model_pipeline(
 ) {
     let layout = BindGroupLayoutDescriptor::new(
         "model_frame",
+        &[
+            BindGroupLayoutEntry {
+                binding: model::frame::BINDING,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: model::projections::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: model::projection_sampler::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: model::shadow_map::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Depth,
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: model::shadow_sampler::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                count: None,
+            },
+        ],
+    );
+    let shadow_layout = BindGroupLayoutDescriptor::new(
+        "model_shadow",
         &[BindGroupLayoutEntry {
-            binding: model::frame::BINDING,
-            visibility: ShaderStages::VERTEX_FRAGMENT,
+            binding: shadow::sun::BINDING,
+            visibility: ShaderStages::VERTEX,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -361,15 +482,46 @@ fn init_model_pipeline(
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let shadow_uniform = device.create_buffer(&BufferDescriptor {
+        label: Some("model_shadow"),
+        size: shadow::ShadowParams::SIZE as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(ModelPipeline {
         layout,
         textures_layout,
-        shader: shader.0.clone(),
+        shader: shader.model.clone(),
         uniform,
         sampler: textures::sampler(&device),
         bind_group: None,
         meshes: HashMap::new(),
         textures: None,
+        occlusions: None,
+        fixed_occlusions: HashMap::new(),
+        projections: None,
+        shadow: shadow_target(&device, None),
+        shadow_sampler: device.create_sampler(&SamplerDescriptor {
+            label: Some("model_shadow"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            // Profondeur du soleil croissante en s'éloignant de lui : un
+            // point est éclairé si rien n'est plus près du soleil.
+            compare: Some(CompareFunction::LessEqual),
+            ..Default::default()
+        }),
+        shadow_layout,
+        shadow_shader: shader.shadow.clone(),
+        shadow_uniform,
+        shadow_bind_group: None,
+        shadow_matrix: None,
+        casters: None,
+        caster_batches: Vec::new(),
+        caster_bytes: Vec::new(),
+        shadow_pipeline: None,
+        frame_stale: true,
         instances: None,
         fixed: None,
         fixed_textures: HashMap::new(),
@@ -407,7 +559,12 @@ impl SpecializedRenderPipeline for ModelPipeline {
         };
         RenderPipelineDescriptor {
             label: Some("model".into()),
-            layout: vec![self.layout.clone(), self.textures_layout.clone()],
+            // Groupe 2 (occlusion) : même forme que le groupe 1 (couleur).
+            layout: vec![
+                self.layout.clone(),
+                self.textures_layout.clone(),
+                self.textures_layout.clone(),
+            ],
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some(vertex.name.into()),
@@ -426,12 +583,17 @@ impl SpecializedRenderPipeline for ModelPipeline {
                     VertexBufferLayout {
                         array_stride: INSTANCE_SIZE,
                         step_mode: VertexStepMode::Instance,
-                        // Matrice (4 colonnes), matériau (rgb + couche), options.
-                        attributes: (0..6)
+                        // Matrice (4 colonnes), matériau (rgb + couche),
+                        // options, éclairage.
+                        attributes: (0..7)
                             .map(|column| VertexAttribute {
                                 format: VertexFormat::Float32x4,
                                 offset: u64::from(column) * 16,
-                                shader_location: if column < 5 { 4 + column } else { 10 },
+                                shader_location: match column {
+                                    0..5 => 4 + column,
+                                    5 => 10,
+                                    _ => 11,
+                                },
                             })
                             .collect(),
                     },
@@ -487,6 +649,192 @@ impl SpecializedRenderPipeline for ModelPipeline {
     }
 }
 
+/// Pipeline de la carte d'ombre : profondeur seule, mêmes tampons que la
+/// passe des modèles.
+fn shadow_pipeline_descriptor(pipeline: &ModelPipeline) -> RenderPipelineDescriptor {
+    let vertex = SHADOW
+        .entry_point(Stage::Vertex)
+        .expect("shadow.slang : point d'entrée vertex");
+    RenderPipelineDescriptor {
+        label: Some("model_shadow".into()),
+        layout: vec![pipeline.shadow_layout.clone()],
+        vertex: VertexState {
+            shader: pipeline.shadow_shader.clone(),
+            entry_point: Some(vertex.name.into()),
+            buffers: vec![
+                VertexBufferLayout {
+                    array_stride: Vertex::SIZE as u64,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: vec![VertexAttribute {
+                        format: VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                },
+                VertexBufferLayout {
+                    array_stride: INSTANCE_SIZE,
+                    step_mode: VertexStepMode::Instance,
+                    attributes: (0..4)
+                        .map(|column| VertexAttribute {
+                            format: VertexFormat::Float32x4,
+                            offset: u64::from(column) * 16,
+                            shader_location: 4 + column,
+                        })
+                        .collect(),
+                },
+            ],
+            ..default()
+        },
+        fragment: None,
+        primitive: PrimitiveState {
+            // Les deux faces : les surfaces d'une seule face (feuillages,
+            // toiles) projettent aussi leur ombre.
+            cull_mode: None,
+            ..default()
+        },
+        depth_stencil: Some(DepthStencilState {
+            format: SHADOW_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::LessEqual),
+            stencil: default(),
+            // Contre l'acné d'ombre, avec le décalage le long de la normale
+            // du shader. Choisi à l'œil.
+            bias: DepthBiasState {
+                constant: 2,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        }),
+        multisample: MultisampleState::default(),
+        ..default()
+    }
+}
+
+/// Carte d'ombre de `resolution` texels de côté, ou d'un texel (aucune
+/// ombre : le shader ne la lit pas).
+fn shadow_target(device: &RenderDevice, resolution: Option<u32>) -> ShadowTarget {
+    let size = resolution.unwrap_or(1);
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("model_shadow"),
+        size: Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: SHADOW_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    ShadowTarget {
+        resolution: resolution.unwrap_or(0),
+        view: texture.create_view(&TextureViewDescriptor::default()),
+    }
+}
+
+/// Range les textures de projection des lumières dans un seul tableau
+/// (RGBA8 sRGB, une couche par texture, sans mipmaps : elles sont vues de
+/// près dans le cône). Celles d'une autre taille que la première sont
+/// écartées (signalées).
+fn build_projections(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    lights: &Arc<Vec<MapLight>>,
+) -> Projections {
+    let mut layers = Vec::with_capacity(lights.len());
+    let mut images: Vec<Vec<u8>> = Vec::new();
+    let mut known: HashMap<usize, u32> = HashMap::new();
+    let mut size = None;
+    let mut skipped = 0;
+    for light in lights.iter() {
+        let layer = light.projection.as_ref().and_then(|texture| {
+            if let Some(layer) = known.get(&textures::key(texture)) {
+                return Some(*layer);
+            }
+            let rgba = texture.decompressed();
+            let extent = (rgba.width, rgba.height);
+            if *size.get_or_insert(extent) != extent {
+                skipped += 1;
+                return None;
+            }
+            images.push(rgba.level(0).to_vec());
+            let layer = images.len() as u32 - 1;
+            known.insert(textures::key(texture), layer);
+            Some(layer)
+        });
+        layers.push(layer);
+    }
+    let (width, height) = size.unwrap_or((1, 1));
+    if images.is_empty() {
+        images.push(vec![255; 4]);
+    }
+    // Au moins 2 couches : sous GL, une seule couche ferait une texture 2D.
+    let count = (images.len() as u32).max(2);
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("model_projections"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: count,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8UnormSrgb,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (layer, pixels) in images.iter().enumerate() {
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer as u32,
+                },
+                aspect: TextureAspect::All,
+            },
+            pixels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    let projected = layers.iter().filter(|l| l.is_some()).count();
+    if projected > 0 || skipped > 0 {
+        info!(
+            "lumières : {} avec texture de projection ({} texture(s)){}",
+            projected,
+            known.len(),
+            if skipped > 0 {
+                format!(", {skipped} écartée(s) (autre taille)")
+            } else {
+                String::new()
+            }
+        );
+    }
+    Projections {
+        lights: Arc::as_ptr(lights) as usize,
+        view: texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        }),
+        _texture: texture,
+        layers,
+    }
+}
+
 /// Fiche d'une instance pour une partie, et sa sphère englobante (pour le
 /// tri par champ de vision et la distance des surfaces translucides).
 #[derive(Clone, Copy)]
@@ -496,9 +844,10 @@ struct Entry {
     radius: f32,
 }
 
-/// Clé d'un lot : (passe, tableau, maillage, partie). Passes : 0 opaque,
-/// 1 couches superposées, décalques et additifs, 2 translucides.
-type GroupKey = (u8, usize, usize, usize);
+/// Clé d'un lot : (passe, tableau de couleur, tableau d'occlusion,
+/// maillage, partie). Passes : 0 opaque, 1 couches superposées, décalques
+/// et additifs, 2 translucides.
+type GroupKey = (u8, usize, usize, usize, usize);
 
 /// Instances rangées par lot.
 #[derive(Default)]
@@ -587,6 +936,7 @@ impl Frustum {
 fn group(
     instances: &[ModelInstance],
     arrays: &TextureArrays,
+    occlusions: &TextureArrays,
     opacity: Option<f32>,
     groups: &mut Groups,
 ) {
@@ -608,6 +958,13 @@ fn group(
                 .map_or(arrays.white, |texture| arrays.slot(texture));
             record[16..19].copy_from_slice(&color);
             record[19] = slot.layer as f32;
+            // Occlusion : lue avec les coordonnées de la couleur, donc
+            // seulement avec elle ; sinon la couche blanche.
+            let occlusion = material
+                .filter(|m| m.base_color.is_some())
+                .and_then(|m| m.occlusion.as_ref())
+                .map_or(occlusions.white, |texture| occlusions.slot(texture));
+            record[24] = occlusion.layer as f32;
             record[20] = if material.is_some_and(|m| m.cutout) {
                 CUTOFF
             } else {
@@ -649,7 +1006,13 @@ fn group(
                 center,
                 radius,
             };
-            let key = (pass, slot.array, mesh_key(&instance.mesh), part);
+            let key = (
+                pass,
+                slot.array,
+                occlusion.array,
+                mesh_key(&instance.mesh),
+                part,
+            );
             if pass == 2 {
                 groups.translucent.push((key, entry));
             } else {
@@ -676,6 +1039,7 @@ fn upload_scene(
     camera: &ModelCamera,
     aspect: f32,
     opacity: Option<f32>,
+    lighting: &Lighting,
 ) {
     let started = std::time::Instant::now();
     let fixed_key = Arc::as_ptr(&scene.fixed) as *const () as usize;
@@ -736,10 +1100,51 @@ fn upload_scene(
             }
         }
     };
+    let occluded = |instances: &mut dyn Iterator<Item = &ModelInstance>,
+                    used: &mut HashMap<usize, Arc<TextureData>>| {
+        for instance in instances {
+            for material in instance.materials.iter().flat_map(|m| m.iter()) {
+                if let Some(texture) = &material.occlusion {
+                    used.entry(textures::key(texture))
+                        .or_insert_with(|| texture.clone());
+                }
+            }
+        }
+    };
     if fixed_changed {
         let mut fixed_textures = HashMap::new();
         textured(&mut scene.fixed.iter(), &mut fixed_textures);
         pipeline.fixed_textures = fixed_textures;
+        let mut fixed_occlusions = HashMap::new();
+        occluded(&mut scene.fixed.iter(), &mut fixed_occlusions);
+        pipeline.fixed_occlusions = fixed_occlusions;
+    }
+    let mut used_occlusions: HashMap<usize, Arc<TextureData>> = pipeline
+        .fixed_occlusions
+        .iter()
+        .map(|(k, v)| (*k, v.clone()))
+        .collect();
+    occluded(&mut scene.instances.iter(), &mut used_occlusions);
+    let mut occlusion_signature: Vec<usize> = used_occlusions.keys().copied().collect();
+    occlusion_signature.sort_unstable();
+    if pipeline
+        .occlusions
+        .as_ref()
+        .is_none_or(|arrays| !arrays.covers(&occlusion_signature))
+    {
+        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
+        let arrays = TextureArrays::build(
+            device,
+            queue,
+            &layout,
+            &pipeline.sampler,
+            used_occlusions.into_values().collect(),
+        );
+        if !occlusion_signature.is_empty() {
+            info!("occlusion ambiante : {}", arrays.summary);
+        }
+        pipeline.occlusions = Some(arrays);
+        pipeline.texture_generation += 1;
     }
     used.extend(pipeline.fixed_textures.iter().map(|(k, v)| (*k, v.clone())));
     textured(&mut scene.instances.iter(), &mut used);
@@ -763,6 +1168,7 @@ fn upload_scene(
         pipeline.texture_generation += 1;
     }
     let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
+    let occlusions = pipeline.occlusions.as_ref().expect("tableaux d'occlusion");
 
     // Lots de la carte, rangés de nouveau seulement si nécessaire.
     if pipeline.fixed.as_ref().is_none_or(|cache| {
@@ -771,7 +1177,7 @@ fn upload_scene(
             || cache.opacity != opacity
     }) {
         let mut groups = Groups::default();
-        group(&scene.fixed, arrays, opacity, &mut groups);
+        group(&scene.fixed, arrays, occlusions, opacity, &mut groups);
         pipeline.fixed = Some(FixedCache {
             scene: fixed_key,
             textures: pipeline.texture_generation,
@@ -781,7 +1187,7 @@ fn upload_scene(
         pipeline.stats.rebuilds += 1;
     }
     let mut mobile = Groups::default();
-    group(&scene.instances, arrays, opacity, &mut mobile);
+    group(&scene.instances, arrays, occlusions, opacity, &mut mobile);
     let fixed = &pipeline.fixed.as_ref().expect("lots de la carte").groups;
 
     // Ce que la caméra peut voir.
@@ -815,10 +1221,11 @@ fn upload_scene(
                 next += 1;
             }
             if next > start {
-                let (pass, array, mesh, part) = key;
+                let (pass, array, occlusion, mesh, part) = key;
                 batches.push(Batch {
                     overlay: pass > 0,
                     array,
+                    occlusion,
                     mesh,
                     part,
                     instances: start..next,
@@ -851,6 +1258,80 @@ fn upload_scene(
         push(*key, &mut std::iter::once(entry), &mut bytes);
     }
     pipeline.batches = batches;
+
+    // Ombre du soleil : surfaces opaques dans la zone de la carte d'ombre,
+    // qu'elles soient vues ou non (une ombre vient souvent de hors champ).
+    let resolution = lighting.sun.and(lighting.shadows.resolution());
+    pipeline.shadow_matrix = None;
+    let mut caster_batches = Vec::new();
+    let mut caster_bytes = Vec::new();
+    if let (Some(sun), Some(resolution)) = (lighting.sun, resolution) {
+        let forward = (camera.target - camera.eye).normalize_or(Vec3::NEG_Z);
+        let focus = camera.eye + forward * (lighting::SHADOW_EXTENT * 0.5);
+        let matrix = lighting::shadow_view_projection(focus, sun.direction(), resolution);
+        pipeline.shadow_matrix = Some(matrix);
+        let mut by_part: BTreeMap<(usize, usize), Vec<&Entry>> = BTreeMap::new();
+        for (key, entries) in fixed.batches.iter().chain(&mobile.batches) {
+            if key.0 != 0 {
+                continue;
+            }
+            by_part.entry((key.3, key.4)).or_default().extend(
+                entries
+                    .iter()
+                    .filter(|e| lighting::in_shadow_box(&matrix, e.center, e.radius)),
+            );
+        }
+        let mut next = 0u32;
+        for ((mesh, part), entries) in by_part {
+            let start = next;
+            for entry in entries {
+                for value in &entry.record[..16] {
+                    caster_bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                // Le reste de la fiche ne sert pas à l'ombre.
+                caster_bytes.resize(caster_bytes.len() + (INSTANCE_FLOATS - 16) * 4, 0);
+                next += 1;
+            }
+            if next > start {
+                caster_batches.push((mesh, part, start..next));
+            }
+        }
+    }
+    pipeline.caster_batches = caster_batches;
+    if !caster_bytes.is_empty() && caster_bytes != pipeline.caster_bytes {
+        let needed = caster_bytes.len() as u64;
+        if pipeline
+            .casters
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() < needed)
+        {
+            pipeline.casters = Some(device.create_buffer(&BufferDescriptor {
+                label: Some("model_shadow_casters"),
+                size: needed.next_power_of_two().max(INSTANCE_SIZE * 16),
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &pipeline.casters {
+            queue.write_buffer(buffer, 0, &caster_bytes);
+        }
+        pipeline.caster_bytes = caster_bytes;
+    }
+    if pipeline.shadow.resolution != resolution.unwrap_or(0) {
+        pipeline.shadow = shadow_target(device, resolution);
+        pipeline.frame_stale = true;
+    }
+
+    // Textures de projection : rangées quand les lumières changent.
+    let lights_key = Arc::as_ptr(&scene.lights) as usize;
+    if pipeline
+        .projections
+        .as_ref()
+        .is_none_or(|p| p.lights != lights_key)
+    {
+        pipeline.projections = Some(build_projections(device, queue, &scene.lights));
+        pipeline.frame_stale = true;
+    }
 
     let stats = &mut pipeline.stats;
     stats.instances = count;
@@ -891,10 +1372,11 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
-    (camera, opacity, log): (
+    (camera, opacity, log, lighting): (
         Res<ModelCamera>,
         Res<TranslucentOpacity>,
         Res<RenderStatsLog>,
+        Option<Res<Lighting>>,
     ),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
@@ -912,6 +1394,7 @@ fn prepare_model(
         &camera,
         aspect,
         opacity.0,
+        &lighting.map(|l| *l).unwrap_or_default(),
     );
     if log.0 {
         let now = std::time::Instant::now();
@@ -937,15 +1420,53 @@ fn prepare_model(
     if pipeline.batches.is_empty() {
         return;
     }
-    if pipeline.bind_group.is_none() {
+    if pipeline.bind_group.is_none() || pipeline.frame_stale {
+        let projections = &pipeline
+            .projections
+            .as_ref()
+            .expect("textures de projection")
+            .view;
         pipeline.bind_group = Some(device.create_bind_group(
             "model_frame",
             &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+            &[
+                BindGroupEntry {
+                    binding: model::frame::BINDING,
+                    resource: pipeline.uniform.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: model::projections::BINDING,
+                    resource: BindingResource::TextureView(projections),
+                },
+                BindGroupEntry {
+                    binding: model::projection_sampler::BINDING,
+                    resource: BindingResource::Sampler(&pipeline.sampler),
+                },
+                BindGroupEntry {
+                    binding: model::shadow_map::BINDING,
+                    resource: BindingResource::TextureView(&pipeline.shadow.view),
+                },
+                BindGroupEntry {
+                    binding: model::shadow_sampler::BINDING,
+                    resource: BindingResource::Sampler(&pipeline.shadow_sampler),
+                },
+            ],
+        ));
+        pipeline.frame_stale = false;
+    }
+    if pipeline.shadow_bind_group.is_none() {
+        pipeline.shadow_bind_group = Some(device.create_bind_group(
+            "model_shadow",
+            &pipeline_cache.get_bind_group_layout(&pipeline.shadow_layout),
             &[BindGroupEntry {
-                binding: model::frame::BINDING,
-                resource: pipeline.uniform.as_entire_binding(),
+                binding: shadow::sun::BINDING,
+                resource: pipeline.shadow_uniform.as_entire_binding(),
             }],
         ));
+    }
+    if pipeline.shadow_pipeline.is_none() && pipeline.shadow_matrix.is_some() {
+        let descriptor = shadow_pipeline_descriptor(&pipeline);
+        pipeline.shadow_pipeline = Some(pipeline_cache.queue_render_pipeline(descriptor));
     }
 
     for (entity, target, msaa, current) in &views {
@@ -989,12 +1510,14 @@ fn prepare_model(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "système de rendu Bevy")]
 fn draw_model(
     view: ViewQuery<(&ViewTarget, &ModelView)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
-    lift: Option<Res<DecalLift>>,
+    scene: Res<ModelScene>,
+    (lift, lighting): (Option<Res<DecalLift>>, Option<Res<Lighting>>),
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
@@ -1018,21 +1541,75 @@ fn draw_model(
 
     let size = model_view.depth_size;
     let view_projection = camera.view_projection(size.width as f32 / size.height.max(1) as f32);
-    let light = (camera.eye - camera.target).normalize_or(Vec3::Z) + Vec3::new(0.3, 0.8, 0.0);
-    let columns = view_projection.to_cols_array_2d();
-    let params = model::FrameParams {
-        view_proj_col0: columns[0],
-        view_proj_col1: columns[1],
-        view_proj_col2: columns[2],
-        view_proj_col3: columns[3],
-        light_direction: light.normalize().extend(0.0).to_array(),
-        light_color: [0.85, 0.82, 0.78, 0.35],
-        // w : avancée des décalques vers l'œil.
-        eye: camera
-            .eye
-            .extend(lift.map_or(DecalLift::default().0, |l| l.0))
-            .to_array(),
-    };
+    let lighting = lighting.map(|l| *l).unwrap_or_default();
+
+    // Ombre du soleil : dessinée avant la passe, si tout est prêt.
+    let mut shadowed = false;
+    if let (Some(matrix), Some(id), Some(casters), Some(shadow_group)) = (
+        pipeline.shadow_matrix,
+        pipeline.shadow_pipeline,
+        &pipeline.casters,
+        &pipeline.shadow_bind_group,
+    ) && let Some(shadow_pipeline) = pipeline_cache.get_render_pipeline(id)
+    {
+        let columns = matrix.to_cols_array_2d();
+        let params = shadow::ShadowParams {
+            view_proj_col0: columns[0],
+            view_proj_col1: columns[1],
+            view_proj_col2: columns[2],
+            view_proj_col3: columns[3],
+        };
+        queue.write_buffer(&pipeline.shadow_uniform, 0, &params.to_bytes());
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("model_shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &pipeline.shadow.view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        pass.set_pipeline(shadow_pipeline);
+        pass.set_bind_group(shadow::sun::GROUP, shadow_group, &[]);
+        let mut bound_mesh = None;
+        for (mesh, part, range) in &pipeline.caster_batches {
+            let Some(gpu) = pipeline.meshes.get(mesh) else {
+                continue;
+            };
+            let Some(indices) = gpu.parts.get(*part).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            if bound_mesh != Some(*mesh) {
+                pass.set_vertex_buffer(0, (*gpu.vertices).slice(..));
+                pass.set_index_buffer((*gpu.indices).slice(..), IndexFormat::Uint32);
+                bound_mesh = Some(*mesh);
+            }
+            let start = u64::from(range.start) * INSTANCE_SIZE;
+            let end = u64::from(range.end) * INSTANCE_SIZE;
+            pass.set_vertex_buffer(1, (**casters).slice(start..end));
+            pass.draw_indexed(indices.clone(), 0, 0..range.len() as u32);
+        }
+        shadowed = true;
+    }
+
+    let params = frame_params(
+        &camera,
+        view_projection,
+        &scene.lights,
+        pipeline.projections.as_ref().map(|p| p.layers.as_slice()),
+        &lighting,
+        pipeline.shadow_matrix.filter(|_| shadowed),
+        pipeline.shadow.resolution,
+        lift.map_or(DecalLift::default().0, |l| l.0),
+    );
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 
@@ -1056,7 +1633,11 @@ fn draw_model(
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-    let (mut bound_array, mut bound_mesh, mut overlays) = (None, None, false);
+    let (mut bound_array, mut bound_occlusion, mut bound_mesh, mut overlays) =
+        (None, None, None, false);
+    let Some(occlusions) = &pipeline.occlusions else {
+        return;
+    };
     for batch in &pipeline.batches {
         if batch.overlay && !overlays {
             pass.set_pipeline(overlay_pipeline);
@@ -1071,9 +1652,16 @@ fn draw_model(
         let Some(indices) = mesh.parts.get(batch.part).filter(|r| !r.is_empty()) else {
             continue;
         };
+        let Some(occlusion) = occlusions.bind_groups.get(batch.occlusion) else {
+            continue;
+        };
         if bound_array != Some(batch.array) {
             pass.set_bind_group(model::base_colors::GROUP, textures, &[]);
             bound_array = Some(batch.array);
+        }
+        if bound_occlusion != Some(batch.occlusion) {
+            pass.set_bind_group(model::occlusions::GROUP, occlusion, &[]);
+            bound_occlusion = Some(batch.occlusion);
         }
         if bound_mesh != Some(batch.mesh) {
             pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
@@ -1088,6 +1676,89 @@ fn draw_model(
         pass.set_vertex_buffer(1, (**instances).slice(start..end));
         pass.draw_indexed(indices.clone(), 0, 0..batch.instances.len() as u32);
     }
+}
+
+/// Paramètres de la passe pour une image : vue, soleil, ambiance,
+/// occlusion, ombre et lumières de la carte retenues pour cette vue.
+#[expect(clippy::too_many_arguments, reason = "tout ce qui fait l'image")]
+fn frame_params(
+    camera: &ModelCamera,
+    view_projection: Mat4,
+    lights: &[MapLight],
+    projection_layers: Option<&[Option<u32>]>,
+    lighting: &Lighting,
+    shadow: Option<Mat4>,
+    shadow_resolution: u32,
+    decal_lift: f32,
+) -> model::FrameParams {
+    let columns = view_projection.to_cols_array_2d();
+    // Sans soleil fixe : lumière liée à la caméra (visionneuse).
+    let toward_light = match lighting.sun {
+        Some(sun) => sun.direction(),
+        None => ((camera.eye - camera.target).normalize_or(Vec3::Z) + Vec3::new(0.3, 0.8, 0.0))
+            .normalize(),
+    };
+    let [r, g, b] = lighting::SUN_COLOR;
+    let mut params = model::FrameParams {
+        view_proj_col0: columns[0],
+        view_proj_col1: columns[1],
+        view_proj_col2: columns[2],
+        view_proj_col3: columns[3],
+        light_direction: toward_light
+            .extend(if shadow.is_some() { 1.0 } else { 0.0 })
+            .to_array(),
+        light_color: [r, g, b, lighting::AMBIENT],
+        // w : avancée des décalques vers l'œil.
+        eye: camera.eye.extend(decal_lift).to_array(),
+        ..Default::default()
+    };
+    if let Some(matrix) = shadow {
+        let columns = matrix.to_cols_array_2d();
+        params.shadow_col0 = columns[0];
+        params.shadow_col1 = columns[1];
+        params.shadow_col2 = columns[2];
+        params.shadow_col3 = columns[3];
+    }
+    let frustum = Frustum::new(view_projection, camera.eye, camera.target - camera.eye);
+    let selected = lighting::select_lights(lights, lighting, camera.eye, |c, r| frustum.sees(c, r));
+    let scale = lighting.light_scale.max(0.0);
+    for (slot, &index) in selected.iter().take(lighting::MAX_LIGHTS).enumerate() {
+        let light = &lights[index];
+        let range = light.range(lighting.light_scale);
+        params.light_positions[slot] = light.position.extend(1.0 / (range * range)).to_array();
+        let layer = projection_layers
+            .and_then(|layers| layers.get(index).copied().flatten())
+            .filter(|_| light.cone.is_some());
+        let [r, g, b] = light.radiance;
+        params.light_colors[slot] = [
+            r * scale,
+            g * scale,
+            b * scale,
+            layer.map_or(0.0, |l| l as f32 + 1.0),
+        ];
+        if let Some(half) = light.cone {
+            let half = half.clamp(1e-3, 1.5);
+            params.light_forwards[slot] = light.forward().extend(1.0 / half.tan()).to_array();
+            params.light_ups[slot] = light.up().extend(half.cos()).to_array();
+        }
+    }
+    // Texel de la carte d'ombre (en coordonnées 0..1) ; décalage le long
+    // de la normale : un texel et demi dans le monde.
+    let (texel, normal_offset) = if shadow_resolution > 0 {
+        (
+            1.0 / shadow_resolution as f32,
+            1.5 * 2.0 * lighting::SHADOW_EXTENT / shadow_resolution as f32,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    params.settings = [
+        if lighting.occlusion { 1.0 } else { 0.0 },
+        selected.len().min(lighting::MAX_LIGHTS) as f32,
+        texel,
+        normal_offset,
+    ];
+    params
 }
 
 #[cfg(test)]

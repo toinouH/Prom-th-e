@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bevy::camera::RenderTarget;
-use bevy::math::{Mat4, Vec3};
+use bevy::math::{Mat4, Quat, Vec3};
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::render_resource::{TextureFormat, TextureUsages, WgpuFeatures};
@@ -22,7 +22,10 @@ use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::winit::WinitPlugin;
 use client_assets::model::{MeshPart, ModelMesh, Vertex, load_glb};
 use client_assets::texture::{Format, TextureData, testing::solid_dds};
-use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial, PrometheeRenderPlugin};
+use client_render::{
+    Lighting, LightingLevel, MapLight, ModelCamera, ModelInstance, ModelScene, PartMaterial,
+    PrometheeRenderPlugin, ShadowQuality, Sun,
+};
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
 const WARMUP_FRAMES: u32 = 5;
@@ -55,6 +58,17 @@ fn render_without(
     camera: ModelCamera,
     dump: &str,
     disabled: WgpuFeatures,
+) -> Option<Vec<[u8; 4]>> {
+    render_with(scene, camera, dump, disabled, Lighting::default())
+}
+
+/// Comme [`render_without`], avec des réglages d'éclairage.
+fn render_with(
+    scene: ModelScene,
+    camera: ModelCamera,
+    dump: &str,
+    disabled: WgpuFeatures,
+    lighting: Lighting,
 ) -> Option<Vec<[u8; 4]>> {
     // Un rendu à la fois dans ce processus : llvmpipe (Mesa 26) plante
     // parfois quand plusieurs applications Bevy rendent en même temps.
@@ -96,6 +110,7 @@ fn render_without(
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(scene)
     .insert_resource(camera)
+    .insert_resource(lighting)
     .insert_resource(captured.clone())
     .add_systems(Startup, setup);
     app.finish();
@@ -247,6 +262,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     overlay: false,
                     translucent: None,
                     additive: false,
+                    occlusion: None,
                 }])),
             })
             .collect(),
@@ -310,6 +326,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             overlay,
             translucent: None,
             additive: false,
+            occlusion: None,
         }]))
     };
     let solid = Arc::new(textured_quad());
@@ -378,6 +395,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
             overlay: false,
             translucent: None,
             additive: false,
+            occlusion: None,
         }]))
     };
     let quad = Arc::new(textured_quad());
@@ -454,6 +472,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             overlay: false,
             translucent: None,
             additive: false,
+            occlusion: None,
         }])),
     };
     // Les deux autres textures sont dans la scène (même tableau) mais
@@ -513,6 +532,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
             overlay: false,
             translucent: None,
             additive: false,
+            occlusion: None,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -529,6 +549,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
             instance(solid([0, 0, 255]), at(0.0, 20.0, 4.0)),
         ]),
         instances: vec![instance(solid([0, 255, 0]), at(1.0, 0.0, 1.0))],
+        ..ModelScene::default()
     };
     let camera = ModelCamera {
         eye: Vec3::new(0.0, 0.0, 6.0),
@@ -572,6 +593,7 @@ fn bevy_pass_blends_glass_and_adds_glows() {
             overlay: false,
             translucent,
             additive,
+            occlusion: None,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -654,6 +676,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
                 overlay: false,
                 translucent: None,
                 additive: false,
+                occlusion: None,
             }])),
         }],
         ..ModelScene::default()
@@ -713,6 +736,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             overlay: false,
             translucent: None,
             additive: false,
+            occlusion: None,
         }])),
     };
     let scene = ModelScene {
@@ -793,6 +817,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
             overlay: false,
             translucent: None,
             additive: false,
+            occlusion: None,
         }])),
     };
     let scene = ModelScene {
@@ -864,6 +889,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
             overlay: false,
             translucent: None,
             additive: false,
+            occlusion: None,
         }])),
     };
     let scene = ModelScene {
@@ -896,6 +922,201 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
     assert!(
         edge[0] > 2 * edge[1].max(edge[2]),
         "sol rouge autour : {edge:?}"
+    );
+}
+
+/// Carré gris (`shade` : 1 blanc) de `scale` mètres, tourné vers le haut
+/// (+Y), à `at`.
+fn floor(
+    mesh: &Arc<ModelMesh>,
+    at: Vec3,
+    scale: f32,
+    shade: f32,
+    occlusion: Option<[u8; 3]>,
+) -> ModelInstance {
+    let white =
+        Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 8, [255; 3])).unwrap());
+    ModelInstance {
+        mesh: mesh.clone(),
+        transform: Mat4::from_translation(at)
+            * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::splat(scale)),
+        materials: Some(Arc::from([PartMaterial {
+            color: [shade; 3],
+            base_color: Some(white),
+            cutout: false,
+            second_color: None,
+            hidden: false,
+            overlay: false,
+            translucent: None,
+            additive: false,
+            occlusion: occlusion.map(|rgb| {
+                Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8, 8, rgb)).unwrap())
+            }),
+        }])),
+    }
+}
+
+/// Caméra au-dessus de l'origine, regardant presque à la verticale :
+/// +X vers la droite de l'image.
+fn camera_above(height: f32) -> ModelCamera {
+    ModelCamera {
+        eye: Vec3::new(0.0, height, 0.05 * height),
+        target: Vec3::ZERO,
+        near: 0.1,
+        far: 100.0,
+        ..ModelCamera::default()
+    }
+}
+
+/// Colonne de l'image où tombe `x` (mètres) au sol, vu de `camera_above`.
+fn column(x: f32, height: f32) -> u32 {
+    let half = height * 20f32.to_radians().tan();
+    ((x / half * 0.5 + 0.5) * SIZE as f32).clamp(0.0, SIZE as f32 - 1.0) as u32
+}
+
+fn luminance(p: [u8; 4]) -> u32 {
+    u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])
+}
+
+/// Occlusion ambiante : un sol à occlusion noire est plus sombre que le
+/// même sans occlusion ; occlusion désactivée, ils sont pareils.
+#[test]
+fn bevy_pass_darkens_the_ambient_with_occlusion() {
+    let mesh = Arc::new(textured_quad());
+    let scene = || ModelScene {
+        instances: vec![
+            floor(&mesh, Vec3::new(-1.5, 0.0, 0.0), 2.5, 0.3, Some([0, 0, 0])),
+            floor(&mesh, Vec3::new(1.5, 0.0, 0.0), 2.5, 0.3, None),
+        ],
+        ..ModelScene::default()
+    };
+    let lit = |occlusion: bool, dump: &str| {
+        render_with(
+            scene(),
+            camera_above(8.0),
+            dump,
+            WgpuFeatures::empty(),
+            Lighting {
+                occlusion,
+                ..Lighting::default()
+            },
+        )
+    };
+    let Some(on) = lit(true, "occlusion-activee") else {
+        return;
+    };
+    let row = SIZE / 2;
+    let (left, right) = (
+        pixel(&on, column(-1.5, 8.0), row),
+        pixel(&on, column(1.5, 8.0), row),
+    );
+    eprintln!("occlusion activée : {left:?} / {right:?}");
+    assert!(
+        luminance(left) + 30 < luminance(right),
+        "l'occlusion noire assombrit : {left:?} / {right:?}"
+    );
+    let off = lit(false, "occlusion-desactivee").expect("adaptateur");
+    let (left, right) = (
+        pixel(&off, column(-1.5, 8.0), row),
+        pixel(&off, column(1.5, 8.0), row),
+    );
+    assert!(
+        luminance(left).abs_diff(luminance(right)) <= 6,
+        "occlusion désactivée : {left:?} / {right:?}"
+    );
+}
+
+/// Lumière de la carte : rouge, au-dessus de la gauche d'un grand sol ;
+/// la gauche rougit, la droite (hors de portée) non. Niveau bas : aucune.
+#[test]
+fn bevy_pass_lights_the_floor_near_map_lights() {
+    let mesh = Arc::new(textured_quad());
+    let scene = || ModelScene {
+        instances: vec![floor(&mesh, Vec3::ZERO, 12.0, 0.3, None)],
+        lights: Arc::new(vec![MapLight {
+            position: Vec3::new(-2.5, 0.8, 0.0),
+            rotation: Quat::IDENTITY,
+            radiance: [3.0, 0.0, 0.0],
+            cone: None,
+            projected: false,
+            projection: None,
+        }]),
+        ..ModelScene::default()
+    };
+    let lit = |level, dump: &str| {
+        render_with(
+            scene(),
+            camera_above(8.0),
+            dump,
+            WgpuFeatures::empty(),
+            Lighting {
+                level,
+                ..Lighting::default()
+            },
+        )
+    };
+    let Some(pixels) = lit(LightingLevel::Medium, "lumiere-carte") else {
+        return;
+    };
+    let row = SIZE / 2;
+    let (left, right) = (
+        pixel(&pixels, column(-2.5, 8.0), row),
+        pixel(&pixels, column(2.5, 8.0), row),
+    );
+    eprintln!("lumière : {left:?} / {right:?}");
+    assert!(
+        u32::from(left[0]) > u32::from(right[0]) + 40 && left[0] > left[1],
+        "sous la lumière rouge : {left:?} / loin : {right:?}"
+    );
+    let dark = lit(LightingLevel::Low, "lumiere-carte-basse").expect("adaptateur");
+    let (left, right) = (
+        pixel(&dark, column(-2.5, 8.0), row),
+        pixel(&dark, column(2.5, 8.0), row),
+    );
+    assert!(
+        luminance(left).abs_diff(luminance(right)) <= 6,
+        "niveau bas, pas de lumière de la carte : {left:?} / {right:?}"
+    );
+}
+
+/// Ombre du soleil : un carré à 2 m au-dessus d'un sol, soleil à 45° vers
+/// +X ; son ombre tombe 2 m vers -X, le sol en +X reste éclairé.
+#[test]
+fn bevy_pass_casts_sun_shadows() {
+    let mesh = Arc::new(textured_quad());
+    let scene = ModelScene {
+        fixed: Arc::new(vec![
+            floor(&mesh, Vec3::ZERO, 16.0, 1.0, None),
+            floor(&mesh, Vec3::new(0.0, 2.0, 0.0), 1.5, 1.0, None),
+        ]),
+        ..ModelScene::default()
+    };
+    let Some(pixels) = render_with(
+        scene,
+        camera_above(10.0),
+        "ombre-soleil",
+        WgpuFeatures::empty(),
+        Lighting {
+            sun: Some(Sun {
+                azimuth: 90.0,
+                elevation: 45.0,
+            }),
+            shadows: ShadowQuality::Low,
+            ..Lighting::default()
+        },
+    ) else {
+        return;
+    };
+    let row = SIZE / 2;
+    let (shadow, lit) = (
+        pixel(&pixels, column(-2.0, 10.0), row),
+        pixel(&pixels, column(2.5, 10.0), row),
+    );
+    eprintln!("ombre : {shadow:?} / éclairé : {lit:?}");
+    assert!(
+        luminance(shadow) + 60 < luminance(lit),
+        "ombre du carré : {shadow:?} / sol éclairé : {lit:?}"
     );
 }
 

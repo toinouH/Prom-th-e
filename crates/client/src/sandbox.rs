@@ -58,7 +58,10 @@ impl Plugin for SandboxPlugin {
             .init_resource::<CommandOutbox>()
             .init_resource::<Game>()
             .add_systems(Startup, enter_world)
-            .add_systems(Update, (inspect_map, tune_decals, tune_translucency))
+            .add_systems(
+                Update,
+                (inspect_map, tune_decals, tune_translucency, tune_lighting),
+            )
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
@@ -103,6 +106,74 @@ fn tune_translucency(
     let next = (opacity.0.unwrap_or(0.35) + step).clamp(0.05, 1.0);
     opacity.0 = Some(next);
     info!("surfaces translucides : opacité {next:.2} (F4 / F5)");
+}
+
+/// Réglages d'éclairage en jeu, écrits dans le journal :
+/// - F6 : occlusion ambiante activée ou non ;
+/// - F7 : niveau d'éclairage suivant ;
+/// - F8 / F9 : intensité des lumières de la carte ÷ ou × 1,25 ;
+/// - F10 : qualité des ombres suivante ;
+/// - [ / ] : soleil tourné de 15° (azimut), avec Maj : hauteur ± 5°.
+fn tune_lighting(keys: Res<ButtonInput<KeyCode>>, mut lighting: ResMut<client_render::Lighting>) {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    if keys.just_pressed(KeyCode::F6) {
+        lighting.occlusion = !lighting.occlusion;
+        info!(
+            "occlusion ambiante : {} (F6)",
+            if lighting.occlusion {
+                "activée"
+            } else {
+                "désactivée"
+            }
+        );
+    }
+    if keys.just_pressed(KeyCode::F7) {
+        lighting.level = lighting.level.next();
+        info!(
+            "éclairage : {} ({} lumière(s) de la carte au plus) (F7)",
+            lighting.level.name(),
+            lighting.level.max_lights()
+        );
+    }
+    let scale = match (
+        keys.just_pressed(KeyCode::F8),
+        keys.just_pressed(KeyCode::F9),
+    ) {
+        (true, false) => Some(1.0 / 1.25),
+        (false, true) => Some(1.25),
+        _ => None,
+    };
+    if let Some(factor) = scale {
+        lighting.light_scale = (lighting.light_scale * factor).clamp(0.01, 100.0);
+        info!(
+            "lumières de la carte : intensité × {:.2} (F8 / F9)",
+            lighting.light_scale
+        );
+    }
+    if keys.just_pressed(KeyCode::F10) {
+        lighting.shadows = lighting.shadows.next();
+        info!("ombres du soleil : {} (F10)", lighting.shadows.name());
+    }
+    let turn = match (
+        keys.just_pressed(KeyCode::BracketLeft),
+        keys.just_pressed(KeyCode::BracketRight),
+    ) {
+        (true, false) => -1.0,
+        (false, true) => 1.0,
+        _ => return,
+    };
+    let Some(sun) = lighting.sun.as_mut() else {
+        return;
+    };
+    if shift {
+        sun.elevation = (sun.elevation + turn * 5.0).clamp(5.0, 90.0);
+    } else {
+        sun.azimuth = (sun.azimuth + turn * 15.0).rem_euclid(360.0);
+    }
+    info!(
+        "soleil : azimut {:.0}°, hauteur {:.0}° ([ / ], Maj pour la hauteur)",
+        sun.azimuth, sun.elevation
+    );
 }
 
 /// F1 : écrit dans le journal la partie de la carte visée par la caméra

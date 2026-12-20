@@ -154,6 +154,9 @@ fn main() {
             app.insert_resource(world);
         }
     }
+    // Éclairage : soleil fixe en jeu, lumière liée à la caméra dans la
+    // visionneuse.
+    app.insert_resource(config.graphics.lighting(!options.orbit));
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
         if let Some(hero) = shown {

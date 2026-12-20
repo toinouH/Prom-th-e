@@ -16,7 +16,7 @@ pub const FILE_NAME: &str = "promethee.toml";
 /// Contenu du fichier par défaut, commenté pour le joueur.
 pub const DEFAULT_TOML: &str = include_str!("../promethee.toml");
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub graphics: Graphics,
@@ -134,7 +134,7 @@ impl Assets {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Graphics {
     /// Images par seconde maximum ; 0 = pas de limite.
@@ -143,6 +143,17 @@ pub struct Graphics {
     pub vsync: bool,
     /// `"auto"` ou un nom de backend (voir [`GraphicsBackend`]).
     pub backend: String,
+    /// Occlusion ambiante des matériaux.
+    pub ambient_occlusion: bool,
+    /// Niveau d'éclairage.
+    pub lighting: LightingSetting,
+    /// Qualité des ombres du soleil.
+    pub shadows: ShadowSetting,
+    /// Facteur d'intensité des lumières de la carte.
+    pub light_scale: f32,
+    /// Direction du soleil, en degrés.
+    pub sun_azimuth: f32,
+    pub sun_elevation: f32,
 }
 
 impl Default for Graphics {
@@ -151,6 +162,66 @@ impl Default for Graphics {
             max_fps: 60,
             vsync: true,
             backend: "auto".to_owned(),
+            ambient_occlusion: true,
+            lighting: LightingSetting::Medium,
+            shadows: ShadowSetting::Medium,
+            light_scale: 1.0,
+            sun_azimuth: 30.0,
+            sun_elevation: 50.0,
+        }
+    }
+}
+
+/// `lighting` : niveau d'éclairage (voir [`client_render::LightingLevel`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightingSetting {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Ultra,
+}
+
+/// `shadows` : qualité des ombres (voir [`client_render::ShadowQuality`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShadowSetting {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl Graphics {
+    /// Réglages d'éclairage du rendu. `fixed_sun` : soleil fixe (en jeu) ;
+    /// sinon lumière liée à la caméra (visionneuse).
+    pub fn lighting(&self, fixed_sun: bool) -> client_render::Lighting {
+        use client_render::{LightingLevel, ShadowQuality, Sun};
+        client_render::Lighting {
+            occlusion: self.ambient_occlusion,
+            level: match self.lighting {
+                LightingSetting::Low => LightingLevel::Low,
+                LightingSetting::Medium => LightingLevel::Medium,
+                LightingSetting::High => LightingLevel::High,
+                LightingSetting::Ultra => LightingLevel::Ultra,
+            },
+            light_scale: if self.light_scale.is_finite() {
+                self.light_scale.clamp(0.0, 100.0)
+            } else {
+                1.0
+            },
+            sun: fixed_sun.then_some(Sun {
+                azimuth: self.sun_azimuth,
+                elevation: self.sun_elevation.clamp(-90.0, 90.0),
+            }),
+            shadows: match self.shadows {
+                ShadowSetting::Off => ShadowQuality::Off,
+                ShadowSetting::Low => ShadowQuality::Low,
+                ShadowSetting::Medium => ShadowQuality::Medium,
+                ShadowSetting::High => ShadowQuality::High,
+            },
         }
     }
 }

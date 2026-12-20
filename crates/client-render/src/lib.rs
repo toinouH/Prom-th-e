@@ -7,6 +7,7 @@
 //! enregistrement des shaders compilés et premières passes de rendu.
 
 pub mod backend;
+pub mod lighting;
 pub mod model;
 pub mod quality;
 pub mod recovery;
@@ -18,9 +19,10 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapter;
 use bevy::shader::Shader;
-use client_shaders::{MODEL, TRIANGLE};
+use client_shaders::{MODEL, SHADOW, TRIANGLE};
 
 pub use backend::GraphicsBackend;
+pub use lighting::{Lighting, LightingLevel, MapLight, ShadowQuality, Sun};
 pub use model::{
     DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, RenderStatsLog,
     TranslucentOpacity,
@@ -64,7 +66,11 @@ impl Plugin for PrometheeRenderPlugin {
             return;
         };
         // Le modèle d'abord : le triangle s'efface quand un modèle est affiché.
-        model::build(app, shaders.handles[MODEL.name].clone());
+        model::build(
+            app,
+            shaders.handles[MODEL.name].clone(),
+            shaders.handles[SHADOW.name].clone(),
+        );
         triangle::build(app, shaders.handles[TRIANGLE.name].clone());
         app.insert_resource(shaders);
     }

@@ -81,13 +81,17 @@ fn write_parameter(
     Ok(())
 }
 
-/// Un champ scalaire ou vectoriel d'un constant buffer.
+/// Un champ scalaire, vectoriel ou tableau de vecteurs d'un constant
+/// buffer.
 struct Field {
     name: String,
     rust_type: String,
+    /// Composantes par élément.
     count: u64,
     offset: u64,
     stride: u64,
+    /// Tableau : nombre d'éléments et pas entre deux éléments, en octets.
+    array: Option<(u64, u64)>,
 }
 
 fn write_struct(
@@ -124,15 +128,36 @@ fn write_struct(
         code,
         "\n    /// `{struct_name}` ({size} octets, offsets calculés par Slang)."
     );
+    // `Default` n'est pas dérivable pour les tableaux de plus de 32
+    // éléments : écrit à la main dans ce cas.
+    let has_array = fields
+        .iter()
+        .any(|f| f.array.is_some_and(|(elements, _)| elements > 32));
     let _ = writeln!(
         code,
-        "    #[derive(Clone, Copy, Debug, Default, PartialEq)]"
+        "    #[derive(Clone, Copy, Debug, {}PartialEq)]",
+        if has_array { "" } else { "Default, " }
     );
     let _ = writeln!(code, "    pub struct {struct_name} {{");
     for field in &fields {
         let _ = writeln!(code, "        pub {}: {},", field.name, field.rust_type);
     }
     let _ = writeln!(code, "    }}\n");
+    if has_array {
+        let _ = writeln!(code, "    impl Default for {struct_name} {{");
+        let _ = writeln!(code, "        fn default() -> Self {{");
+        let _ = writeln!(code, "            Self {{");
+        for field in &fields {
+            let value = match field.array {
+                Some((elements, _)) => format!("[Default::default(); {elements}]"),
+                None => "Default::default()".to_owned(),
+            };
+            let _ = writeln!(code, "                {}: {value},", field.name);
+        }
+        let _ = writeln!(code, "            }}");
+        let _ = writeln!(code, "        }}");
+        let _ = writeln!(code, "    }}\n");
+    }
     let _ = writeln!(code, "    impl {struct_name} {{");
     let _ = writeln!(code, "        /// Taille du buffer GPU, en octets.");
     let _ = writeln!(code, "        pub const SIZE: usize = {size};\n");
@@ -146,6 +171,40 @@ fn write_struct(
     );
     let _ = writeln!(code, "            let mut bytes = [0u8; Self::SIZE];");
     for field in &fields {
+        if let Some((elements, element_stride)) = field.array {
+            // Tableau : une boucle plutôt qu'une ligne par composante.
+            let last = field.offset
+                + (elements - 1) * element_stride
+                + (field.count - 1) * field.stride
+                + 4;
+            if last > size {
+                return Err(format!(
+                    "{shader} : `{struct_name}.{}` dépasse la taille du buffer",
+                    field.name
+                ));
+            }
+            let _ = writeln!(
+                code,
+                "            for (i, element) in self.{}.iter().enumerate() {{",
+                field.name
+            );
+            let _ = writeln!(
+                code,
+                "                for (c, value) in element.iter().enumerate() {{"
+            );
+            let _ = writeln!(
+                code,
+                "                    let start = {} + i * {element_stride} + c * {};",
+                field.offset, field.stride
+            );
+            let _ = writeln!(
+                code,
+                "                    bytes[start..start + 4].copy_from_slice(&value.to_le_bytes());"
+            );
+            let _ = writeln!(code, "                }}");
+            let _ = writeln!(code, "            }}");
+            continue;
+        }
         for component in 0..field.count {
             let start = field.offset + component * field.stride;
             let end = start + 4;
@@ -184,11 +243,28 @@ fn parse_field(shader: &str, struct_name: &str, field: &Value) -> GenResult<Fiel
              (scalaires et vecteurs 32 bits seulement pour l'instant)"
         )
     };
+    // Tableau de vecteurs : on décrit l'élément, et on garde le nombre
+    // d'éléments et leur pas.
+    let (ty, array) = match ty["kind"].as_str() {
+        Some("array") => {
+            let elements = ty["elementCount"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .ok_or_else(unsupported)?;
+            let stride = ty["uniformStride"].as_u64().ok_or_else(unsupported)?;
+            (&ty["elementType"], Some((elements, stride)))
+        }
+        _ => (ty, None),
+    };
     let (scalar_type, count, stride) = match ty["kind"].as_str() {
-        Some("scalar") => (ty["scalarType"].as_str(), 1, 4),
+        Some("scalar") if array.is_none() => (ty["scalarType"].as_str(), 1, 4),
         Some("vector") => {
             let count = ty["elementCount"].as_u64().ok_or_else(unsupported)?;
-            let stride = field["binding"]["elementStride"].as_u64().unwrap_or(4);
+            let stride = if array.is_some() {
+                4
+            } else {
+                field["binding"]["elementStride"].as_u64().unwrap_or(4)
+            };
             (ty["elementType"]["scalarType"].as_str(), count, stride)
         }
         _ => return Err(unsupported()),
@@ -202,10 +278,14 @@ fn parse_field(shader: &str, struct_name: &str, field: &Value) -> GenResult<Fiel
     if !(1..=4).contains(&count) || stride < 4 {
         return Err(unsupported());
     }
-    let rust_type = if count == 1 {
+    let element = if count == 1 {
         scalar.to_owned()
     } else {
         format!("[{scalar}; {count}]")
+    };
+    let rust_type = match array {
+        Some((elements, _)) => format!("[{element}; {elements}]"),
+        None => element,
     };
     Ok(Field {
         name: rust_ident(&snake_case(name)),
@@ -213,6 +293,7 @@ fn parse_field(shader: &str, struct_name: &str, field: &Value) -> GenResult<Fiel
         count,
         offset,
         stride,
+        array,
     })
 }
 

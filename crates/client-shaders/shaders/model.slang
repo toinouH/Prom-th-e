@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Modèle de héros ou de carte : couleur de base = couleur du sommet ×
-// couleur de l'instance × texture de couleur, puis lumière directionnelle et
-// ambiance hémisphérique.
+// couleur de l'instance × texture de couleur, puis éclairage :
+// - un soleil (lumière directionnelle), avec son ombre si elle est active ;
+// - une ambiance hémisphérique, assombrie par l'occlusion ambiante du
+//   matériau ;
+// - les lumières de la carte les plus utiles à la vue (au plus
+//   MAX_LIGHTS), ponctuelles ou à cône, avec leur texture de projection.
 //
-// Les textures de couleur sont rangées dans des tableaux (une catégorie par
-// format et taille) : chaque instance donne la couche à lire dans le tableau
-// lié pour son lot. Une partie sans texture lit une couche blanche.
+// Les textures de couleur et d'occlusion sont rangées dans des tableaux
+// (une catégorie par format et taille) : chaque instance donne la couche à
+// lire dans le tableau lié pour son lot. Une partie sans texture lit une
+// couche blanche.
+
+// Lumières de la carte transmises à chaque image, au plus.
+static const int MAX_LIGHTS = 32;
 
 struct FrameParams
 {
@@ -15,20 +23,50 @@ struct FrameParams
     float4 viewProjCol1;
     float4 viewProjCol2;
     float4 viewProjCol3;
-    // Direction vers la lumière (xyz, normalisée) ; w inutilisé.
+    // Direction vers le soleil (xyz, normalisée) ; w = 1 si son ombre est
+    // calculée.
     float4 lightDirection;
-    // Couleur de la lumière (rgb) ; w = intensité de l'ambiance.
+    // Couleur du soleil (rgb) ; w = intensité de l'ambiance.
     float4 lightColor;
     // Position de l'œil (xyz) ; w = avancée des décalques vers l'œil, en
     // mètres.
     float4 eye;
+    // x = force de l'occlusion ambiante (0 : ignorée), y = nombre de
+    // lumières, z = taille d'un texel de la carte d'ombre (0..1), w =
+    // décalage le long de la normale contre l'acné d'ombre, en mètres.
+    float4 settings;
+    // Vue-projection du soleil (carte d'ombre), en colonnes.
+    float4 shadowCol0;
+    float4 shadowCol1;
+    float4 shadowCol2;
+    float4 shadowCol3;
+    // Par lumière : position (xyz), w = 1 / portée².
+    float4 lightPositions[MAX_LIGHTS];
+    // Couleur × intensité (rgb) ; w = couche + 1 de la texture de
+    // projection (0 : aucune).
+    float4 lightColors[MAX_LIGHTS];
+    // Sens d'éclairage d'une lumière à cône (xyz) ; w = 1 / tan(demi-angle)
+    // (0 : ponctuelle).
+    float4 lightForwards[MAX_LIGHTS];
+    // Haut de la texture de projection (xyz) ; w = cosinus du demi-angle.
+    float4 lightUps[MAX_LIGHTS];
 };
 
-ConstantBuffer<FrameParams> frame;
+[[vk::binding(0, 0)]] ConstantBuffer<FrameParams> frame;
+// Textures de projection des lumières (une couche chacune).
+[[vk::binding(1, 0)]] Texture2DArray<float4> projections;
+[[vk::binding(2, 0)]] SamplerState projectionSampler;
+// Carte d'ombre du soleil (profondeur) et sa comparaison.
+[[vk::binding(3, 0)]] Texture2D<float> shadowMap;
+[[vk::binding(4, 0)]] SamplerComparisonState shadowSampler;
 
 // Tableau de textures de couleur du lot (groupe 1).
 [[vk::binding(0, 1)]] Texture2DArray<float4> baseColors;
 [[vk::binding(1, 1)]] SamplerState baseColorSampler;
+
+// Tableau de textures d'occlusion du lot (groupe 2, canal rouge).
+[[vk::binding(0, 2)]] Texture2DArray<float4> occlusions;
+[[vk::binding(1, 2)]] SamplerState occlusionSampler;
 
 struct VertexInput
 {
@@ -52,11 +90,14 @@ struct VertexInput
     // (0 : aucune) ; w = sortie : 0 opaque, 1 mélangée (alpha prémultiplié),
     // 2 additive.
     [[vk::location(10)]] float4 options : OPTIONS;
+    // x = couche de la texture d'occlusion ; y, z, w réservés.
+    [[vk::location(11)]] float4 shading : SHADING;
 };
 
 struct VertexOutput
 {
     float4 position : SV_Position;
+    float3 world : WORLD;
     float3 normal : NORMAL;
     float3 color : COLOR;
     float2 uv : TEXCOORD0;
@@ -70,6 +111,7 @@ struct VertexOutput
     nointerpolation float second : SECOND;
     nointerpolation float opacity : OPACITY;
     nointerpolation float additive : ADDITIVE;
+    nointerpolation float occlusion : OCCLUSION;
     float weight : WEIGHT;
 };
 
@@ -81,6 +123,12 @@ VertexOutput vertexMain(VertexInput input)
         + input.modelCol1 * input.position.y
         + input.modelCol2 * input.position.z
         + input.modelCol3;
+    output.normal = input.modelCol0.xyz * input.normal.x
+        + input.modelCol1.xyz * input.normal.y
+        + input.modelCol2.xyz * input.normal.z;
+    // Position éclairée : celle de la surface, avant l'avancée des
+    // décalques (qui ne change que leur profondeur).
+    output.world = world.xyz;
     // Décalques et couches superposées (sortie mélangée, hors vitres) :
     // avancés vers l'œil le long du rayon de vue. Leur place à l'écran ne
     // change pas, seule leur profondeur : ils restent au-dessus d'un sol
@@ -96,9 +144,6 @@ VertexOutput vertexMain(VertexInput input)
         + frame.viewProjCol1 * world.y
         + frame.viewProjCol2 * world.z
         + frame.viewProjCol3 * world.w;
-    output.normal = input.modelCol0.xyz * input.normal.x
-        + input.modelCol1.xyz * input.normal.y
-        + input.modelCol2.xyz * input.normal.z;
     output.color = input.color * input.material.rgb;
     output.uv = input.uv;
     output.layer = input.material.a;
@@ -106,8 +151,78 @@ VertexOutput vertexMain(VertexInput input)
     output.second = input.options.z;
     output.opacity = input.options.y;
     output.additive = input.options.w;
+    output.occlusion = input.shading.x;
     output.weight = input.weight;
     return output;
+}
+
+// Part du soleil qui atteint `world` (1 : éclairé, 0 : à l'ombre), par
+// quatre comparaisons autour du point (bords adoucis).
+float sunVisibility(float3 world, float3 normal)
+{
+    if (frame.lightDirection.w < 0.5)
+        return 1.0;
+    // Décalé le long de la normale : pas d'acné d'ombre sur les surfaces
+    // presque parallèles au soleil.
+    float3 offset = world + normal * frame.settings.w;
+    float4 clip = frame.shadowCol0 * offset.x
+        + frame.shadowCol1 * offset.y
+        + frame.shadowCol2 * offset.z
+        + frame.shadowCol3;
+    float3 ndc = clip.xyz / clip.w;
+    float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    // Hors de la carte d'ombre : éclairé.
+    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z > 1.0 || ndc.z < 0.0)
+        return 1.0;
+    float texel = frame.settings.z;
+    float sum = shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, -0.5) * texel, ndc.z)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, -0.5) * texel, ndc.z)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, 0.5) * texel, ndc.z)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, 0.5) * texel, ndc.z);
+    return sum * 0.25;
+}
+
+// Somme des lumières de la carte, en variable globale plutôt que locale :
+// la traduction GLSL de naga calculait l'apport d'une lumière locale à la
+// boucle après avoir avancé son indice (celui de la lumière suivante lu,
+// somme vide sous OpenGL). Pas de `break` ni de `continue` non plus : avec
+// eux, la somme était vide sous Vulkan (essais de décembre 2026).
+static float3 lightSum;
+
+// Lumières de la carte reçues par `world`.
+float3 mapLights(float3 world, float3 normal)
+{
+    lightSum = float3(0.0, 0.0, 0.0);
+    int count = min(int(frame.settings.y + 0.5), MAX_LIGHTS);
+    for (int i = 0; i < count; i++)
+    {
+        float4 position = frame.lightPositions[i];
+        float3 toLight = position.xyz - world;
+        float distance2 = max(dot(toLight, toLight), 1e-4);
+        // Fin progressive à la portée : pas de bord net.
+        float fade = saturate(1.0 - distance2 * position.w);
+        float attenuation = fade * fade / max(distance2, 0.01);
+        float3 direction = toLight * rsqrt(distance2);
+        float facing = max(dot(normal, direction), 0.0);
+        float4 colorLayer = frame.lightColors[i];
+        float4 forward = frame.lightForwards[i];
+        float4 up = frame.lightUps[i];
+        float3 received = colorLayer.rgb * (facing * attenuation);
+        // Lumière à cône : bord adouci sur le dernier cinquième, et texture
+        // projetée dans le cône.
+        float along = dot(-direction, forward.xyz);
+        float cone = forward.w > 0.0 ? smoothstep(up.w, lerp(up.w, 1.0, 0.2), along) : 1.0;
+        float3 projected = float3(1.0, 1.0, 1.0);
+        if (forward.w > 0.0 && colorLayer.w > 0.5 && along > 0.0)
+        {
+            float3 right = cross(forward.xyz, up.xyz);
+            float3 local = -direction / along;
+            float2 uv = float2(dot(local, right), -dot(local, up.xyz)) * forward.w * 0.5 + 0.5;
+            projected = projections.SampleLevel(projectionSampler, float3(uv, colorLayer.w - 1.0), 0.0).rgb;
+        }
+        lightSum += received * cone * projected;
+    }
+    return lightSum;
 }
 
 [shader("fragment")]
@@ -115,9 +230,14 @@ float4 fragmentMain(VertexOutput input) : SV_Target
 {
     float3 normal = normalize(input.normal);
     float diffuse = max(dot(normal, frame.lightDirection.xyz), 0.0);
-    // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol.
+    if (diffuse > 0.0)
+        diffuse *= sunVisibility(input.world, normal);
+    // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol,
+    // assombrie par l'occlusion du matériau.
     float sky = normal.y * 0.5 + 0.5;
-    float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky);
+    float occlusion = occlusions.Sample(occlusionSampler, float3(input.uv, round(input.occlusion))).r;
+    occlusion = lerp(1.0, occlusion, frame.settings.x);
+    float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky) * occlusion;
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));
     // Décalques : mêlés à la surface par l'alpha de leur texture, comme
     // dans le jeu. Au loin, un trait plus fin qu'un pixel pâlit au lieu de
@@ -132,7 +252,10 @@ float4 fragmentMain(VertexOutput input) : SV_Target
         float3 other = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.second) - 1.0)).rgb;
         albedo = lerp(other, albedo, saturate(input.weight));
     }
-    float3 lit = input.color * albedo * (frame.lightColor.rgb * diffuse + ambient);
+    float3 light = frame.lightColor.rgb * diffuse + ambient;
+    if (frame.settings.y > 0.5)
+        light += mapLights(input.world, normal);
+    float3 lit = input.color * albedo * light;
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.
     // Vitre : opacité de la table ; décalque découpé : opaque là où il
