@@ -549,9 +549,8 @@ pub struct MapAssets {
     /// Modèle → sous-parties (rang dans le `.owmdl`) qui sont des volumes de
     /// collision, avec leurs règles : invisibles, quel que soit le matériau.
     pub part_volumes: std::collections::HashMap<String, std::collections::HashMap<usize, u8>>,
-    /// Matériau → chemin de sa texture d'occlusion ambiante (BC4, lue avec
-    /// le premier jeu d'UV).
-    pub occlusion: std::collections::HashMap<String, String>,
+    /// Matériau → chemin de sa texture d'occlusion ambiante (BC4) et jeu d'UV à lire.
+    pub occlusion: std::collections::HashMap<String, (String, u32)>,
     /// GUID d'une texture de projection de lumière → chemin de la texture.
     pub projections: std::collections::HashMap<u64, String>,
     /// Textures DDS, par chemin (vérifiées).
@@ -621,14 +620,14 @@ impl<'a> MaterialWriter<'a> {
             // Teinte HDR (au-delà de 1) : pas de baseColorFactor, en extras.
             material["extras"]["owTint"] = json!(tint);
         }
-        if let Some(occlusion) = texture.and_then(|_| {
-            assets
-                .occlusion
-                .get(path)
-                .and_then(|occlusion| self.embed(b, assets, occlusion))
-        }) {
+        if texture.is_some()
+            && let Some((path, uv_set)) = assets.occlusion.get(path)
+            && let Some(occlusion) = self.embed(b, assets, path)
+        {
             // Occlusion ambiante (glTF standard : canal rouge, ici le seul).
-            material["occlusionTexture"] = json!({ "index": occlusion, "texCoord": 0 });
+            // Un maillage sans second jeu d'UV lit le premier (repli du
+            // chargeur de Prométhée).
+            material["occlusionTexture"] = json!({ "index": occlusion, "texCoord": uv_set });
         }
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
@@ -934,7 +933,7 @@ mod map_tests {
         let (mut map, mut assets) = mini_map();
         assets
             .occlusion
-            .insert("Materials/red.owmat".into(), "Textures/ao.dds".into());
+            .insert("Materials/red.owmat".into(), ("Textures/ao.dds".into(), 1));
         assets.textures.insert(
             "Textures/ao.dds".into(),
             solid_dds(Format::Rgba8, 8, [128, 0, 0]),
@@ -974,6 +973,8 @@ mod map_tests {
         assert_eq!(scene.instances.len(), 2);
         let occlusion = scene.materials[0].occlusion.expect("occlusion");
         assert_eq!(scene.textures[occlusion].level(0)[0], 128);
+        assert!(scene.materials[0].occlusion_uv1, "second jeu d'UV");
+        assert_eq!(scene.skipped_occlusion, 0);
         assert_eq!(scene.lights.len(), 2);
         let (point, spot) = (&scene.lights[0], &scene.lights[1]);
         assert_eq!(point.position, Vec3::new(1.0, 2.0, 3.0));

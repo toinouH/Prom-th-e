@@ -23,10 +23,20 @@ pub const DEFAULT_ROLES: &str = include_str!("../data/base-color-roles.toml");
 /// Rôles des textures d'occlusion ambiante : CRC32 de « baseao »
 /// (0xC6D17199) et de « ao » (0xE03234D0), noms vérifiés (voir
 /// `data/base-color-roles.toml`). Practice Range 2.26 : BC4 de 256 à
-/// 1024 px, lues avec le premier jeu d'UV (beaucoup de maillages n'en ont
-/// pas d'autre, et il est répété comme celui de la couleur) ; les BC1 sRGB
+/// 1024 px (jeu d'UV : voir [`occlusion_uv_set`]) ; les BC1 sRGB
 /// 8 × 8 du même rôle sont des textures de remplissage, écartées.
 pub const OCCLUSION_ROLES: [u32; 2] = [0xC6D1_7199, 0xE032_34D0];
+
+/// Jeu d'UV que lit une texture d'occlusion : le second pour « baseao »
+/// (repli sur le premier s'il manque), le premier pour « ao ».
+///
+/// Mesuré sur le Practice Range 2.26 : aux coutures d'un maillage (même
+/// position, coordonnées différentes), l'occlusion lue doit être la même des
+/// deux côtés. Pour « baseao » du shader 0x21, l'écart moyen est de 78 (sur
+/// 255) avec le premier jeu, presque le hasard (88), contre 19 avec le second.
+pub fn occlusion_uv_set(role: u32) -> u32 {
+    u32::from(role == OCCLUSION_ROLES[0])
+}
 
 /// Rôle de la couleur de base, par shader : une entrée par shader observé,
 /// et un rôle par défaut pour les autres.
@@ -332,12 +342,13 @@ impl Material {
     /// Seconde couche de couleur selon la table (chemin de la texture).
     /// Texture d'occlusion ambiante : premier rôle de [`OCCLUSION_ROLES`]
     /// présent. Le format n'est pas vérifié ici.
-    pub fn occlusion(&self) -> Option<&str> {
+    /// Rend aussi le jeu d'UV à lire ([`occlusion_uv_set`]).
+    pub fn occlusion(&self) -> Option<(&str, u32)> {
         OCCLUSION_ROLES.iter().find_map(|wanted| {
             self.textures
                 .iter()
                 .find(|(_, role)| role == wanted)
-                .map(|(path, _)| path.as_str())
+                .map(|(path, role)| (path.as_str(), occlusion_uv_set(*role)))
         })
     }
 

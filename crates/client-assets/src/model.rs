@@ -19,7 +19,7 @@ use gltf::Gltf;
 
 use crate::texture::{DDS_MIME, TextureData};
 
-/// Sommet tel qu'envoyé au GPU : 11 `f32`, 44 octets.
+/// Sommet tel qu'envoyé au GPU : 14 `f32`, 56 octets.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct Vertex {
@@ -33,11 +33,14 @@ pub struct Vertex {
     /// Alpha de la couleur de sommets (`COLOR_0`), 1 sans couleurs : poids
     /// d'une couche posée sur une autre (voir `PartMaterial::overlay`).
     pub weight: f32,
+    /// Second jeu de coordonnées (`TEXCOORD_1`, repli sur le jeu 0) : sert à
+    /// l'occlusion ambiante de certains matériaux.
+    pub uv1: [f32; 2],
 }
 
 impl Vertex {
     /// Taille d'un sommet en octets.
-    pub const SIZE: usize = 48;
+    pub const SIZE: usize = 56;
 }
 
 /// Plage d'indices d'une primitive glTF : l'unité qui reçoit un matériau.
@@ -70,6 +73,7 @@ impl ModelMesh {
                 .chain(&vertex.color)
                 .chain(&vertex.uv)
                 .chain(std::iter::once(&vertex.weight))
+                .chain(&vertex.uv1)
             {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
@@ -206,9 +210,11 @@ pub struct SceneMaterial {
     /// Règles d'un volume de collision (`extras.owVolume`, bits de
     /// `promethee_sim::collision::flags`) : surface invisible en jeu. 0 sinon.
     pub volume: u8,
-    /// Occlusion ambiante (`occlusionTexture`, premier jeu d'UV seulement) :
+    /// Occlusion ambiante (`occlusionTexture`, jeu d'UV 0 ou 1) :
     /// indice dans [`SceneModel::textures`], valeur dans le canal rouge.
     pub occlusion: Option<usize>,
+    /// L'occlusion lit le second jeu d'UV ([`Vertex::uv1`]).
+    pub occlusion_uv1: bool,
 }
 
 /// Une lumière de la carte (extension `KHR_lights_punctual`).
@@ -259,7 +265,7 @@ pub struct SceneModel {
     pub instances: Vec<(usize, Mat4)>,
     /// Lumières placées.
     pub lights: Vec<SceneLight>,
-    /// Matériaux dont l'occlusion lit un autre jeu d'UV que le premier
+    /// Matériaux dont l'occlusion lit un jeu d'UV au-delà du second
     /// (non pris en charge : occlusion ignorée).
     pub skipped_occlusion: usize,
 }
@@ -476,14 +482,18 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
             Some([channel(0)?, channel(1)?, channel(2)?])
         });
         let occlusion = material.occlusion_texture().and_then(|info| {
-            if info.tex_coord() != 0 {
+            if info.tex_coord() > 1 {
                 scene.skipped_occlusion += 1;
                 return None;
             }
             load_texture(&mut scene, info.texture())
         });
+        let occlusion_uv1 = material
+            .occlusion_texture()
+            .is_some_and(|info| info.tex_coord() == 1);
         scene.materials.push(SceneMaterial {
             occlusion,
+            occlusion_uv1,
             name: material.name().unwrap_or("").to_owned(),
             base_color,
             opacity,
@@ -714,11 +724,18 @@ fn push_primitive(
         Some(uvs) => uvs.into_f32().collect(),
         None => vec![[0.0; 2]; count],
     };
+    let uvs1: Vec<[f32; 2]> = match reader
+        .read_tex_coords(1)
+        .or_else(|| reader.read_tex_coords(0))
+    {
+        Some(uvs) => uvs.into_f32().collect(),
+        None => vec![[0.0; 2]; count],
+    };
     let weights: Vec<f32> = match reader.read_colors(0) {
         Some(colors) => colors.into_rgba_f32().map(|c| c[3]).collect(),
         None => vec![1.0; count],
     };
-    if uvs.len() != count || weights.len() != count {
+    if uvs.len() != count || uvs1.len() != count || weights.len() != count {
         return Err(ModelError::Invalid(
             name,
             "autant de coordonnées de texture et de couleurs que de positions",
@@ -761,6 +778,7 @@ fn push_primitive(
             color,
             uv: uvs[i],
             weight: weights[i],
+            uv1: uvs1[i],
         });
     }
 
@@ -952,6 +970,7 @@ mod tests {
                     color: [1.0; 3],
                     uv: [0.0; 2],
                     weight: 1.0,
+                    uv1: [0.0; 2],
                 })
                 .to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3],

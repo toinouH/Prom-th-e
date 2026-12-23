@@ -204,6 +204,7 @@ fn textured_quad() -> ModelMesh {
                 color: [1.0; 3],
                 uv: [x + 0.5, 0.5 - y],
                 weight: 1.0,
+                uv1: [0.0; 2],
             })
             .collect(),
         indices: vec![0, 1, 2, 0, 2, 3],
@@ -263,6 +264,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     translucent: None,
                     additive: false,
                     occlusion: None,
+                    occlusion_uv1: false,
                 }])),
             })
             .collect(),
@@ -327,6 +329,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }]))
     };
     let solid = Arc::new(textured_quad());
@@ -396,6 +399,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }]))
     };
     let quad = Arc::new(textured_quad());
@@ -473,6 +477,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }])),
     };
     // Les deux autres textures sont dans la scène (même tableau) mais
@@ -533,6 +538,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -594,6 +600,7 @@ fn bevy_pass_blends_glass_and_adds_glows() {
             translucent,
             additive,
             occlusion: None,
+            occlusion_uv1: false,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -677,6 +684,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
                 translucent: None,
                 additive: false,
                 occlusion: None,
+                occlusion_uv1: false,
             }])),
         }],
         ..ModelScene::default()
@@ -737,6 +745,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }])),
     };
     let scene = ModelScene {
@@ -818,6 +827,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }])),
     };
     let scene = ModelScene {
@@ -890,6 +900,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
             translucent: None,
             additive: false,
             occlusion: None,
+            occlusion_uv1: false,
         }])),
     };
     let scene = ModelScene {
@@ -953,6 +964,7 @@ fn floor(
             occlusion: occlusion.map(|rgb| {
                 Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8, 8, rgb)).unwrap())
             }),
+            occlusion_uv1: false,
         }])),
     }
 }
@@ -1024,6 +1036,48 @@ fn bevy_pass_darkens_the_ambient_with_occlusion() {
     assert!(
         luminance(left).abs_diff(luminance(right)) <= 6,
         "occlusion désactivée : {left:?} / {right:?}"
+    );
+}
+
+/// Jeu d'UV de l'occlusion : une texture à moitié noire, lue dans sa moitié
+/// noire par le premier jeu et blanche par le second.
+#[test]
+fn bevy_pass_reads_occlusion_with_the_chosen_uv_set() {
+    let mut quad = textured_quad();
+    for vertex in &mut quad.vertices {
+        vertex.uv = [0.25, 0.5];
+        vertex.uv1 = [0.75, 0.5];
+    }
+    let mesh = Arc::new(quad);
+    let mut dds = solid_dds(Format::Rgba8, 8, [255; 3]);
+    // Premier niveau après les en-têtes DDS et DX10 : 4 texels noirs par ligne.
+    for row in dds[148..148 + 8 * 8 * 4].chunks_mut(8 * 4) {
+        row[..4 * 4].fill(0);
+    }
+    let texture = Arc::new(TextureData::from_dds(&dds).unwrap());
+    let with_set = |x: f32, second: bool| {
+        let mut instance = floor(&mesh, Vec3::new(x, 0.0, 0.0), 2.5, 0.3, None);
+        let mut material = instance.materials.as_ref().unwrap()[0].clone();
+        material.occlusion = Some(texture.clone());
+        material.occlusion_uv1 = second;
+        instance.materials = Some(Arc::from([material]));
+        instance
+    };
+    let scene = ModelScene {
+        instances: vec![with_set(-1.5, false), with_set(1.5, true)],
+        ..ModelScene::default()
+    };
+    let Some(pixels) = render(scene, camera_above(8.0), "occlusion-jeu-uv") else {
+        return;
+    };
+    let row = SIZE / 2;
+    let (first, second) = (
+        pixel(&pixels, column(-1.5, 8.0), row),
+        pixel(&pixels, column(1.5, 8.0), row),
+    );
+    assert!(
+        luminance(first) + 30 < luminance(second),
+        "premier jeu (noir) : {first:?} / second (blanc) : {second:?}"
     );
 }
 
@@ -1118,6 +1172,51 @@ fn bevy_pass_casts_sun_shadows() {
         luminance(shadow) + 60 < luminance(lit),
         "ombre du carré : {shadow:?} / sol éclairé : {lit:?}"
     );
+}
+
+/// Ombre au loin : à 100 m et à 400 m de la caméra (deuxième zone et
+/// au-delà), un toit ombre encore le sol, et le sol à côté reste éclairé.
+#[test]
+fn bevy_pass_keeps_sun_shadows_far_from_the_camera() {
+    let mesh = Arc::new(textured_quad());
+    for distance in [100.0f32, 400.0] {
+        let size = distance * 0.15;
+        let scene = ModelScene {
+            fixed: Arc::new(vec![
+                floor(&mesh, Vec3::ZERO, distance * 2.0, 1.0, None),
+                floor(&mesh, Vec3::new(0.0, size, 0.0), size, 1.0, None),
+            ]),
+            ..ModelScene::default()
+        };
+        let Some(pixels) = render_with(
+            scene,
+            ModelCamera {
+                far: 2000.0,
+                ..camera_above(distance)
+            },
+            "ombre-lointaine",
+            WgpuFeatures::empty(),
+            Lighting {
+                sun: Some(Sun {
+                    azimuth: 90.0,
+                    elevation: 45.0,
+                }),
+                shadows: ShadowQuality::Low,
+                ..Lighting::default()
+            },
+        ) else {
+            return;
+        };
+        let row = SIZE / 2;
+        let (shadow, lit) = (
+            pixel(&pixels, column(-size, distance), row),
+            pixel(&pixels, column(size * 1.3, distance), row),
+        );
+        assert!(
+            luminance(shadow) + 60 < luminance(lit),
+            "à {distance} m, ombre : {shadow:?} / éclairé : {lit:?}"
+        );
+    }
 }
 
 fn assert_standing_figure(pixels: &[[u8; 4]]) {

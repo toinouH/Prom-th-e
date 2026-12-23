@@ -540,7 +540,7 @@ fn read_materials<'a>(
                 }
                 // Occlusion ambiante : BC4 seulement (une valeur par pixel) ;
                 // les BC1 sRGB 8 × 8 du même rôle sont des remplissages.
-                if let Some(relative) = material.occlusion()
+                if let Some((relative, uv_set)) = material.occlusion()
                     && let Some(occlusion) = locate(base, &material_path, relative)
                 {
                     let loaded = std::fs::read(base.join(&occlusion)).ok().filter(|bytes| {
@@ -549,7 +549,9 @@ fn read_materials<'a>(
                     });
                     if let Some(bytes) = loaded {
                         assets.textures.insert(occlusion.clone(), bytes);
-                        assets.occlusion.insert(material_path.clone(), occlusion);
+                        assets
+                            .occlusion
+                            .insert(material_path.clone(), (occlusion, uv_set));
                     }
                 }
                 assets.base_colors.insert(material_path, texture);

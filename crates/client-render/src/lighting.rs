@@ -30,11 +30,17 @@ pub const LIGHT_THRESHOLD: f32 = 0.02;
 pub const MIN_RANGE: f32 = 1.0;
 pub const MAX_RANGE: f32 = 60.0;
 
-/// Demi-côté de la zone couverte par la carte d'ombre du soleil, en mètres.
-pub const SHADOW_EXTENT: f32 = 40.0;
-/// Profondeur couverte par la carte d'ombre, en mètres (de part et d'autre
-/// du centre de la zone, le long du soleil).
-pub const SHADOW_DEPTH: f32 = 150.0;
+/// Demi-côté des zones d'ombre du soleil, en mètres, de la plus proche à la
+/// plus large. Chacune a la même définition : l'ombre est fine près de la
+/// vue, plus grossière au loin, et présente partout. Une zone unique
+/// s'arrêtait à 40 m, et le reste de la carte paraissait en plein soleil.
+pub const SHADOW_EXTENTS: [f32; 4] = [30.0, 90.0, 270.0, 810.0];
+
+/// Demi-profondeur d'une zone le long du soleil, en mètres : la zone vue de
+/// biais, plus ce qui peut l'ombrager.
+fn shadow_depth(extent: f32) -> f32 {
+    150.0 + 2.0 * extent
+}
 
 /// Une lumière placée dans la carte.
 #[derive(Clone, Debug)]
@@ -137,7 +143,7 @@ pub enum ShadowQuality {
 impl ShadowQuality {
     pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
 
-    /// Côté de la carte d'ombre en texels ; `None` : pas d'ombre.
+    /// Côté d'une zone d'ombre en texels (la carte en tient 2 × 2) ; `None` : pas d'ombre.
     pub fn resolution(self) -> Option<u32> {
         match self {
             Self::Off => None,
@@ -220,13 +226,15 @@ pub const AMBIENT: f32 = 0.35;
 /// Lumières à transmettre au shader pour une vue : celles dont la sphère de
 /// portée touche le cône de vision, de la plus utile à la moins utile
 /// (éclat / distance² à l'œil, la distance comptée depuis le bord de leur
-/// portée), au plus `level.max_lights()`.
+/// portée), au plus `level.max_lights()`. Le second nombre est leur poids :
+/// les dernières retenues s'effacent en approchant du score de la première
+/// écartée, pour ne pas s'allumer ou s'éteindre d'un coup.
 pub fn select_lights(
     lights: &[MapLight],
     lighting: &Lighting,
     eye: Vec3,
     sees: impl Fn(Vec3, f32) -> bool,
-) -> Vec<usize> {
+) -> Vec<(usize, f32)> {
     let max = lighting.level.max_lights();
     if max == 0 {
         return Vec::new();
@@ -246,14 +254,26 @@ pub fn select_lights(
         })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored.into_iter().take(max).map(|(_, i)| i).collect()
+    let cut = scored.get(max).map_or(0.0, |(score, _)| *score);
+    scored
+        .into_iter()
+        .take(max)
+        .map(|(score, i)| {
+            let weight = if cut > 0.0 {
+                ((score / cut - 1.0) / 0.5).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            (i, weight)
+        })
+        .collect()
 }
 
 /// Vue-projection orthographique du soleil, centrée sur `focus` : un carré
-/// de `2 × SHADOW_EXTENT` de côté, profondeur 0 (côté soleil) à 1. Le
+/// de `2 × extent` de côté, profondeur 0 (côté soleil) à 1. Le
 /// centre est aligné sur la grille des texels : l'ombre ne scintille pas
 /// quand la caméra bouge.
-pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, resolution: u32) -> Mat4 {
+pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, extent: f32, resolution: u32) -> Mat4 {
     let toward_sun = toward_sun.normalize_or(Vec3::Y);
     let up = if toward_sun.y.abs() > 0.99 {
         Vec3::Z
@@ -261,7 +281,8 @@ pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, resolution: u32) ->
         Vec3::Y
     };
     let view = look_at_mat4(Vec3::ZERO, -toward_sun, up);
-    let texel = 2.0 * SHADOW_EXTENT / resolution.max(1) as f32;
+    let depth = shadow_depth(extent);
+    let texel = 2.0 * extent / resolution.max(1) as f32;
     let local = view.transform_point3(focus);
     let snapped = Vec3::new(
         (local.x / texel).round() * texel,
@@ -269,22 +290,22 @@ pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, resolution: u32) ->
         local.z,
     );
     let projection = orthographic(
-        snapped.x - SHADOW_EXTENT,
-        snapped.x + SHADOW_EXTENT,
-        snapped.y - SHADOW_EXTENT,
-        snapped.y + SHADOW_EXTENT,
-        -snapped.z - SHADOW_DEPTH,
-        -snapped.z + SHADOW_DEPTH,
+        snapped.x - extent,
+        snapped.x + extent,
+        snapped.y - extent,
+        snapped.y + extent,
+        -snapped.z - depth,
+        -snapped.z + depth,
     );
     projection * view
 }
 
 /// Vrai si la sphère (centre, rayon) touche la zone de la carte d'ombre.
-pub fn in_shadow_box(view_projection: &Mat4, center: Vec3, radius: f32) -> bool {
+pub fn in_shadow_box(view_projection: &Mat4, extent: f32, center: Vec3, radius: f32) -> bool {
     let p = view_projection.project_point3(center);
     // En unités normalisées : rayon ramené à l'échelle de la zone.
-    let r = radius / SHADOW_EXTENT;
-    let rz = radius / (2.0 * SHADOW_DEPTH);
+    let r = radius / extent;
+    let rz = radius / (2.0 * shadow_depth(extent));
     p.x.abs() <= 1.0 + r && p.y.abs() <= 1.0 + r && p.z >= -rz && p.z <= 1.0 + rz
 }
 
@@ -321,22 +342,47 @@ mod tests {
             level: LightingLevel::Medium,
             ..Lighting::default()
         };
+        let picked =
+            |lights: &[MapLight], lighting: &Lighting, eye, sees: &dyn Fn(Vec3, f32) -> bool| {
+                select_lights(lights, lighting, eye, sees)
+                    .into_iter()
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            };
         let all = |_: Vec3, _: f32| true;
-        assert_eq!(
-            select_lights(&lights, &lighting, Vec3::ZERO, all),
-            [1, 2, 0]
-        );
+        assert_eq!(picked(&lights, &lighting, Vec3::ZERO, &all), [1, 2, 0]);
         lighting.level = LightingLevel::High;
-        assert_eq!(select_lights(&lights, &lighting, Vec3::ZERO, all)[0], 3);
+        assert_eq!(picked(&lights, &lighting, Vec3::ZERO, &all)[0], 3);
         lighting.level = LightingLevel::Low;
-        assert!(select_lights(&lights, &lighting, Vec3::ZERO, all).is_empty());
+        assert!(picked(&lights, &lighting, Vec3::ZERO, &all).is_empty());
         // Hors de la vue : écartée.
         lighting.level = LightingLevel::Medium;
         let left_only = |p: Vec3, r: f32| p.x - r < 10.0;
-        assert_eq!(
-            select_lights(&lights, &lighting, Vec3::ZERO, left_only),
-            [1]
-        );
+        assert_eq!(picked(&lights, &lighting, Vec3::ZERO, &left_only), [1]);
+    }
+
+    /// Une lumière à la limite du nombre permis s'efface : son poids est
+    /// proche de 0 quand la suivante, presque aussi utile, est écartée.
+    #[test]
+    fn lights_fade_at_the_selection_limit() {
+        let lighting = Lighting {
+            level: LightingLevel::Medium,
+            ..Lighting::default()
+        };
+        let mut lights: Vec<_> = (0..7).map(|_| light(3.0, 2.0)).collect();
+        lights.push(light(30.0, 2.0));
+        let weights = |lights: &[MapLight]| -> Vec<f32> {
+            select_lights(lights, &lighting, Vec3::ZERO, |_, _| true)
+                .into_iter()
+                .map(|(_, w)| w)
+                .collect()
+        };
+        assert_eq!(weights(&lights), [1.0; 8], "aucune écartée");
+        lights.push(light(30.1, 2.0));
+        let faded = weights(&lights);
+        assert_eq!(faded.len(), 8);
+        assert!(faded[..7].iter().all(|w| *w == 1.0));
+        assert!(faded[7] < 0.1, "{faded:?}");
     }
 
     #[test]
@@ -346,15 +392,15 @@ mod tests {
             elevation: 50.0,
         };
         let focus = Vec3::new(12.0, 1.0, -7.0);
-        let matrix = shadow_view_projection(focus, sun.direction(), 2048);
+        let matrix = shadow_view_projection(focus, sun.direction(), 40.0, 2048);
         let center = matrix.project_point3(focus);
         assert!(center.x.abs() < 0.01 && center.y.abs() < 0.01, "{center}");
         assert!((center.z - 0.5).abs() < 0.01, "{center}");
         // Plus près du soleil : profondeur plus petite.
         let higher = matrix.project_point3(focus + sun.direction() * 10.0);
         assert!(higher.z < center.z);
-        assert!(in_shadow_box(&matrix, focus + Vec3::X * 30.0, 1.0));
-        assert!(!in_shadow_box(&matrix, focus + Vec3::X * 200.0, 1.0));
+        assert!(in_shadow_box(&matrix, 40.0, focus + Vec3::X * 30.0, 1.0));
+        assert!(!in_shadow_box(&matrix, 40.0, focus + Vec3::X * 200.0, 1.0));
     }
 
     #[test]

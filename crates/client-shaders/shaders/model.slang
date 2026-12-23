@@ -32,14 +32,13 @@ struct FrameParams
     // mètres.
     float4 eye;
     // x = force de l'occlusion ambiante (0 : ignorée), y = nombre de
-    // lumières, z = taille d'un texel de la carte d'ombre (0..1), w =
-    // décalage le long de la normale contre l'acné d'ombre, en mètres.
+    // lumières, z = taille d'un texel de la carte d'ombre (0..1), w réservé.
     float4 settings;
-    // Vue-projection du soleil (carte d'ombre), en colonnes.
-    float4 shadowCol0;
-    float4 shadowCol1;
-    float4 shadowCol2;
-    float4 shadowCol3;
+    // Par zone d'ombre, de la plus proche à la plus large : décalage le long
+    // de la normale contre l'acné d'ombre, en mètres.
+    float4 shadowOffsets;
+    // Vue-projection du soleil pour chaque zone, en colonnes (4 par zone).
+    float4 shadowCols[16];
     // Par lumière : position (xyz), w = 1 / portée².
     float4 lightPositions[MAX_LIGHTS];
     // Couleur × intensité (rgb) ; w = couche + 1 de la texture de
@@ -76,6 +75,8 @@ struct VertexInput
     [[vk::location(3)]] float2 uv : TEXCOORD0;
     // Alpha de la couleur de sommets : poids d'une couche superposée.
     [[vk::location(9)]] float weight : WEIGHT;
+    // Second jeu de coordonnées (occlusion de certains matériaux).
+    [[vk::location(12)]] float2 uv1 : TEXCOORD1;
     // Par instance : matrice modèle en colonnes (sans échelle non uniforme),
     // couleur du matériau et couche de sa texture.
     [[vk::location(4)]] float4 modelCol0 : MODEL0;
@@ -90,7 +91,8 @@ struct VertexInput
     // (0 : aucune) ; w = sortie : 0 opaque, 1 mélangée (alpha prémultiplié),
     // 2 additive.
     [[vk::location(10)]] float4 options : OPTIONS;
-    // x = couche de la texture d'occlusion ; y, z, w réservés.
+    // x = couche de la texture d'occlusion, y = 1 si elle lit le second jeu
+    // de coordonnées ; z, w réservés.
     [[vk::location(11)]] float4 shading : SHADING;
 };
 
@@ -101,6 +103,7 @@ struct VertexOutput
     float3 normal : NORMAL;
     float3 color : COLOR;
     float2 uv : TEXCOORD0;
+    float2 occlusionUv : TEXCOORD1;
     // Couche du tableau de textures : constante par instance, transmise sans
     // interpolation. Interpolée, elle vaut 2,9999999 sur certains pixels,
     // et la conversion en indice de couche (troncature dans la traduction
@@ -146,6 +149,7 @@ VertexOutput vertexMain(VertexInput input)
         + frame.viewProjCol3 * world.w;
     output.color = input.color * input.material.rgb;
     output.uv = input.uv;
+    output.occlusionUv = input.shading.y > 0.5 ? input.uv1 : input.uv;
     output.layer = input.material.a;
     output.cutoff = input.options.x;
     output.second = input.options.z;
@@ -156,30 +160,81 @@ VertexOutput vertexMain(VertexInput input)
     return output;
 }
 
-// Part du soleil qui atteint `world` (1 : éclairé, 0 : à l'ombre), par
-// quatre comparaisons autour du point (bords adoucis).
+// Place d'un point dans la zone d'ombre `zone` : xy de -1 à 1, z profondeur.
+float3 shadowPlace(int zone, float3 world, float3 normal, float offset)
+{
+    float3 p = world + normal * offset;
+    return (frame.shadowCols[zone * 4] * p.x
+        + frame.shadowCols[zone * 4 + 1] * p.y
+        + frame.shadowCols[zone * 4 + 2] * p.z
+        + frame.shadowCols[zone * 4 + 3]).xyz;
+}
+
+// Distance au centre de la zone : 1 sur ses bords.
+float shadowEdge(float3 place)
+{
+    return max(abs(place.x), abs(place.y));
+}
+
+// Quatre comparaisons autour du point (bords adoucis), dans le quart de la
+// carte d'ombre réservé à la zone.
+float shadowTaps(float2 tile, float3 place)
+{
+    float2 uv = (float2(place.x * 0.5 + 0.5, 0.5 - place.y * 0.5) + tile) * 0.5;
+    float depth = saturate(place.z);
+    float texel = frame.settings.z;
+    float sum = shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, -0.5) * texel, depth)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, -0.5) * texel, depth)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, 0.5) * texel, depth)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, 0.5) * texel, depth);
+    return sum * 0.25;
+}
+
+// Part du soleil qui atteint `world` (1 : éclairé, 0 : à l'ombre). La plus
+// petite zone qui contient le point, fondue vers la suivante près de son
+// bord ; au-delà de la dernière : éclairé.
 float sunVisibility(float3 world, float3 normal)
 {
     if (frame.lightDirection.w < 0.5)
         return 1.0;
-    // Décalé le long de la normale : pas d'acné d'ombre sur les surfaces
-    // presque parallèles au soleil.
-    float3 offset = world + normal * frame.settings.w;
-    float4 clip = frame.shadowCol0 * offset.x
-        + frame.shadowCol1 * offset.y
-        + frame.shadowCol2 * offset.z
-        + frame.shadowCol3;
-    float3 ndc = clip.xyz / clip.w;
-    float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    // Hors de la carte d'ombre : éclairé.
-    if (any(uv < 0.0) || any(uv > 1.0) || ndc.z > 1.0 || ndc.z < 0.0)
+    float3 p0 = shadowPlace(0, world, normal, frame.shadowOffsets.x);
+    float3 p1 = shadowPlace(1, world, normal, frame.shadowOffsets.y);
+    float3 p2 = shadowPlace(2, world, normal, frame.shadowOffsets.z);
+    float3 p3 = shadowPlace(3, world, normal, frame.shadowOffsets.w);
+    float3 near = p3;
+    float3 next = p3;
+    float2 nearTile = float2(1.0, 1.0);
+    float2 nextTile = float2(1.0, 1.0);
+    float beyond = 1.0;
+    if (shadowEdge(p0) < 0.95)
+    {
+        near = p0;
+        nearTile = float2(0.0, 0.0);
+        next = p1;
+        nextTile = float2(1.0, 0.0);
+        beyond = 0.0;
+    }
+    else if (shadowEdge(p1) < 0.95)
+    {
+        near = p1;
+        nearTile = float2(1.0, 0.0);
+        next = p2;
+        nextTile = float2(0.0, 1.0);
+        beyond = 0.0;
+    }
+    else if (shadowEdge(p2) < 0.95)
+    {
+        near = p2;
+        nearTile = float2(0.0, 1.0);
+        beyond = 0.0;
+    }
+    float edge = shadowEdge(near);
+    if (edge >= 0.95)
         return 1.0;
-    float texel = frame.settings.z;
-    float sum = shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, -0.5) * texel, ndc.z)
-        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, -0.5) * texel, ndc.z)
-        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, 0.5) * texel, ndc.z)
-        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, 0.5) * texel, ndc.z);
-    return sum * 0.25;
+    float visible = shadowTaps(nearTile, near);
+    float blend = smoothstep(0.8, 0.95, edge);
+    float other = beyond > 0.5 ? 1.0 : shadowTaps(nextTile, next);
+    return lerp(visible, other, blend);
 }
 
 // Somme des lumières de la carte, en variable globale plutôt que locale :
@@ -235,7 +290,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol,
     // assombrie par l'occlusion du matériau.
     float sky = normal.y * 0.5 + 0.5;
-    float occlusion = occlusions.Sample(occlusionSampler, float3(input.uv, round(input.occlusion))).r;
+    float occlusion = occlusions.Sample(occlusionSampler, float3(input.occlusionUv, round(input.occlusion))).r;
     occlusion = lerp(1.0, occlusion, frame.settings.x);
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky) * occlusion;
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));

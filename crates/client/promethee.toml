@@ -26,8 +26,9 @@ ambient_occlusion = true
 # projetées et leurs textures, 16 au plus), "ultra" (32 au plus). Touche F7.
 lighting = "medium"
 
-# Ombres du soleil : "off", "low", "medium" ou "high" (carte d'ombre de 1024,
-# 2048 ou 4096 texels, sur 80 m autour de la vue). Touche F10.
+# Ombres du soleil : "off", "low", "medium" ou "high" (1024, 2048 ou 4096
+# texels par zone ; quatre zones de 60 m à 1,6 km autour de la vue, fines de
+# près et plus grossières au loin). Touche F10.
 shadows = "medium"
 
 # Intensité des lumières de la carte. Leurs unités dans le jeu ne sont pas

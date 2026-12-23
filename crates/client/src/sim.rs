@@ -295,6 +295,7 @@ impl MapScene {
                     translucent: material.translucent,
                     additive: material.additive,
                     occlusion: material.occlusion.and_then(|t| textures.get(t)).cloned(),
+                    occlusion_uv1: material.occlusion_uv1,
                 },
                 None => PartMaterial {
                     color: [0.8; 3],
@@ -306,6 +307,7 @@ impl MapScene {
                     translucent: None,
                     additive: false,
                     occlusion: None,
+                    occlusion_uv1: false,
                 },
             };
         // Matériaux à deux couches : les deux couleurs rendues compatibles
@@ -457,6 +459,7 @@ impl HeroModel {
                     translucent: None,
                     additive: false,
                     occlusion: None,
+                    occlusion_uv1: false,
                 })
                 .collect()
         });
@@ -702,6 +705,7 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
                     color,
                     uv: [0.0; 2],
                     weight: 1.0,
+                    uv1: [0.0; 2],
                 });
             }
             // Face vers le haut, sens antihoraire vu d'au-dessus.
@@ -846,6 +850,7 @@ mod pick_tests {
                     color: [1.0; 3],
                     uv: [0.0; 2],
                     weight: 1.0,
+                    uv1: [0.0; 2],
                 });
             }
             mesh.parts.push(MeshPart {
@@ -889,6 +894,7 @@ mod pick_tests {
                     color: [1.0; 3],
                     uv: [0.0; 2],
                     weight: 1.0,
+                    uv1: [0.0; 2],
                 })
                 .collect(),
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -917,6 +923,7 @@ mod pick_tests {
                 shader: Some(0x21),
                 volume,
                 occlusion: None,
+                occlusion_uv1: false,
             }],
             instances: vec![
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),
