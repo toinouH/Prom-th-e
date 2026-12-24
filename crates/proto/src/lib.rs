@@ -10,6 +10,9 @@
 //! Client → serveur : [`ClientMessage`] ; serveur → client : [`ServerMessage`].
 //! Les deux côtés partagent ce code et la simulation (`promethee-sim`).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod udp;
+
 use promethee_sim::{Command, PlayerState};
 
 /// En-tête de chaque datagramme.

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use promethee_proto::udp::receive_within;
 use promethee_proto::{
     ClientMessage, DEFAULT_PORT, EntityId, EntitySnapshot, MAX_COMMANDS, MAX_DATAGRAM,
     ServerMessage,
@@ -78,25 +79,28 @@ impl Link {
         match self.socket.send(&bytes) {
             Ok(_) => Ok(()),
             // Windows : le port n'était pas encore ouvert en face ; on renverra.
-            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(()),
+            // Tampon d'envoi plein : datagramme perdu, comme en route.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(())
+            }
             Err(e) => Err(e.to_string()),
         }
     }
 
     /// Prochain message du serveur, en attendant au plus `wait`.
     fn receive(&mut self, wait: Duration) -> Result<Option<ServerMessage>, String> {
-        self.socket
-            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))
-            .map_err(|e| e.to_string())?;
-        match self.socket.recv(&mut self.buffer) {
-            Ok(size) => Ok(ServerMessage::decode(&self.buffer[..size]).ok()),
+        match receive_within(&self.socket, &mut self.buffer, wait) {
+            Ok(Some((size, _))) => Ok(ServerMessage::decode(&self.buffer[..size]).ok()),
+            Ok(None) => Ok(None),
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionRefused
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused
                 ) =>
             {
                 Ok(None)
@@ -201,6 +205,7 @@ fn run(
     .expect("adresse locale");
     let socket = UdpSocket::bind(local).map_err(|e| e.to_string())?;
     socket.connect(address).map_err(|e| e.to_string())?;
+    socket.set_nonblocking(true).map_err(|e| e.to_string())?;
     let mut link = Link {
         socket,
         buffer: vec![0; MAX_DATAGRAM + 1],

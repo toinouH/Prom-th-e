@@ -7,7 +7,6 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
-use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -15,6 +14,7 @@ use std::time::{Duration, Instant};
 use client_net::game::{Appearance, EntityId, EntityState, PlayerState};
 use client_net::orpheus::channel::{self, EncodedMessage, MAX_PER_KIND};
 use client_net::orpheus::world::{self, SyntheticEntity, SyntheticLocal};
+use client_net::udp::receive_within;
 use orpheus_wire::bits::{BitReader, BitWriter};
 use orpheus_wire::game_link::{
     ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
@@ -150,16 +150,10 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
     let mut next_tick = Instant::now();
     let mut buffer = [0; MAX_DATAGRAM];
     while !shared.stop.load(Ordering::Relaxed) {
-        match socket.recv_from(&mut buffer) {
-            Ok((count, from)) => {
-                receive(&socket, shared, &mut peers, &buffer[..count], from, epoch)
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => {}
+        // Attente des paquets jusqu'à la prochaine frame, pas au-delà.
+        let wait = next_tick.saturating_duration_since(Instant::now());
+        if let Ok(Some((count, from))) = receive_within(&socket, &mut buffer, wait) {
+            receive(&socket, shared, &mut peers, &buffer[..count], from, epoch);
         }
         // Frames dues : on rattrape les ticks en retard (les minuteries de
         // Windows sont grossières, ~15 ms), au plus MAX_BURST d'un coup.
@@ -203,9 +197,6 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
         if Instant::now() >= next_tick {
             next_tick = Instant::now() + tick; // trop en retard : on repart d'ici
         }
-        // Attente des paquets jusqu'à la prochaine frame, pas au-delà.
-        let wait = next_tick.saturating_duration_since(Instant::now());
-        let _ = socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
     }
 }
 

@@ -17,6 +17,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use promethee_proto::udp::receive_within;
 use promethee_proto::{ClientMessage, EntityId, EntitySnapshot, MAX_DATAGRAM, ServerMessage};
 use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
 use promethee_sim::{Command, PlayerState};
@@ -126,6 +127,7 @@ impl Server {
     /// Ouvre le port et lance la partie.
     pub fn start(config: Config) -> io::Result<Self> {
         let socket = UdpSocket::bind(SocketAddr::new(config.bind, config.port))?;
+        socket.set_nonblocking(true)?;
         let address = socket.local_addr()?;
         let (sender, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -193,18 +195,12 @@ impl Game {
                 if now >= next {
                     break;
                 }
-                self.socket.set_read_timeout(Some(next - now))?;
-                match self.socket.recv_from(&mut buffer) {
-                    Ok((size, from)) => self.receive(&buffer[..size], from),
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::WouldBlock
-                                | io::ErrorKind::TimedOut
-                                // Windows : un datagramme précédent n'a pas
-                                // trouvé de destinataire.
-                                | io::ErrorKind::ConnectionReset
-                        ) => {}
+                match receive_within(&self.socket, &mut buffer, next - now) {
+                    Ok(Some((size, from))) => self.receive(&buffer[..size], from),
+                    Ok(None) => {}
+                    // Windows : un datagramme précédent n'a pas trouvé de
+                    // destinataire.
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
                     Err(e) => return Err(e),
                 }
             }

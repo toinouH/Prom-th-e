@@ -19,6 +19,9 @@ pub mod orpheus;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use promethee_proto::udp;
+
 /// Canal d'un message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Channel {

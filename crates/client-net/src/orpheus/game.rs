@@ -34,9 +34,13 @@ use orpheus_wire::game_link::{
 };
 use orpheus_wire::jam_codec::{Fields, Schemas, Value};
 
+use promethee_proto::udp::receive_within;
+
 use super::channel::{self, Channel, EncodedMessage, MAX_PER_KIND, Message};
 use super::lobby::Handoff;
 
+/// Attente maximale d'un paquet du serveur.
+const RECEIVE_WAIT: Duration = Duration::from_millis(20);
 /// Intervalle maximum entre deux paquets envoyés.
 pub const KEEPALIVE: Duration = Duration::from_secs(1);
 /// Délai avant de renvoyer un message fiable non acquitté.
@@ -143,7 +147,7 @@ impl GameLink {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "aucune adresse IPv4"))?;
         let socket = UdpSocket::bind(("0.0.0.0", 0))?;
         socket.connect(server)?;
-        socket.set_read_timeout(Some(Duration::from_millis(20)))?;
+        socket.set_nonblocking(true)?;
         let mut link = Self {
             socket,
             cipher: LinkCipher::new(handoff.key_in, handoff.key_out),
@@ -180,7 +184,13 @@ impl GameLink {
             payload,
         };
         let datagram = self.cipher.seal(&packet).map_err(|_| GameError::Seal)?;
-        self.socket.send(&datagram)?;
+        match self.socket.send(&datagram) {
+            // Tampon d'envoi plein : paquet perdu, comme en route.
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            sent => {
+                sent?;
+            }
+        }
         self.next_sequence = self.next_sequence.wrapping_add(1);
         self.last_sent = Instant::now();
         Ok(sequence)
@@ -190,8 +200,8 @@ impl GameLink {
     fn receive(&mut self) -> Result<Option<Packet>, GameError> {
         let mut buffer = [0; MAX_DATAGRAM];
         loop {
-            match self.socket.recv(&mut buffer) {
-                Ok(count) => {
+            match receive_within(&self.socket, &mut buffer, RECEIVE_WAIT)? {
+                Some((count, _)) => {
                     // Paquet non authentifié, d'une autre connexion ou rejoué : ignoré.
                     let Some(packet) = self.cipher.open(&buffer[..count]) else {
                         continue;
@@ -202,16 +212,7 @@ impl GameLink {
                     self.acknowledged(packet.ack, packet.ack_bits);
                     return Ok(Some(packet));
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    return Ok(None);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error.into()),
+                None => return Ok(None),
             }
         }
     }

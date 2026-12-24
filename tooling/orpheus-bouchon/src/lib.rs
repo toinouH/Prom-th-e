@@ -179,7 +179,7 @@ impl Bouchon {
         let lobby_listener = TcpListener::bind((config.bind, config.lobby_port))?;
         let game_socket = UdpSocket::bind((config.bind, config.game_port))?;
         lobby_listener.set_nonblocking(true)?;
-        game_socket.set_read_timeout(Some(Duration::from_millis(2)))?;
+        game_socket.set_nonblocking(true)?;
         let lobby = lobby_listener.local_addr()?;
         let game = game_socket.local_addr()?;
         let (steps_tx, steps) = mpsc::channel();
