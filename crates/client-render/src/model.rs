@@ -301,6 +301,10 @@ struct ModelPipeline {
     light_grid: Option<GpuLightGrid>,
     /// Carte d'ombre du soleil (ou une carte vide d'un texel sans ombre).
     shadow: ShadowTarget,
+    /// Ombre de la carte gardée à part de celle des mobiles : demande de
+    /// copier une texture de profondeur, ce que wgpu ne sait pas faire sous GL
+    /// (il la lit comme une couleur).
+    split_shadows: bool,
     shadow_sampler: Sampler,
     shadow_layout: BindGroupLayoutDescriptor,
     shadow_shader: Handle<Shader>,
@@ -360,7 +364,17 @@ struct GpuLightGrid {
 /// dessin.
 struct ShadowTarget {
     resolution: u32,
+    texture: bevy::render::render_resource::Texture,
     view: TextureView,
+    layers: Vec<TextureView>,
+    /// Ombre de la carte seule, pour les zones avec des mobiles : recopiée
+    /// dans la carte d'ombre avant d'y dessiner les mobiles. `None` : pas
+    /// d'ombre, ou copie impossible (la carte est alors redessinée avec eux).
+    scenery: Option<Scenery>,
+}
+
+struct Scenery {
+    texture: bevy::render::render_resource::Texture,
     layers: Vec<TextureView>,
 }
 
@@ -460,16 +474,17 @@ impl Casters {
     }
 }
 
-/// Une zone d'ombre : la carte est triée quand la zone avance, les mobiles à
-/// chaque image, et la couche n'est redessinée que si l'un d'eux a changé.
+/// Une zone d'ombre : la carte est triée et dessinée quand la zone avance,
+/// les mobiles quand ils bougent. Rien n'est refait si rien n'a changé.
 #[derive(Default)]
 struct ShadowZone {
     /// Vue du soleil et rangement de la carte dont vient `fixed`.
     key: Option<(Mat4, u32)>,
     fixed: Casters,
     mobile: Casters,
-    /// À redessiner ; remis à faux par le dessin.
-    stale: std::sync::atomic::AtomicBool,
+    /// Carte à redessiner, mobiles à redessiner ; remis à faux par le dessin.
+    fixed_stale: std::sync::atomic::AtomicBool,
+    mobile_stale: std::sync::atomic::AtomicBool,
 }
 
 /// Un appel de dessin : une partie d'un maillage, ses instances, et les
@@ -525,6 +540,7 @@ fn init_model_pipeline(
     mut commands: Commands,
     device: Res<RenderDevice>,
     shader: Res<ModelShader>,
+    adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
 ) {
     let layout = BindGroupLayoutDescriptor::new(
         "model_frame",
@@ -642,7 +658,8 @@ fn init_model_pipeline(
         fixed_occlusions: HashMap::new(),
         projections: None,
         light_grid: None,
-        shadow: shadow_target(&device, None),
+        shadow: shadow_target(&device, None, false),
+        split_shadows: adapter.backend != wgpu::Backend::Gl,
         shadow_sampler: device.create_sampler(&SamplerDescriptor {
             label: Some("model_shadow"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -854,39 +871,56 @@ fn shadow_pipeline_descriptor(pipeline: &ModelPipeline) -> RenderPipelineDescrip
 
 /// Carte d'ombre de `resolution` texels de côté, ou d'un texel (aucune
 /// ombre : le shader ne la lit pas).
-fn shadow_target(device: &RenderDevice, resolution: Option<u32>) -> ShadowTarget {
+fn shadow_target(device: &RenderDevice, resolution: Option<u32>, split: bool) -> ShadowTarget {
     let size = resolution.unwrap_or(1);
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("model_shadow"),
-        size: Extent3d {
-            width: size,
-            height: size,
-            // Toujours plusieurs couches : sous GL, une seule ferait une
-            // texture 2D, pas un tableau.
-            depth_or_array_layers: ZONES as u32,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: SHADOW_FORMAT,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let layer = |index: u32| {
-        texture.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2),
-            base_array_layer: index,
-            array_layer_count: Some(1),
-            ..Default::default()
-        })
+    let array = |label, layers: u32, usage| {
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | usage,
+            view_formats: &[],
+        });
+        let views: Vec<TextureView> = (0..layers)
+            .map(|index| {
+                texture.create_view(&TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: index,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        (texture, views)
     };
+    // Toujours plusieurs couches : sous GL, une seule ferait une texture 2D,
+    // pas un tableau.
+    let (texture, layers) = array(
+        "model_shadow",
+        ZONES as u32,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+    );
+    let scenery = resolution.filter(|_| split).map(|_| {
+        let zones = lighting::MOBILE_SHADOW_ZONES as u32;
+        let (texture, layers) = array("model_shadow_scenery", zones, TextureUsages::COPY_SRC);
+        Scenery { texture, layers }
+    });
     ShadowTarget {
         resolution: resolution.unwrap_or(0),
         view: texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
             ..Default::default()
         }),
-        layers: (0..ZONES as u32).map(layer).collect(),
+        texture,
+        layers,
+        scenery,
     }
 }
 
@@ -1096,8 +1130,9 @@ struct PrepareStats {
     batches: usize,
     uploads: u32,
     rebuilds: u32,
-    /// Zones d'ombre à redessiner.
+    /// Zones d'ombre à redessiner : carte, et mobiles.
     shadows: u32,
+    mobile_shadows: u32,
 }
 
 fn mesh_key(mesh: &Arc<ModelMesh>) -> usize {
@@ -1489,7 +1524,7 @@ fn upload_scene(
         .and(lighting.shadows.resolution())
         .map(|side| side.min(device.limits().max_texture_dimension_2d));
     if pipeline.shadow.resolution != tile.unwrap_or(0) {
-        pipeline.shadow = shadow_target(device, tile);
+        pipeline.shadow = shadow_target(device, tile, pipeline.split_shadows);
         pipeline.shadow_zones = Default::default();
         pipeline.frame_stale = true;
     }
@@ -1503,19 +1538,19 @@ fn upload_scene(
         for (index, (zone, matrix)) in zones.enumerate() {
             let extent = lighting::SHADOW_EXTENTS[index];
             let key = Some((matrix, pipeline.fixed_generation));
-            let mut changed = zone.key != key;
-            if changed {
+            if zone.key != key {
                 zone.key = key;
+                *zone.fixed_stale.get_mut() = true;
+                pipeline.stats.shadows += 1;
                 zone.fixed.fill(device, queue, fixed, &matrix, extent, tile);
             }
-            if index < lighting::MOBILE_SHADOW_ZONES {
-                changed |= zone
+            if index < lighting::MOBILE_SHADOW_ZONES
+                && zone
                     .mobile
-                    .fill(device, queue, &mobile, &matrix, extent, tile);
-            }
-            if changed {
-                *zone.stale.get_mut() = true;
-                pipeline.stats.shadows += 1;
+                    .fill(device, queue, &mobile, &matrix, extent, tile)
+            {
+                *zone.mobile_stale.get_mut() = true;
+                pipeline.stats.mobile_shadows += 1;
             }
         }
     }
@@ -1620,7 +1655,7 @@ fn prepare_model(
                 "rendu : préparation {:.2} ms en moyenne ({:.2} ms au plus), \
                  {} fiches visibles sur {}, {} appels de dessin, \
                  {} envois d'instances, {} rangements de la carte, \
-                 {} zones d'ombre redessinées",
+                 ombres redessinées : {} de la carte, {} des mobiles",
                 s.time.as_secs_f64() * 1000.0 / f64::from(s.frames.max(1)),
                 s.longest.as_secs_f64() * 1000.0,
                 s.visible,
@@ -1628,7 +1663,8 @@ fn prepare_model(
                 s.batches,
                 s.uploads,
                 s.rebuilds,
-                s.shadows
+                s.shadows,
+                s.mobile_shadows
             );
             pipeline.stats = PrepareStats::default();
             pipeline.stats_started = Some(now);
@@ -1792,7 +1828,10 @@ fn draw_model(
             ) else {
                 continue;
             };
-            if !zone.stale.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            use std::sync::atomic::Ordering::Relaxed;
+            let fixed = zone.fixed_stale.swap(false, Relaxed);
+            let mobile = zone.mobile_stale.swap(false, Relaxed);
+            if !fixed && !mobile {
                 continue;
             }
             let columns = matrix.to_cols_array_2d();
@@ -1807,15 +1846,17 @@ fn draw_model(
                 index as u64 * SHADOW_STRIDE,
                 &params.to_bytes(),
             );
-            let mut pass = ctx
-                .command_encoder()
-                .begin_render_pass(&RenderPassDescriptor {
+            let draw = |encoder: &mut wgpu::CommandEncoder,
+                        view: &TextureView,
+                        load,
+                        casters: &[&Casters]| {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("model_shadow"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                        view: layer,
+                        view,
                         depth_ops: Some(Operations {
-                            load: LoadOp::Clear(1.0),
+                            load,
                             store: StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -1824,10 +1865,54 @@ fn draw_model(
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-            pass.set_pipeline(shadow_pipeline);
-            pass.set_bind_group(shadow::sun::GROUP, group, &[]);
-            zone.fixed.draw(&mut pass, &pipeline.meshes);
-            zone.mobile.draw(&mut pass, &pipeline.meshes);
+                pass.set_pipeline(shadow_pipeline);
+                pass.set_bind_group(shadow::sun::GROUP, group, &[]);
+                for casters in casters {
+                    casters.draw(&mut pass, &pipeline.meshes);
+                }
+            };
+            let encoder = ctx.command_encoder();
+            let scenery = pipeline
+                .shadow
+                .scenery
+                .as_ref()
+                .and_then(|s| Some((&s.texture, s.layers.get(index)?)));
+            let Some((texture, kept)) = scenery else {
+                draw(
+                    encoder,
+                    layer,
+                    LoadOp::Clear(1.0),
+                    &[&zone.fixed, &zone.mobile],
+                );
+                continue;
+            };
+            if fixed {
+                draw(encoder, kept, LoadOp::Clear(1.0), &[&zone.fixed]);
+            }
+            let side = pipeline.shadow.resolution;
+            let origin = Origin3d {
+                x: 0,
+                y: 0,
+                z: index as u32,
+            };
+            let place = |texture| TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin,
+                aspect: TextureAspect::All,
+            };
+            encoder.copy_texture_to_texture(
+                place(texture),
+                place(&pipeline.shadow.texture),
+                Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+            if !zone.mobile.batches.is_empty() {
+                draw(encoder, layer, LoadOp::Load, &[&zone.mobile]);
+            }
         }
         shadowed = true;
     }
