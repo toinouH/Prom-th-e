@@ -129,11 +129,7 @@ fn tune_lighting(keys: Res<ButtonInput<KeyCode>>, mut lighting: ResMut<client_re
     }
     if keys.just_pressed(KeyCode::F7) {
         lighting.level = lighting.level.next();
-        info!(
-            "éclairage : {} ({} lumière(s) de la carte au plus) (F7)",
-            lighting.level.name(),
-            lighting.level.max_lights()
-        );
+        info!("éclairage : {} (F7)", lighting.level.name());
     }
     let scale = match (
         keys.just_pressed(KeyCode::F8),

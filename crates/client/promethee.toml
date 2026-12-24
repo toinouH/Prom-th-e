@@ -21,9 +21,9 @@ backend = "auto"
 # Touche F6 en jeu pour comparer.
 ambient_occlusion = true
 
-# Éclairage : "low" (soleil et ambiance), "medium" (+ les 8 lumières
-# ponctuelles de la carte les plus utiles à la vue), "high" (+ les lumières
-# projetées et leurs textures, 16 au plus), "ultra" (32 au plus). Touche F7.
+# Éclairage : "low" (soleil et ambiance), "medium" (+ les lumières
+# ponctuelles de la carte), "high" (+ les lumières projetées et leurs
+# textures), "ultra" (portée doublée, fin plus douce). Touche F7.
 lighting = "medium"
 
 # Ombres du soleil : "off", "low", "medium" ou "high" (1024, 2048 ou 4096

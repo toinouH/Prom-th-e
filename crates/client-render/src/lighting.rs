@@ -9,6 +9,7 @@
 //! l'échelle des lumières et leur portée. Ces valeurs sont choisies à l'œil
 //! et réglables en jeu.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::math::{Mat4, Quat, Vec3};
@@ -18,9 +19,13 @@ use bevy::render::extract_resource::ExtractResource;
 use client_assets::texture::TextureData;
 use glam::camera::rh::{proj::directx::orthographic, view::look_at_mat4};
 
-/// Lumières transmises au shader à chaque image, au plus (`MAX_LIGHTS` de
+/// Largeur de la texture des lumières, en texels (`LIGHT_DATA_WIDTH` de
 /// `model.slang`).
-pub const MAX_LIGHTS: usize = 32;
+pub const DATA_WIDTH: usize = 1024;
+/// Côté minimal d'une case de la grille des lumières, en mètres.
+const MIN_CELL: f32 = 4.0;
+/// Cases par axe, au plus (la case grandit avec la carte).
+const MAX_CELLS: f32 = 48.0;
 
 /// Seuil sous lequel une lumière ne compte plus : sa portée est la distance
 /// où couleur × intensité / distance² tombe à cette valeur. Choisi à l'œil.
@@ -71,10 +76,10 @@ impl MapLight {
     }
 
     /// Portée (m) pour une échelle donnée : là où la lumière tombe sous
-    /// [`LIGHT_THRESHOLD`].
-    pub fn range(&self, scale: f32) -> f32 {
+    /// `threshold` ([`LightingLevel::threshold`]).
+    pub fn range(&self, scale: f32, threshold: f32) -> f32 {
         let brightest = self.radiance.iter().copied().fold(0.0, f32::max) * scale;
-        (brightest / LIGHT_THRESHOLD)
+        (brightest / threshold)
             .max(0.0)
             .sqrt()
             .clamp(MIN_RANGE, MAX_RANGE)
@@ -87,26 +92,30 @@ impl MapLight {
 pub enum LightingLevel {
     /// Soleil et ambiance seulement.
     Low,
-    /// + les lumières ponctuelles de la carte, les 8 plus utiles à la vue.
+    /// + toutes les lumières ponctuelles de la carte.
     #[default]
     Medium,
-    /// + les lumières projetées (« frustum ») et leurs textures, 16 au plus.
+    /// + les lumières projetées (« frustum ») et leurs textures.
     High,
-    /// Comme élevé, 32 lumières au plus.
+    /// Comme élevé, avec une portée doublée : fin des lumières plus douce.
     Ultra,
 }
 
 impl LightingLevel {
     pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
 
-    /// Lumières de la carte transmises à chaque image.
-    pub fn max_lights(self) -> usize {
-        match self {
-            Self::Low => 0,
-            Self::Medium => 8,
-            Self::High => 16,
-            Self::Ultra => MAX_LIGHTS,
+    /// Seuil de portée des lumières à ce niveau.
+    pub fn threshold(self) -> f32 {
+        if self == Self::Ultra {
+            LIGHT_THRESHOLD / 4.0
+        } else {
+            LIGHT_THRESHOLD
         }
+    }
+
+    /// Une lumière est-elle affichée à ce niveau ?
+    pub fn shows(self, light: &MapLight) -> bool {
+        self > Self::Low && (!light.projected || self.projected_lights())
     }
 
     /// Les lumières projetées (« frustum ») sont-elles gardées ?
@@ -223,50 +232,137 @@ impl Default for Lighting {
 pub const SUN_COLOR: [f32; 3] = [0.85, 0.82, 0.78];
 pub const AMBIENT: f32 = 0.35;
 
-/// Lumières à transmettre au shader pour une vue : celles dont la sphère de
-/// portée touche le cône de vision, de la plus utile à la moins utile
-/// (éclat / distance² à l'œil, la distance comptée depuis le bord de leur
-/// portée), au plus `level.max_lights()`. Le second nombre est leur poids :
-/// les dernières retenues s'effacent en approchant du score de la première
-/// écartée, pour ne pas s'allumer ou s'éteindre d'un coup.
-pub fn select_lights(
-    lights: &[MapLight],
-    lighting: &Lighting,
-    eye: Vec3,
-    sees: impl Fn(Vec3, f32) -> bool,
-) -> Vec<(usize, f32)> {
-    let max = lighting.level.max_lights();
-    if max == 0 {
-        return Vec::new();
-    }
-    let mut scored: Vec<(f32, usize)> = lights
-        .iter()
-        .enumerate()
-        .filter(|(_, light)| !light.projected || lighting.level.projected_lights())
-        .filter_map(|(i, light)| {
-            let range = light.range(lighting.light_scale);
-            if !sees(light.position, range) {
-                return None;
-            }
-            let brightest = light.radiance.iter().copied().fold(0.0, f32::max);
-            let gap = (light.position.distance(eye) - range).max(1.0);
-            Some((brightest / (gap * gap), i))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let cut = scored.get(max).map_or(0.0, |(score, _)| *score);
-    scored
-        .into_iter()
-        .take(max)
-        .map(|(score, i)| {
-            let weight = if cut > 0.0 {
-                ((score / cut - 1.0) / 0.5).clamp(0.0, 1.0)
-            } else {
-                1.0
+/// Lumières de la carte rangées par cases du monde : chaque case liste toutes
+/// les lumières dont la portée la touche. Un point est donc éclairé pareil où
+/// que soit la caméra. (Choisir les lumières selon la vue, avec un nombre
+/// limité, les allumait et les éteignait quand le joueur se déplaçait.)
+#[derive(Clone, Debug, Default)]
+pub struct LightGrid {
+    /// Contenu de la texture `lightData` de `model.slang`.
+    pub texels: Vec<[f32; 4]>,
+    pub origin: Vec3,
+    /// Côté d'une case, en mètres.
+    pub cell: f32,
+    /// Nombre de cases par axe.
+    pub size: [usize; 3],
+    /// Premier texel des cases ; 0 : aucune lumière.
+    pub first_cell: usize,
+    /// Lumières gardées, et le plus grand nombre dans une case.
+    pub lights: usize,
+    pub busiest: usize,
+}
+
+impl LightGrid {
+    /// `layers` : couche de la texture de projection de chaque lumière.
+    pub fn build(lights: &[MapLight], layers: &[Option<u32>], lighting: &Lighting) -> Self {
+        let scale = lighting.light_scale.max(0.0);
+        let threshold = lighting.level.threshold();
+        let kept: Vec<(usize, &MapLight, f32)> = lights
+            .iter()
+            .enumerate()
+            .filter(|(_, light)| scale > 0.0 && lighting.level.shows(light))
+            .map(|(i, light)| (i, light, light.range(scale, threshold)))
+            .collect();
+        if kept.is_empty() {
+            return Self::default();
+        }
+        let mut texels = Vec::new();
+        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for (i, light, range) in &kept {
+            low = low.min(light.position - *range);
+            high = high.max(light.position + *range);
+            let layer = layers
+                .get(*i)
+                .copied()
+                .flatten()
+                .filter(|_| light.cone.is_some());
+            let [r, g, b] = light.radiance.map(|c| c * scale);
+            let (forward, up) = match light.cone {
+                Some(half) => {
+                    let half = half.clamp(1e-3, 1.5);
+                    (
+                        light.forward().extend(1.0 / half.tan()),
+                        light.up().extend(half.cos()),
+                    )
+                }
+                None => Default::default(),
             };
-            (i, weight)
-        })
-        .collect()
+            texels.extend([
+                light.position.extend(1.0 / (range * range)).to_array(),
+                [r, g, b, layer.map_or(0.0, |l| l as f32 + 1.0)],
+                forward.to_array(),
+                up.to_array(),
+            ]);
+        }
+        let extent = high - low;
+        let cell = (extent.max_element() / MAX_CELLS).max(MIN_CELL);
+        let size = (extent / cell)
+            .to_array()
+            .map(|n| (n.ceil() as usize).max(1));
+        let first_cell = texels.len();
+        let cells = size[0] * size[1] * size[2];
+        texels.resize(first_cell + cells, [0.0; 4]);
+        // Cases voisines aux mêmes lumières : une seule liste.
+        let mut known: HashMap<Vec<usize>, usize> = HashMap::new();
+        let mut busiest = 0;
+        for index in 0..cells {
+            let place = [
+                index % size[0],
+                index / size[0] % size[1],
+                index / size[0] / size[1],
+            ];
+            let corner = low + Vec3::from_array(place.map(|n| n as f32)) * cell;
+            let list: Vec<usize> = kept
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, light, range))| {
+                    let nearest = light.position.clamp(corner, corner + cell);
+                    nearest.distance_squared(light.position) <= range * range
+                })
+                .map(|(slot, _)| slot)
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            busiest = busiest.max(list.len());
+            let count = list.len();
+            let start = *known.entry(list).or_insert_with_key(|list| {
+                let start = texels.len();
+                for four in list.chunks(4) {
+                    let mut texel = [0.0; 4];
+                    for (value, slot) in texel.iter_mut().zip(four) {
+                        *value = *slot as f32;
+                    }
+                    texels.push(texel);
+                }
+                start
+            });
+            texels[first_cell + index] = [start as f32, count as f32, 0.0, 0.0];
+        }
+        Self {
+            texels,
+            origin: low,
+            cell,
+            size,
+            first_cell,
+            lights: kept.len(),
+            busiest,
+        }
+    }
+
+    /// Numéros des lumières de la case d'un point (parmi celles gardées).
+    #[cfg(test)]
+    fn at(&self, point: Vec3) -> Vec<usize> {
+        let place = ((point - self.origin) / self.cell).floor().to_array();
+        if (0..3).any(|a| place[a] < 0.0 || place[a] >= self.size[a] as f32) {
+            return Vec::new();
+        }
+        let [x, y, z] = place.map(|n| n as usize);
+        let cell = self.texels[self.first_cell + x + self.size[0] * (y + self.size[1] * z)];
+        (0..cell[1] as usize)
+            .map(|i| self.texels[cell[0] as usize + i / 4][i % 4] as usize)
+            .collect()
+    }
 }
 
 /// Vue-projection orthographique du soleil, centrée sur `focus` : un carré
@@ -326,63 +422,49 @@ mod tests {
 
     #[test]
     fn range_follows_brightness() {
-        assert!((light(0.0, 2.0).range(1.0) - 10.0).abs() < 1e-4);
-        assert_eq!(light(0.0, 0.0).range(1.0), MIN_RANGE);
-        assert_eq!(light(0.0, 1e6).range(1.0), MAX_RANGE);
+        assert!((light(0.0, 2.0).range(1.0, LIGHT_THRESHOLD) - 10.0).abs() < 1e-4);
+        assert_eq!(light(0.0, 0.0).range(1.0, LIGHT_THRESHOLD), MIN_RANGE);
+        assert_eq!(light(0.0, 1e6).range(1.0, LIGHT_THRESHOLD), MAX_RANGE);
     }
 
+    /// Partout où une lumière éclaire, sa case la contient ; aucune n'est
+    /// écartée parce que d'autres sont plus proches ou plus fortes.
     #[test]
-    fn selection_prefers_near_bright_lights_and_respects_the_level() {
-        let lights = vec![light(50.0, 2.0), light(3.0, 2.0), light(20.0, 2.0), {
-            let mut projected = light(1.0, 5.0);
-            projected.projected = true;
-            projected
-        }];
-        let mut lighting = Lighting {
-            level: LightingLevel::Medium,
-            ..Lighting::default()
-        };
-        let picked =
-            |lights: &[MapLight], lighting: &Lighting, eye, sees: &dyn Fn(Vec3, f32) -> bool| {
-                select_lights(lights, lighting, eye, sees)
-                    .into_iter()
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>()
-            };
-        let all = |_: Vec3, _: f32| true;
-        assert_eq!(picked(&lights, &lighting, Vec3::ZERO, &all), [1, 2, 0]);
-        lighting.level = LightingLevel::High;
-        assert_eq!(picked(&lights, &lighting, Vec3::ZERO, &all)[0], 3);
-        lighting.level = LightingLevel::Low;
-        assert!(picked(&lights, &lighting, Vec3::ZERO, &all).is_empty());
-        // Hors de la vue : écartée.
-        lighting.level = LightingLevel::Medium;
-        let left_only = |p: Vec3, r: f32| p.x - r < 10.0;
-        assert_eq!(picked(&lights, &lighting, Vec3::ZERO, &left_only), [1]);
-    }
-
-    /// Une lumière à la limite du nombre permis s'efface : son poids est
-    /// proche de 0 quand la suivante, presque aussi utile, est écartée.
-    #[test]
-    fn lights_fade_at_the_selection_limit() {
+    fn grid_lists_every_light_that_reaches_a_point() {
+        let lights: Vec<_> = (0..60)
+            .map(|i| light((i * 37 % 60) as f32, 3.0 + (i % 7) as f32))
+            .collect();
         let lighting = Lighting {
             level: LightingLevel::Medium,
             ..Lighting::default()
         };
-        let mut lights: Vec<_> = (0..7).map(|_| light(3.0, 2.0)).collect();
-        lights.push(light(30.0, 2.0));
-        let weights = |lights: &[MapLight]| -> Vec<f32> {
-            select_lights(lights, &lighting, Vec3::ZERO, |_, _| true)
-                .into_iter()
-                .map(|(_, w)| w)
-                .collect()
+        let grid = LightGrid::build(&lights, &[], &lighting);
+        assert_eq!(grid.lights, 60);
+        assert!(grid.busiest > 32, "{}", grid.busiest);
+        for step in 0..400 {
+            let point = Vec3::new(step as f32 * 0.31, (step % 9) as f32 - 4.0, 1.3);
+            let listed = grid.at(point);
+            for (i, light) in lights.iter().enumerate() {
+                if light.position.distance(point) < light.range(1.0, LIGHT_THRESHOLD) {
+                    assert!(listed.contains(&i), "lumière {i} absente à {point}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_respects_the_level() {
+        let mut projected = light(1.0, 5.0);
+        projected.projected = true;
+        let lights = [light(0.0, 2.0), projected];
+        let kept = |level| {
+            let lighting = Lighting {
+                level,
+                ..Lighting::default()
+            };
+            LightGrid::build(&lights, &[], &lighting).lights
         };
-        assert_eq!(weights(&lights), [1.0; 8], "aucune écartée");
-        lights.push(light(30.1, 2.0));
-        let faded = weights(&lights);
-        assert_eq!(faded.len(), 8);
-        assert!(faded[..7].iter().all(|w| *w == 1.0));
-        assert!(faded[7] < 0.1, "{faded:?}");
+        assert_eq!(LightingLevel::ALL.map(kept), [0, 1, 2, 2]);
     }
 
     #[test]

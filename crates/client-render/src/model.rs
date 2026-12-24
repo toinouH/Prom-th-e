@@ -57,6 +57,7 @@ const _: () = assert!(
         && model::projection_sampler::GROUP == 0
         && model::shadow_map::GROUP == 0
         && model::shadow_sampler::GROUP == 0
+        && model::light_data::GROUP == 0
         && shadow::sun::GROUP == 0
 );
 
@@ -296,6 +297,8 @@ struct ModelPipeline {
     fixed_occlusions: HashMap<usize, Arc<TextureData>>,
     /// Textures de projection des lumières de la carte.
     projections: Option<Projections>,
+    /// Lumières de la carte rangées par cases, pour le shader.
+    light_grid: Option<GpuLightGrid>,
     /// Carte d'ombre du soleil (ou une carte vide d'un texel sans ombre).
     shadow: ShadowTarget,
     shadow_sampler: Sampler,
@@ -342,6 +345,14 @@ struct Projections {
     view: TextureView,
     /// Couche de chaque lumière (`None` : sans texture utilisable).
     layers: Vec<Option<u32>>,
+}
+
+/// Grille des lumières dans sa texture, et ce qui l'a produite.
+struct GpuLightGrid {
+    /// Adresse du vecteur de lumières, échelle (bits) et niveau.
+    key: (usize, u32, lighting::LightingLevel),
+    grid: lighting::LightGrid,
+    view: TextureView,
 }
 
 /// Carte d'ombre : la cible de profondeur et sa vue pour la lecture.
@@ -444,6 +455,16 @@ fn init_model_pipeline(
                 count: None,
             },
             BindGroupLayoutEntry {
+                binding: model::light_data::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
                 binding: model::shadow_sampler::BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Sampler(SamplerBindingType::Comparison),
@@ -509,6 +530,7 @@ fn init_model_pipeline(
         occlusions: None,
         fixed_occlusions: HashMap::new(),
         projections: None,
+        light_grid: None,
         shadow: shadow_target(&device, None),
         shadow_sampler: device.create_sampler(&SamplerDescriptor {
             label: Some("model_shadow"),
@@ -842,6 +864,69 @@ fn build_projections(
         }),
         _texture: texture,
         layers,
+    }
+}
+
+/// Range les lumières par cases et envoie la grille dans une texture.
+fn build_light_grid(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    key: (usize, u32, lighting::LightingLevel),
+    lights: &[MapLight],
+    layers: &[Option<u32>],
+    lighting: &Lighting,
+) -> GpuLightGrid {
+    let mut grid = lighting::LightGrid::build(lights, layers, lighting);
+    let width = lighting::DATA_WIDTH;
+    let height = grid.texels.len().div_ceil(width).max(1);
+    grid.texels.resize(width * height, [0.0; 4]);
+    let bytes: Vec<u8> = grid
+        .texels
+        .iter()
+        .flatten()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    let size = Extent3d {
+        width: width as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("model_light_grid"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba32Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        &bytes,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width as u32 * 16),
+            rows_per_image: Some(height as u32),
+        },
+        size,
+    );
+    if grid.lights > 0 {
+        info!(
+            "lumières : {} affichée(s), grille {:?} de {:.1} m, {} au plus par case, {} Kio",
+            grid.lights,
+            grid.size,
+            grid.cell,
+            grid.busiest,
+            bytes.len() / 1024
+        );
+    }
+    // La copie du processeur ne sert plus.
+    grid.texels = Vec::new();
+    GpuLightGrid {
+        key,
+        grid,
+        view: texture.create_view(&TextureViewDescriptor::default()),
     }
 }
 
@@ -1356,6 +1441,23 @@ fn upload_scene(
         pipeline.projections = Some(build_projections(device, queue, &scene.lights));
         pipeline.frame_stale = true;
     }
+    let grid_key = (lights_key, lighting.light_scale.to_bits(), lighting.level);
+    if pipeline
+        .light_grid
+        .as_ref()
+        .is_none_or(|g| g.key != grid_key)
+    {
+        let layers = pipeline.projections.as_ref().map_or(&[][..], |p| &p.layers);
+        pipeline.light_grid = Some(build_light_grid(
+            device,
+            queue,
+            grid_key,
+            &scene.lights,
+            layers,
+            lighting,
+        ));
+        pipeline.frame_stale = true;
+    }
 
     let stats = &mut pipeline.stats;
     stats.instances = count;
@@ -1450,32 +1552,44 @@ fn prepare_model(
             .as_ref()
             .expect("textures de projection")
             .view;
-        pipeline.bind_group = Some(device.create_bind_group(
-            "model_frame",
-            &pipeline_cache.get_bind_group_layout(&pipeline.layout),
-            &[
-                BindGroupEntry {
-                    binding: model::frame::BINDING,
-                    resource: pipeline.uniform.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: model::projections::BINDING,
-                    resource: BindingResource::TextureView(projections),
-                },
-                BindGroupEntry {
-                    binding: model::projection_sampler::BINDING,
-                    resource: BindingResource::Sampler(&pipeline.sampler),
-                },
-                BindGroupEntry {
-                    binding: model::shadow_map::BINDING,
-                    resource: BindingResource::TextureView(&pipeline.shadow.view),
-                },
-                BindGroupEntry {
-                    binding: model::shadow_sampler::BINDING,
-                    resource: BindingResource::Sampler(&pipeline.shadow_sampler),
-                },
-            ],
-        ));
+        pipeline.bind_group = Some(
+            device.create_bind_group(
+                "model_frame",
+                &pipeline_cache.get_bind_group_layout(&pipeline.layout),
+                &[
+                    BindGroupEntry {
+                        binding: model::frame::BINDING,
+                        resource: pipeline.uniform.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: model::projections::BINDING,
+                        resource: BindingResource::TextureView(projections),
+                    },
+                    BindGroupEntry {
+                        binding: model::projection_sampler::BINDING,
+                        resource: BindingResource::Sampler(&pipeline.sampler),
+                    },
+                    BindGroupEntry {
+                        binding: model::shadow_map::BINDING,
+                        resource: BindingResource::TextureView(&pipeline.shadow.view),
+                    },
+                    BindGroupEntry {
+                        binding: model::light_data::BINDING,
+                        resource: BindingResource::TextureView(
+                            &pipeline
+                                .light_grid
+                                .as_ref()
+                                .expect("grille des lumières")
+                                .view,
+                        ),
+                    },
+                    BindGroupEntry {
+                        binding: model::shadow_sampler::BINDING,
+                        resource: BindingResource::Sampler(&pipeline.shadow_sampler),
+                    },
+                ],
+            ),
+        );
         pipeline.frame_stale = false;
     }
     if pipeline.shadow_bind_groups.is_empty() {
@@ -1543,13 +1657,11 @@ fn prepare_model(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "système de rendu Bevy")]
 fn draw_model(
     view: ViewQuery<(&ViewTarget, &ModelView)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
-    scene: Res<ModelScene>,
     (lift, lighting): (Option<Res<DecalLift>>, Option<Res<Lighting>>),
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
@@ -1653,8 +1765,7 @@ fn draw_model(
     let params = frame_params(
         &camera,
         view_projection,
-        &scene.lights,
-        pipeline.projections.as_ref().map(|p| p.layers.as_slice()),
+        pipeline.light_grid.as_ref().map(|g| &g.grid),
         &lighting,
         pipeline.shadow_matrices.filter(|_| shadowed),
         pipeline.shadow.resolution,
@@ -1730,12 +1841,10 @@ fn draw_model(
 
 /// Paramètres de la passe pour une image : vue, soleil, ambiance,
 /// occlusion, ombre et lumières de la carte retenues pour cette vue.
-#[expect(clippy::too_many_arguments, reason = "tout ce qui fait l'image")]
 fn frame_params(
     camera: &ModelCamera,
     view_projection: Mat4,
-    lights: &[MapLight],
-    projection_layers: Option<&[Option<u32>]>,
+    grid: Option<&lighting::LightGrid>,
     lighting: &Lighting,
     shadow: Option<[Mat4; ZONES]>,
     shadow_side: u32,
@@ -1770,32 +1879,14 @@ fn frame_params(
         params.shadow_offsets = lighting::SHADOW_EXTENTS
             .map(|extent| 1.5 * 2.0 * extent / (shadow_side / 2).max(1) as f32);
     }
-    let frustum = Frustum::new(view_projection, camera.eye, camera.target - camera.eye);
-    let selected = lighting::select_lights(lights, lighting, camera.eye, |c, r| frustum.sees(c, r));
-    let scale = lighting.light_scale.max(0.0);
-    for (slot, &(index, weight)) in selected.iter().take(lighting::MAX_LIGHTS).enumerate() {
-        let light = &lights[index];
-        let range = light.range(lighting.light_scale);
-        params.light_positions[slot] = light.position.extend(1.0 / (range * range)).to_array();
-        let layer = projection_layers
-            .and_then(|layers| layers.get(index).copied().flatten())
-            .filter(|_| light.cone.is_some());
-        let [r, g, b] = light.radiance;
-        params.light_colors[slot] = [
-            r * scale * weight,
-            g * scale * weight,
-            b * scale * weight,
-            layer.map_or(0.0, |l| l as f32 + 1.0),
-        ];
-        if let Some(half) = light.cone {
-            let half = half.clamp(1e-3, 1.5);
-            params.light_forwards[slot] = light.forward().extend(1.0 / half.tan()).to_array();
-            params.light_ups[slot] = light.up().extend(half.cos()).to_array();
-        }
+    if let Some(grid) = grid.filter(|g| g.first_cell > 0) {
+        params.light_grid = grid.origin.extend(1.0 / grid.cell).to_array();
+        let [x, y, z] = grid.size.map(|n| n as f32);
+        params.light_grid_size = [x, y, z, grid.first_cell as f32];
     }
     params.settings = [
         if lighting.occlusion { 1.0 } else { 0.0 },
-        selected.len().min(lighting::MAX_LIGHTS) as f32,
+        0.0,
         // Texel de la carte d'ombre, en coordonnées 0..1.
         1.0 / shadow_side.max(1) as f32,
         0.0,

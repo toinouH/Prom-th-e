@@ -12,8 +12,8 @@
 // lire dans le tableau lié pour son lot. Une partie sans texture lit une
 // couche blanche.
 
-// Lumières de la carte transmises à chaque image, au plus.
-static const int MAX_LIGHTS = 32;
+// Largeur de la texture des lumières (`DATA_WIDTH` de `lighting.rs`).
+static const int LIGHT_DATA_WIDTH = 1024;
 
 struct FrameParams
 {
@@ -31,24 +31,19 @@ struct FrameParams
     // Position de l'œil (xyz) ; w = avancée des décalques vers l'œil, en
     // mètres.
     float4 eye;
-    // x = force de l'occlusion ambiante (0 : ignorée), y = nombre de
-    // lumières, z = taille d'un texel de la carte d'ombre (0..1), w réservé.
+    // x = force de l'occlusion ambiante (0 : ignorée), z = taille d'un texel
+    // de la carte d'ombre (0..1) ; y, w réservés.
     float4 settings;
     // Par zone d'ombre, de la plus proche à la plus large : décalage le long
     // de la normale contre l'acné d'ombre, en mètres.
     float4 shadowOffsets;
     // Vue-projection du soleil pour chaque zone, en colonnes (4 par zone).
     float4 shadowCols[16];
-    // Par lumière : position (xyz), w = 1 / portée².
-    float4 lightPositions[MAX_LIGHTS];
-    // Couleur × intensité (rgb) ; w = couche + 1 de la texture de
-    // projection (0 : aucune).
-    float4 lightColors[MAX_LIGHTS];
-    // Sens d'éclairage d'une lumière à cône (xyz) ; w = 1 / tan(demi-angle)
-    // (0 : ponctuelle).
-    float4 lightForwards[MAX_LIGHTS];
-    // Haut de la texture de projection (xyz) ; w = cosinus du demi-angle.
-    float4 lightUps[MAX_LIGHTS];
+    // Grille des lumières de la carte : coin (xyz), 1 / côté d'une case (w).
+    float4 lightGrid;
+    // Nombre de cases (xyz) ; w = premier texel des cases dans `lightData`
+    // (0 : pas de lumière).
+    float4 lightGridSize;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FrameParams> frame;
@@ -58,6 +53,15 @@ struct FrameParams
 // Carte d'ombre du soleil (profondeur) et sa comparaison.
 [[vk::binding(3, 0)]] Texture2D<float> shadowMap;
 [[vk::binding(4, 0)]] SamplerComparisonState shadowSampler;
+// Lumières de la carte et grille, rangées à la suite (voir `LightGrid` dans
+// `lighting.rs`) :
+// - par lumière, 4 texels : position (xyz) et 1 / portée² ; couleur ×
+//   intensité (rgb) et couche + 1 de la texture de projection (0 : aucune) ;
+//   sens d'éclairage d'un cône (xyz) et 1 / tan(demi-angle) (0 :
+//   ponctuelle) ; haut de la projection (xyz) et cosinus du demi-angle ;
+// - par case, 1 texel : premier texel de sa liste, nombre de lumières ;
+// - les listes : 4 numéros de lumière par texel.
+[[vk::binding(5, 0)]] Texture2D<float4> lightData;
 
 // Tableau de textures de couleur du lot (groupe 1).
 [[vk::binding(0, 1)]] Texture2DArray<float4> baseColors;
@@ -244,14 +248,34 @@ float sunVisibility(float3 world, float3 normal)
 // eux, la somme était vide sous Vulkan (essais de décembre 2026).
 static float3 lightSum;
 
-// Lumières de la carte reçues par `world`.
+float4 lightTexel(int index)
+{
+    return lightData.Load(int3(index % LIGHT_DATA_WIDTH, index / LIGHT_DATA_WIDTH, 0));
+}
+
+// Lumières de la carte reçues par `world` : toutes celles dont la portée
+// touche la case du point, où que soit la caméra.
 float3 mapLights(float3 world, float3 normal)
 {
     lightSum = float3(0.0, 0.0, 0.0);
-    int count = min(int(frame.settings.y + 0.5), MAX_LIGHTS);
+    float3 place = floor((world - frame.lightGrid.xyz) * frame.lightGrid.w);
+    float3 size = frame.lightGridSize.xyz;
+    if (any(place < 0.0) || any(place >= size))
+        return lightSum;
+    int cell = int(place.x) + int(size.x) * (int(place.y) + int(size.y) * int(place.z));
+    float4 list = lightTexel(int(frame.lightGridSize.w) + cell);
+    int first = int(list.x);
+    int count = int(list.y);
     for (int i = 0; i < count; i++)
     {
-        float4 position = frame.lightPositions[i];
+        float4 four = lightTexel(first + i / 4);
+        int rank = i % 4;
+        float number = rank == 0 ? four.x : (rank == 1 ? four.y : (rank == 2 ? four.z : four.w));
+        int light = int(number) * 4;
+        float4 position = lightTexel(light);
+        float4 colorLayer = lightTexel(light + 1);
+        float4 forward = lightTexel(light + 2);
+        float4 up = lightTexel(light + 3);
         float3 toLight = position.xyz - world;
         float distance2 = max(dot(toLight, toLight), 1e-4);
         // Fin progressive à la portée : pas de bord net.
@@ -259,9 +283,6 @@ float3 mapLights(float3 world, float3 normal)
         float attenuation = fade * fade / max(distance2, 0.01);
         float3 direction = toLight * rsqrt(distance2);
         float facing = max(dot(normal, direction), 0.0);
-        float4 colorLayer = frame.lightColors[i];
-        float4 forward = frame.lightForwards[i];
-        float4 up = frame.lightUps[i];
         float3 received = colorLayer.rgb * (facing * attenuation);
         // Lumière à cône : bord adouci sur le dernier cinquième, et texture
         // projetée dans le cône.
@@ -308,7 +329,7 @@ float4 fragmentMain(VertexOutput input) : SV_Target
         albedo = lerp(other, albedo, saturate(input.weight));
     }
     float3 light = frame.lightColor.rgb * diffuse + ambient;
-    if (frame.settings.y > 0.5)
+    if (frame.lightGridSize.w > 0.5)
         light += mapLights(input.world, normal);
     float3 lit = input.color * albedo * light;
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;

@@ -1174,6 +1174,43 @@ fn bevy_pass_casts_sun_shadows() {
     );
 }
 
+/// Une lumière reste allumée même si beaucoup d'autres, plus proches de la
+/// caméra et plus fortes, sont dans la vue (elles étaient 8 au plus).
+#[test]
+fn bevy_pass_keeps_every_map_light_on() {
+    let mesh = Arc::new(textured_quad());
+    let light = |position: Vec3, radiance: [f32; 3]| MapLight {
+        position,
+        rotation: Quat::IDENTITY,
+        radiance,
+        cone: None,
+        projected: false,
+        projection: None,
+    };
+    // 40 lumières bleues tout près de l'œil, trop loin du sol pour y compter.
+    let mut lights: Vec<_> = (0..40)
+        .map(|i| light(Vec3::new(i as f32 * 0.02, 7.0, 0.3), [0.0, 0.0, 0.05]))
+        .collect();
+    lights.push(light(Vec3::new(-2.5, 0.8, 0.0), [1.0, 0.0, 0.0]));
+    let scene = ModelScene {
+        instances: vec![floor(&mesh, Vec3::ZERO, 12.0, 0.3, None)],
+        lights: Arc::new(lights),
+        ..ModelScene::default()
+    };
+    let Some(pixels) = render(scene, camera_above(8.0), "lumieres-nombreuses") else {
+        return;
+    };
+    let row = SIZE / 2;
+    let (left, right) = (
+        pixel(&pixels, column(-2.5, 8.0), row),
+        pixel(&pixels, column(2.5, 8.0), row),
+    );
+    assert!(
+        u32::from(left[0]) > u32::from(right[0]) + 25,
+        "sous la lumière rouge : {left:?} / loin : {right:?}"
+    );
+}
+
 /// Ombre au loin : à 100 m et à 400 m de la caméra (deuxième zone et
 /// au-delà), un toit ombre encore le sol, et le sol à côté reste éclairé.
 #[test]
