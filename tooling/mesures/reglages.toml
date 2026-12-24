@@ -1,0 +1,93 @@
+# Mêmes lieux avec chaque niveau d'éclairage et d'ombre.
+out = "captures/reglages"
+map = "practice-range"
+
+[[view]]
+name = "pad-10m"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+
+[[view]]
+name = "pad-20m"
+eye = [54.0, 6.0, -6.0]
+target = [71.0, -2.0, -15.0]
+
+[[view]]
+name = "pad-35m"
+eye = [42.0, 14.0, -2.0]
+target = [71.0, -2.0, -15.0]
+
+[[view]]
+name = "ouest-ombres-off"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+shadows = "off"
+
+[[view]]
+name = "ouest-ombres-low"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+shadows = "low"
+
+[[view]]
+name = "ouest-ombres-medium"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+shadows = "medium"
+
+[[view]]
+name = "ouest-ombres-high"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+shadows = "high"
+
+[[view]]
+name = "pad-eclairage-low"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+lighting = "low"
+
+[[view]]
+name = "pad-eclairage-medium"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+lighting = "medium"
+
+[[view]]
+name = "pad-eclairage-high"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+lighting = "high"
+
+[[view]]
+name = "pad-eclairage-ultra"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+lighting = "ultra"
+
+[[view]]
+name = "pad-sans-ao"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+ambient_occlusion = false
+
+[[view]]
+name = "vol"
+eye = [40.0, 45.0, -30.0]
+target = [70.0, -2.0, 20.0]
+
+[[view]]
+name = "vol-ombres-off"
+eye = [40.0, 45.0, -30.0]
+target = [70.0, -2.0, 20.0]
+shadows = "off"
+
+[[view]]
+name = "tour"
+eye = [50.0, 8.0, 60.0]
+target = [85.0, -2.0, 20.0]
+
+[[view]]
+name = "trepied"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]

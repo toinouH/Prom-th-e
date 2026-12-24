@@ -68,11 +68,24 @@ fn main() {
     let fixed_size = captures.as_ref().map(captures::Plan::size);
     #[cfg(target_arch = "wasm32")]
     let fixed_size = None;
-    let (config, mut notes) = if cfg!(target_arch = "wasm32") {
+    let (mut config, mut notes) = if cfg!(target_arch = "wasm32") {
         (Config::default(), Vec::new())
     } else {
         config::load(config::path().as_deref())
     };
+    // Mesures : aucune limite d'images par seconde.
+    #[cfg(not(target_arch = "wasm32"))]
+    let planned_map = captures.as_ref().and_then(captures::Plan::map);
+    #[cfg(target_arch = "wasm32")]
+    let planned_map: Option<&str> = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    if captures.as_ref().is_some_and(captures::Plan::measures) {
+        config.graphics.vsync = false;
+        config.graphics.max_fps = 0;
+        config.debug.log_fps = true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = &mut config;
     let library = if cfg!(target_arch = "wasm32") {
         Library::default()
     } else {
@@ -92,7 +105,11 @@ fn main() {
     };
     let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
     let shown = load_hero(&library, hero, &mut notes);
-    let map = options.map.as_deref().unwrap_or(&config.preview.map);
+    let map = options
+        .map
+        .as_deref()
+        .or(planned_map)
+        .unwrap_or(&config.preview.map);
     let filter = map_filter(
         options.map_hide.as_deref(),
         options.map_overlay.as_deref(),
@@ -107,6 +124,15 @@ fn main() {
         is_connected(&options, &config, hero),
         &mut notes,
     );
+    if let Some(name) = planned_map
+        && map.is_none()
+    {
+        eprintln!("promethee : --captures : carte « {name} » non chargée");
+        for note in &notes {
+            eprintln!("  {note}");
+        }
+        std::process::exit(2);
+    }
     if let Some((scene, _)) = &map
         && scene.hidden_sheets > 0
     {

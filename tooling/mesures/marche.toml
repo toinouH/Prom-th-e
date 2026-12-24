@@ -1,0 +1,255 @@
+# 36 vues prises le long d'un trajet : comparer deux versions ou deux backends.
+out = "captures/marche"
+map = "practice-range"
+
+[[view]]
+name = "p00"
+eye = [62.00, -2.00, -6.00]
+target = [61.78, -2.00, -11.00]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p01"
+eye = [62.00, -2.00, -6.00]
+target = [65.69, -2.00, -9.38]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p02"
+eye = [62.00, -2.00, -6.00]
+target = [66.96, -2.00, -5.35]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p03"
+eye = [65.00, -2.00, -8.75]
+target = [64.78, -2.00, -13.75]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p04"
+eye = [65.00, -2.00, -8.75]
+target = [68.69, -2.00, -12.13]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p05"
+eye = [65.00, -2.00, -8.75]
+target = [69.96, -2.00, -8.10]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p06"
+eye = [68.00, -2.00, -11.50]
+target = [67.78, -2.00, -16.50]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p07"
+eye = [68.00, -2.00, -11.50]
+target = [71.69, -2.00, -14.88]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p08"
+eye = [68.00, -2.00, -11.50]
+target = [72.96, -2.00, -10.85]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p09"
+eye = [71.00, -2.00, -14.25]
+target = [70.78, -2.00, -19.25]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p10"
+eye = [71.00, -2.00, -14.25]
+target = [74.69, -2.00, -17.63]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p11"
+eye = [71.00, -2.00, -14.25]
+target = [75.96, -2.00, -13.60]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p12"
+eye = [74.00, -2.00, -17.00]
+target = [74.98, -2.00, -12.10]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p13"
+eye = [74.00, -2.00, -17.00]
+target = [70.88, -2.00, -13.10]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p14"
+eye = [74.00, -2.00, -17.00]
+target = [69.00, -2.00, -16.88]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p15"
+eye = [71.00, -2.00, -13.25]
+target = [71.98, -2.00, -8.35]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p16"
+eye = [71.00, -2.00, -13.25]
+target = [67.88, -2.00, -9.35]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p17"
+eye = [71.00, -2.00, -13.25]
+target = [66.00, -2.00, -13.13]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p18"
+eye = [68.00, -2.00, -9.50]
+target = [68.98, -2.00, -4.60]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p19"
+eye = [68.00, -2.00, -9.50]
+target = [64.88, -2.00, -5.60]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p20"
+eye = [68.00, -2.00, -9.50]
+target = [63.00, -2.00, -9.38]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p21"
+eye = [65.00, -2.00, -5.75]
+target = [65.98, -2.00, -0.85]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p22"
+eye = [65.00, -2.00, -5.75]
+target = [61.88, -2.00, -1.85]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p23"
+eye = [65.00, -2.00, -5.75]
+target = [60.00, -2.00, -5.63]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p24"
+eye = [62.00, -2.00, -2.00]
+target = [66.87, -2.00, -3.14]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p25"
+eye = [62.00, -2.00, -2.00]
+target = [66.00, -2.00, 1.00]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p26"
+eye = [62.00, -2.00, -2.00]
+target = [62.27, -2.00, 2.99]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p27"
+eye = [67.00, -2.00, 1.75]
+target = [71.87, -2.00, 0.61]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p28"
+eye = [67.00, -2.00, 1.75]
+target = [71.00, -2.00, 4.75]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p29"
+eye = [67.00, -2.00, 1.75]
+target = [67.27, -2.00, 6.74]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p30"
+eye = [72.00, -2.00, 5.50]
+target = [76.87, -2.00, 4.36]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p31"
+eye = [72.00, -2.00, 5.50]
+target = [76.00, -2.00, 8.50]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p32"
+eye = [72.00, -2.00, 5.50]
+target = [72.27, -2.00, 10.49]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p33"
+eye = [77.00, -2.00, 9.25]
+target = [81.87, -2.00, 8.11]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p34"
+eye = [77.00, -2.00, 9.25]
+target = [81.00, -2.00, 12.25]
+lighting = "medium"
+shadows = "medium"
+
+[[view]]
+name = "p35"
+eye = [77.00, -2.00, 9.25]
+target = [77.27, -2.00, 14.24]
+lighting = "medium"
+shadows = "medium"

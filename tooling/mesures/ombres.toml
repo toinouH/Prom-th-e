@@ -1,0 +1,47 @@
+# Images par seconde en courant, selon la qualité des ombres.
+out = "captures/ombres"
+map = "practice-range"
+
+[[path]]
+name = "course-off"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [70.0, -2.0, -8.0], [62.0, -2.0, -2.0], [66.0, -2.0, 6.0], [82.0, -2.0, 13.0]]
+speed = 5.5
+sweep = 60.0
+shadows = "off"
+
+[[path]]
+name = "course-low"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [70.0, -2.0, -8.0], [62.0, -2.0, -2.0], [66.0, -2.0, 6.0], [82.0, -2.0, 13.0]]
+speed = 5.5
+sweep = 60.0
+shadows = "low"
+
+[[path]]
+name = "course-medium"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [70.0, -2.0, -8.0], [62.0, -2.0, -2.0], [66.0, -2.0, 6.0], [82.0, -2.0, 13.0]]
+speed = 5.5
+sweep = 60.0
+shadows = "medium"
+
+[[path]]
+name = "course-high"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [70.0, -2.0, -8.0], [62.0, -2.0, -2.0], [66.0, -2.0, 6.0], [82.0, -2.0, 13.0]]
+speed = 5.5
+sweep = 60.0
+shadows = "high"
+
+[[path]]
+name = "rapide-off"
+points = [[75.0, 6.0, -20.0], [60.0, 8.0, 10.0], [45.0, 8.0, 40.0], [30.0, 8.0, 12.0]]
+speed = 20.0
+sweep = 60.0
+laps = 2
+shadows = "off"
+
+[[path]]
+name = "rapide-medium"
+points = [[75.0, 6.0, -20.0], [60.0, 8.0, 10.0], [45.0, 8.0, 40.0], [30.0, 8.0, 12.0]]
+speed = 20.0
+sweep = 60.0
+laps = 2
+shadows = "medium"

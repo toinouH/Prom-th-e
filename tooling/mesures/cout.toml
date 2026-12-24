@@ -1,0 +1,48 @@
+# Coût de chaque effet, un par un, sur le même trajet.
+out = "captures/cout"
+map = "practice-range"
+
+[[path]]
+name = "1-rien"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "low"
+shadows = "off"
+ambient_occlusion = false
+
+[[path]]
+name = "2-ao"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "low"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "3-lumieres"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "medium"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "4-ombres-basses"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "low"
+shadows = "low"
+ambient_occlusion = true
+
+[[path]]
+name = "5-tout-moyen"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "medium"
+shadows = "medium"
+ambient_occlusion = true

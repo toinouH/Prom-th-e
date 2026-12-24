@@ -7,6 +7,7 @@
 //!
 //! ```toml
 //! out = "captures"          # dossier des images, relatif au plan
+//! map = "practice-range"    # carte à charger (--map passe avant)
 //! size = [1600, 900]        # facultatif : fenêtre et images, en pixels
 //!
 //! [[view]]
@@ -27,7 +28,9 @@
 //! # lighting, shadows, ambient_occlusion, sun : comme pour une vue
 //! ```
 //!
-//! Pour mesurer, mettre `vsync = false` et `max_fps = 0` dans [graphics].
+//! Un plan qui contient un trajet coupe `vsync` et `max_fps`, et active les
+//! mesures de `--fps`. Si sa carte manque, le jeu s'arrête avec une erreur :
+//! mesurer un terrain vide ne voudrait rien dire.
 //!
 //! Les images viennent de la carte du joueur : à garder chez lui, jamais dans
 //! le dépôt.
@@ -58,6 +61,8 @@ const SETTLE: u32 = 10;
 pub struct Plan {
     #[serde(default = "default_out")]
     out: PathBuf,
+    /// Carte à charger ; absente : celle de `--map` ou de la configuration.
+    map: Option<String>,
     /// Taille de la fenêtre, en pixels.
     #[serde(default = "default_size")]
     size: (u32, u32),
@@ -204,6 +209,15 @@ fn summarize(frames: &[f64]) -> Option<Summary> {
 }
 
 impl Plan {
+    pub fn map(&self) -> Option<&str> {
+        self.map.as_deref()
+    }
+
+    /// Vrai si le plan mesure des trajets : aucune limite d'images alors.
+    pub fn measures(&self) -> bool {
+        !self.paths.is_empty()
+    }
+
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
@@ -454,6 +468,21 @@ mod tests {
         );
         assert_eq!(plan.views[1].settings.shadows, Some(ShadowSetting::Off));
         assert_eq!(plan.views[1].settings.sun, Some([90.0, 45.5]));
+    }
+
+    #[test]
+    fn shared_plans_are_valid_and_name_their_map() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tooling/mesures");
+        let mut count = 0;
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "toml") {
+                let plan = Plan::load(&path).unwrap_or_else(|e| panic!("{} : {e}", path.display()));
+                assert_eq!(plan.map(), Some("practice-range"), "{}", path.display());
+                count += 1;
+            }
+        }
+        assert!(count > 0);
     }
 
     #[test]

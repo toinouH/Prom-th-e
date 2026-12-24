@@ -1,0 +1,95 @@
+# Plots lumineux de près et de loin, vues d'ensemble.
+out = "captures/vues"
+map = "practice-range"
+
+[[view]]
+name = "plot-5m"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+
+[[view]]
+name = "plot-12m"
+eye = [71.4, 2.42, 9.24]
+target = [81.0, -1.9, 15.0]
+
+[[view]]
+name = "plot-25m"
+eye = [61.0, 7.1, 3.0]
+target = [81.0, -1.9, 15.0]
+
+[[view]]
+name = "plot2-5m"
+eye = [69.91, 0.12, -11.0]
+target = [74.4, -1.9, -11.9]
+
+[[view]]
+name = "plot2-12m"
+eye = [63.63, 2.94, -9.75]
+target = [74.4, -1.9, -11.9]
+
+[[view]]
+name = "plot2-25m"
+eye = [51.97, 8.19, -7.41]
+target = [74.4, -1.9, -11.9]
+
+[[view]]
+name = "ensemble-low"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+lighting = "low"
+
+[[view]]
+name = "ensemble-medium"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+lighting = "medium"
+
+[[view]]
+name = "ensemble-high"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+lighting = "high"
+
+[[view]]
+name = "ensemble-ultra"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+lighting = "ultra"
+
+[[view]]
+name = "ensemble-ombres-off"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+shadows = "off"
+
+[[view]]
+name = "ensemble-ombres-low"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+shadows = "low"
+
+[[view]]
+name = "ensemble-ombres-high"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+shadows = "high"
+
+[[view]]
+name = "panneau"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+
+[[view]]
+name = "ouest"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+
+[[view]]
+name = "nord"
+eye = [50, 8, 60]
+target = [58, -1, 85]
+
+[[view]]
+name = "origine"
+eye = [14, 3, 14]
+target = [0, -1, 0]

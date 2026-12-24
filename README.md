@@ -48,10 +48,11 @@ Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier ; pour l
 
 ## Captures automatiques
 
-`promethee --map practice-range --captures vues.toml` place la caméra à des endroits choisis, enregistre une image PNG (1600 × 900) de chacun, puis quitte : de quoi comparer deux versions sans jouer. Le plan est un fichier TOML :
+`promethee --captures vues.toml` place la caméra à des endroits choisis, enregistre une image PNG (1600 × 900) de chacun, puis quitte : de quoi comparer deux versions sans jouer. Le plan est un fichier TOML :
 
 ```toml
 out = "captures"          # dossier des images, relatif au plan
+map = "practice-range"    # carte à charger ; absente : --map ou promethee.toml
 size = [1600, 900]        # facultatif : fenêtre et images, en pixels
 
 [[view]]
@@ -64,7 +65,7 @@ ambient_occlusion = true  # facultatif
 sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 ```
 
-Un plan peut aussi contenir des trajets : le héros les parcourt, aller et retour, et le journal donne les images par seconde (moyenne, 1 % d'images les plus lentes, image la plus longue). Mettre `vsync = false` et `max_fps = 0` dans `[graphics]` pour mesurer.
+Un plan peut aussi contenir des trajets : le héros les parcourt, aller et retour, et le journal donne les images par seconde (moyenne, 1 % d'images les plus lentes, image la plus longue). La limite d'images et la synchronisation verticale sont alors coupées. Des plans prêts à l'emploi sont dans [`tooling/mesures`](tooling/mesures/).
 
 ```toml
 [[path]]

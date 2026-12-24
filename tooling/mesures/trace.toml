@@ -1,0 +1,13 @@
+# Trajet court, pour une version compilée avec bevy/trace_chrome.
+out = "captures/trace"
+map = "practice-range"
+
+size = [1600, 900]
+
+[[path]]
+name = "carte"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0]]
+speed = 14.0
+lighting = "low"
+shadows = "off"
+ambient_occlusion = false

@@ -1,0 +1,4 @@
+# Images de la carte du joueur et traces : jamais dans le dépôt.
+/captures/
+*.png
+*.json

@@ -7,6 +7,7 @@ Outils qui produisent les paquets d'assets de Prométhée (format neutre : glTF 
 | [`promethee-pack/`](promethee-pack/) | Empaquette un modèle glTF en paquet validé (manifeste SHA-256) dans `resources/` ; KTX2 et schémas maison à venir | MIT | v0 |
 | [`promethee-import/`](promethee-import/) | Convertit les exports DataTool en glTF et les passe à `promethee-pack` ; [formats](promethee-import/FORMATS.md) | MIT | v0 : `.owmdl` |
 | [`orpheus-bouchon/`](orpheus-bouchon/) | Serveur ORPHEUS bouchon (cleanroom, schémas synthétiques) pour tester la connexion du client sans le jeu | MIT | v0 |
+| [`mesures/`](mesures/) | Plans de captures et de trajets, scripts pour comparer deux versions et lire une trace | MIT | v0 |
 | [`blender/`](blender/) | Scripts Blender (mannequin de test) ; add-on « Exporter vers Prométhée » à venir | GPL-3.0-or-later | scripts |
 
 Deux chemins mènent au même paquet, donc à une seule validation :

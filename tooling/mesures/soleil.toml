@@ -1,0 +1,195 @@
+# Directions du soleil, pour choisir la plus proche du jeu.
+out = "captures/soleil"
+map = "practice-range"
+
+[[view]]
+name = "pad-az0-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [0.0, 30.0]
+
+[[view]]
+name = "pad-az45-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [45.0, 30.0]
+
+[[view]]
+name = "pad-az90-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [90.0, 30.0]
+
+[[view]]
+name = "pad-az135-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [135.0, 30.0]
+
+[[view]]
+name = "pad-az180-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [180.0, 30.0]
+
+[[view]]
+name = "pad-az225-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [225.0, 30.0]
+
+[[view]]
+name = "pad-az270-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [270.0, 30.0]
+
+[[view]]
+name = "pad-az315-h30"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [315.0, 30.0]
+
+[[view]]
+name = "pad-az0-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [0.0, 60.0]
+
+[[view]]
+name = "pad-az45-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [45.0, 60.0]
+
+[[view]]
+name = "pad-az90-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [90.0, 60.0]
+
+[[view]]
+name = "pad-az135-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [135.0, 60.0]
+
+[[view]]
+name = "pad-az180-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [180.0, 60.0]
+
+[[view]]
+name = "pad-az225-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [225.0, 60.0]
+
+[[view]]
+name = "pad-az270-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [270.0, 60.0]
+
+[[view]]
+name = "pad-az315-h60"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+sun = [315.0, 60.0]
+
+[[view]]
+name = "ouest-az0-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [0.0, 30.0]
+
+[[view]]
+name = "ouest-az45-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [45.0, 30.0]
+
+[[view]]
+name = "ouest-az90-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [90.0, 30.0]
+
+[[view]]
+name = "ouest-az135-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [135.0, 30.0]
+
+[[view]]
+name = "ouest-az180-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [180.0, 30.0]
+
+[[view]]
+name = "ouest-az225-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [225.0, 30.0]
+
+[[view]]
+name = "ouest-az270-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [270.0, 30.0]
+
+[[view]]
+name = "ouest-az315-h30"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [315.0, 30.0]
+
+[[view]]
+name = "ouest-az0-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [0.0, 60.0]
+
+[[view]]
+name = "ouest-az45-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [45.0, 60.0]
+
+[[view]]
+name = "ouest-az90-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [90.0, 60.0]
+
+[[view]]
+name = "ouest-az135-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [135.0, 60.0]
+
+[[view]]
+name = "ouest-az180-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [180.0, 60.0]
+
+[[view]]
+name = "ouest-az225-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [225.0, 60.0]
+
+[[view]]
+name = "ouest-az270-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [270.0, 60.0]
+
+[[view]]
+name = "ouest-az315-h60"
+eye = [45.0, 6.0, 20.0]
+target = [25.0, 0.0, 12.0]
+sun = [315.0, 60.0]
