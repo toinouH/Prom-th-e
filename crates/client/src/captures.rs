@@ -166,29 +166,29 @@ fn advance(
     }
     progress.requested = true;
     let path = progress.plan.out.join(format!("{}.png", view.name));
-    commands
-        .spawn(Screenshot::primary_window())
-        .observe(save_to_disk(path.clone()))
-        .observe(
-            move |_: On<ScreenshotCaptured>,
-                  mut progress: ResMut<Progress>,
-                  mut exit: MessageWriter<AppExit>| {
-                // `save_to_disk` écrit avant de rendre la main ; un échec
-                // est dans le journal, et le fichier manque.
-                if path.is_file() {
-                    info!("capture : {}", path.display());
-                } else {
-                    error!("capture non écrite : {}", path.display());
-                }
-                progress.index += 1;
-                progress.wait = SETTLE;
-                progress.requested = false;
-                if progress.index == progress.plan.views.len() {
-                    info!("captures terminées : {} image(s)", progress.index);
-                    exit.write(AppExit::Success);
-                }
-            },
-        );
+    let mut save = save_to_disk(path.clone());
+    // Une ancienne image ne doit pas passer pour la nouvelle.
+    let _ = std::fs::remove_file(&path);
+    commands.spawn(Screenshot::primary_window()).observe(
+        move |event: On<ScreenshotCaptured>,
+              mut progress: ResMut<Progress>,
+              mut exit: MessageWriter<AppExit>| {
+            // Un échec d'écriture est dans le journal, et le fichier manque.
+            save(event);
+            if path.is_file() {
+                info!("capture : {}", path.display());
+            } else {
+                error!("capture non écrite : {}", path.display());
+            }
+            progress.index += 1;
+            progress.wait = SETTLE;
+            progress.requested = false;
+            if progress.index == progress.plan.views.len() {
+                info!("captures terminées : {} image(s)", progress.index);
+                exit.write(AppExit::Success);
+            }
+        },
+    );
 }
 
 #[cfg(test)]

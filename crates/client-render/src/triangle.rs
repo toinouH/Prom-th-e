@@ -217,8 +217,8 @@ fn draw_triangle(
     scene: Res<ModelScene>,
     mut ctx: RenderContext,
 ) {
-    // Le triangle de démonstration laisse la place à un modèle affiché.
-    if !scene.instances.is_empty() {
+    // Le triangle de démonstration laisse la place à un modèle ou une carte.
+    if !scene.instances.is_empty() || !scene.fixed.is_empty() {
         return;
     }
     let (target, triangle_view) = view.into_inner();
