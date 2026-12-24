@@ -30,8 +30,13 @@ float4 vertexMain(VertexInput input) : SV_Position
         + input.modelCol1 * input.position.y
         + input.modelCol2 * input.position.z
         + input.modelCol3;
-    return sun.viewProjCol0 * world.x
+    float4 place = sun.viewProjCol0 * world.x
         + sun.viewProjCol1 * world.y
         + sun.viewProjCol2 * world.z
         + sun.viewProjCol3 * world.w;
+    // Un obstacle plus près du soleil que la zone (voûte, montagne) ombre
+    // quand même : ramené sur son bord au lieu d'être coupé. Sinon une petite
+    // zone l'oublierait et une grande non, avec une limite visible.
+    place.z = max(place.z, 0.0);
+    return place;
 }

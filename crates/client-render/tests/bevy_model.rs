@@ -1233,6 +1233,47 @@ fn bevy_pass_keeps_every_map_light_on() {
     );
 }
 
+/// Un obstacle très haut (600 m) ombre le sol tout près de la caméra, comme
+/// un obstacle proche.
+#[test]
+fn bevy_pass_casts_shadows_from_very_high() {
+    let mesh = Arc::new(textured_quad());
+    let height = 600.0;
+    let scene = ModelScene {
+        fixed: Arc::new(vec![
+            floor(&mesh, Vec3::ZERO, 16.0, 1.0, None),
+            // Soleil à 45° vers +X : l'ombre tombe `height` mètres vers -X.
+            floor(&mesh, Vec3::new(height - 2.0, height, 0.0), 1.5, 1.0, None),
+        ]),
+        ..ModelScene::default()
+    };
+    let Some(pixels) = render_with(
+        scene,
+        camera_above(10.0),
+        "ombre-haute",
+        WgpuFeatures::empty(),
+        Lighting {
+            sun: Some(Sun {
+                azimuth: 90.0,
+                elevation: 45.0,
+            }),
+            shadows: ShadowQuality::Low,
+            ..Lighting::default()
+        },
+    ) else {
+        return;
+    };
+    let row = SIZE / 2;
+    let (shadow, lit) = (
+        pixel(&pixels, column(-2.0, 10.0), row),
+        pixel(&pixels, column(2.5, 10.0), row),
+    );
+    assert!(
+        luminance(shadow) + 60 < luminance(lit),
+        "ombre : {shadow:?} / éclairé : {lit:?}"
+    );
+}
+
 /// Les zones d'ombre sont gardées d'une image à l'autre : quand un objet
 /// mobile, la carte ou la caméra change, l'image doit être la même que si
 /// elle avait été dessinée directement.

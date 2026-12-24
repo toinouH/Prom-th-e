@@ -14,6 +14,7 @@
 //! lighting = "high"         # facultatif, comme dans [graphics]
 //! shadows = "off"           # facultatif
 //! ambient_occlusion = true  # facultatif
+//! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 //! ```
 //!
 //! Les images viennent de la carte du joueur : à garder chez lui, jamais dans
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-use client_render::{Lighting, ModelCamera};
+use client_render::{Lighting, ModelCamera, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ShadowSetting};
@@ -58,6 +59,7 @@ struct View {
     lighting: Option<LightingSetting>,
     shadows: Option<ShadowSetting>,
     ambient_occlusion: Option<bool>,
+    sun: Option<[f32; 2]>,
 }
 
 impl Plan {
@@ -89,6 +91,9 @@ impl Plan {
                 return Err(format!("deux vues nommées « {} »", view.name));
             }
             let (eye, target) = (Vec3::from(view.eye), Vec3::from(view.target));
+            if view.sun.is_some_and(|s| !s.iter().all(|a| a.is_finite())) {
+                return Err(format!("vue « {} » : sun invalide", view.name));
+            }
             if !eye.is_finite() || !target.is_finite() || eye.distance(target) < 1e-3 {
                 return Err(format!("vue « {} » : eye et target invalides", view.name));
             }
@@ -149,6 +154,9 @@ fn advance(
     if let Some(occlusion) = view.ambient_occlusion {
         wanted.occlusion = occlusion;
     }
+    if let Some([azimuth, elevation]) = view.sun {
+        wanted.sun = Some(Sun { azimuth, elevation });
+    }
     lighting.set_if_neq(wanted);
     if progress.requested {
         return;
@@ -200,13 +208,14 @@ mod tests {
         let plan = Plan::parse(
             "[[view]]\nname = \"pres\"\neye = [1, 2.5, 3]\ntarget = [0, 0, 0]\n\
              [[view]]\nname = \"loin\"\neye = [9, 2, 3]\ntarget = [0, 0, 0]\n\
-             lighting = \"ultra\"\nshadows = \"off\"\nambient_occlusion = false\n",
+             lighting = \"ultra\"\nshadows = \"off\"\nambient_occlusion = false\nsun = [90, 45.5]\n",
         )
         .unwrap();
         assert_eq!(plan.out, Path::new("captures"));
         assert_eq!(plan.views.len(), 2);
         assert_eq!(plan.views[1].lighting, Some(LightingSetting::Ultra));
         assert_eq!(plan.views[1].shadows, Some(ShadowSetting::Off));
+        assert_eq!(plan.views[1].sun, Some([90.0, 45.5]));
     }
 
     #[test]

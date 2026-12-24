@@ -60,6 +60,7 @@ target = [10.0, 2.0, 0.0]
 lighting = "high"         # facultatif, comme dans [graphics]
 shadows = "off"           # facultatif
 ambient_occlusion = true  # facultatif
+sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 ```
 
 Les images montrent la carte du joueur : elles restent chez lui et ne vont pas dans le dépôt.

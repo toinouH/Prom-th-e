@@ -398,13 +398,14 @@ pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, extent: f32, resolu
     projection * view
 }
 
-/// Vrai si la sphère (centre, rayon) touche la zone de la carte d'ombre.
+/// Vrai si la sphère (centre, rayon) peut ombrer la zone de la carte
+/// d'ombre : elle la touche, ou se trouve entre elle et le soleil.
 pub fn in_shadow_box(view_projection: &Mat4, extent: f32, center: Vec3, radius: f32) -> bool {
     let p = view_projection.project_point3(center);
     // En unités normalisées : rayon ramené à l'échelle de la zone.
     let r = radius / extent;
     let rz = radius / (2.0 * shadow_depth(extent));
-    p.x.abs() <= 1.0 + r && p.y.abs() <= 1.0 + r && p.z >= -rz && p.z <= 1.0 + rz
+    p.x.abs() <= 1.0 + r && p.y.abs() <= 1.0 + r && p.z <= 1.0 + rz
 }
 
 #[cfg(test)]
@@ -486,6 +487,10 @@ mod tests {
         assert!(higher.z < center.z);
         assert!(in_shadow_box(&matrix, 40.0, focus + Vec3::X * 30.0, 1.0));
         assert!(!in_shadow_box(&matrix, 40.0, focus + Vec3::X * 200.0, 1.0));
+        // Très haut vers le soleil : ombre la zone ; loin sous elle, non.
+        let toward = sun.direction() * 5000.0;
+        assert!(in_shadow_box(&matrix, 40.0, focus + toward, 1.0));
+        assert!(!in_shadow_box(&matrix, 40.0, focus - toward, 1.0));
     }
 
     /// Un petit déplacement garde la même zone ; un grand la change.
