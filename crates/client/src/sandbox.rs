@@ -60,7 +60,13 @@ impl Plugin for SandboxPlugin {
             .add_systems(Startup, enter_world)
             .add_systems(
                 Update,
-                (inspect_map, tune_decals, tune_translucency, tune_lighting),
+                (
+                    inspect_map,
+                    tune_decals,
+                    tune_translucency,
+                    tune_lighting,
+                    tune_resolution,
+                ),
             )
             .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
@@ -170,6 +176,35 @@ fn tune_lighting(keys: Res<ButtonInput<KeyCode>>, mut lighting: ResMut<client_re
         "soleil : azimut {:.0}°, hauteur {:.0}° ([ / ], Maj pour la hauteur)",
         sun.azimuth, sun.elevation
     );
+}
+
+/// Pixels dessinés, écrits dans le journal :
+/// - F11 : résolution de rendu suivante (100, 75, 67 ou 50 %) ;
+/// - F12 : lissage des bords activé ou non.
+fn tune_resolution(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut resolution: ResMut<client_render::Resolution>,
+) {
+    if keys.just_pressed(KeyCode::F11) {
+        let steps = [1.0, 0.75, 0.67, 0.5];
+        let next = steps.iter().find(|step| **step < resolution.scale - 0.001);
+        resolution.scale = *next.unwrap_or(&steps[0]);
+        info!(
+            "résolution de rendu : {:.0} % (F11)",
+            resolution.scale * 100.0
+        );
+    }
+    if keys.just_pressed(KeyCode::F12) {
+        resolution.antialiasing = !resolution.antialiasing;
+        info!(
+            "lissage des bords : {} (F12)",
+            if resolution.antialiasing {
+                "activé"
+            } else {
+                "désactivé"
+            }
+        );
+    }
 }
 
 /// F1 : écrit dans le journal la partie de la carte visée par la caméra

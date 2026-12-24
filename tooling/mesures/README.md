@@ -12,6 +12,7 @@ target/release/promethee --captures tooling/mesures/cout.toml --backend gl
 | Plan | Contenu |
 |---|---|
 | `cout.toml` | images par seconde, un effet à la fois |
+| `pixels.toml` | images par seconde selon la résolution, le lissage et chaque effet |
 | `ombres.toml` | images par seconde selon la qualité des ombres |
 | `marche.toml` | 36 vues le long d'un trajet, pour comparer deux versions ou deux backends |
 | `vues.toml`, `reglages.toml` | lieux connus, de près et de loin, à chaque niveau de réglage |

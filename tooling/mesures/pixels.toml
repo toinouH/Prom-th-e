@@ -1,0 +1,91 @@
+# Coût des pixels : résolution, lissage, puis chaque effet. Même trajet.
+out = "captures/pixels"
+map = "practice-range"
+
+[[path]]
+name = "1-bas-50"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.5
+antialiasing = false
+lighting = "low"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "2-bas-75"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.75
+antialiasing = false
+lighting = "low"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "3-bas-100"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = false
+lighting = "low"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "4-lissage"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = true
+lighting = "low"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "5-sans-ao"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = false
+lighting = "low"
+shadows = "off"
+ambient_occlusion = false
+
+[[path]]
+name = "6-lumieres-moyennes"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = false
+lighting = "medium"
+shadows = "off"
+ambient_occlusion = true
+
+[[path]]
+name = "7-ombres-basses"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = false
+lighting = "low"
+shadows = "low"
+ambient_occlusion = true
+
+[[path]]
+name = "8-tout-moyen"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = true
+lighting = "medium"
+shadows = "medium"
+ambient_occlusion = true

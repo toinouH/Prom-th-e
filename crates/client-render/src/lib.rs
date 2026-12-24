@@ -11,6 +11,7 @@ pub mod lighting;
 pub mod model;
 pub mod quality;
 pub mod recovery;
+pub mod resolution;
 mod textures;
 pub mod triangle;
 
@@ -22,7 +23,7 @@ use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderGraph};
 use bevy::render::{Render, RenderApp, RenderStartup};
 use bevy::shader::Shader;
-use client_shaders::{MODEL, SHADOW, TRIANGLE};
+use client_shaders::{MODEL, SHADOW, TRIANGLE, UPSCALE};
 
 pub use backend::GraphicsBackend;
 pub use lighting::{Lighting, LightingLevel, MapLight, ShadowQuality, Sun};
@@ -31,6 +32,7 @@ pub use model::{
     TranslucentOpacity,
 };
 pub use quality::{GpuCapabilities, QualityTier};
+pub use resolution::Resolution;
 pub use triangle::TriangleTint;
 
 /// Niveau de qualité choisi par le joueur (avant plafonnement par le GPU).
@@ -73,6 +75,7 @@ impl Plugin for PrometheeRenderPlugin {
             app,
             shaders.handles[MODEL.name].clone(),
             shaders.handles[SHADOW.name].clone(),
+            shaders.handles[UPSCALE.name].clone(),
         );
         triangle::build(app, shaders.handles[TRIANGLE.name].clone());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {

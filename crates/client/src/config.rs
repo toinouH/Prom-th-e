@@ -137,6 +137,12 @@ impl Assets {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Graphics {
+    /// Réglages d'ensemble ; `Custom` : ceux qui suivent, un par un.
+    pub quality: QualitySetting,
+    /// Résolution de rendu, en fraction de celle de la fenêtre.
+    pub render_scale: f32,
+    /// Lissage des bords (MSAA ×4).
+    pub antialiasing: bool,
     /// Images par seconde maximum ; 0 = pas de limite.
     pub max_fps: u32,
     /// Synchronisation verticale.
@@ -159,6 +165,9 @@ pub struct Graphics {
 impl Default for Graphics {
     fn default() -> Self {
         Self {
+            quality: QualitySetting::Custom,
+            render_scale: 1.0,
+            antialiasing: true,
             max_fps: 60,
             vsync: true,
             backend: "auto".to_owned(),
@@ -168,6 +177,32 @@ impl Default for Graphics {
             light_scale: 1.0,
             sun_azimuth: 30.0,
             sun_elevation: 50.0,
+        }
+    }
+}
+
+/// `quality` : réglages d'ensemble.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QualitySetting {
+    /// Petite puce graphique, comme l'Intel HD 4400.
+    Low,
+    Medium,
+    High,
+    /// Chaque réglage du fichier.
+    #[default]
+    Custom,
+}
+
+impl std::str::FromStr for QualitySetting {
+    type Err = ();
+    fn from_str(text: &str) -> Result<Self, ()> {
+        match text {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "custom" => Ok(Self::Custom),
+            _ => Err(()),
         }
     }
 }
@@ -217,6 +252,29 @@ impl From<ShadowSetting> for client_render::ShadowQuality {
 }
 
 impl Graphics {
+    /// Remplace les réglages de coût par ceux de `quality`. Les goûts (soleil,
+    /// intensité, occlusion ambiante, limite d'images) ne bougent pas :
+    /// l'occlusion vient d'une texture et ne coûte presque rien.
+    pub fn apply_quality(&mut self) {
+        let (scale, antialiasing, lighting, shadows) = match self.quality {
+            QualitySetting::Custom => return,
+            QualitySetting::Low => (0.75, false, LightingSetting::Low, ShadowSetting::Off),
+            QualitySetting::Medium => (1.0, true, LightingSetting::Medium, ShadowSetting::Medium),
+            QualitySetting::High => (1.0, true, LightingSetting::High, ShadowSetting::High),
+        };
+        self.render_scale = scale;
+        self.antialiasing = antialiasing;
+        self.lighting = lighting;
+        self.shadows = shadows;
+    }
+
+    pub fn resolution(&self) -> client_render::Resolution {
+        client_render::Resolution {
+            scale: self.render_scale,
+            antialiasing: self.antialiasing,
+        }
+    }
+
     /// Réglages d'éclairage du rendu. `fixed_sun` : soleil fixe (en jeu) ;
     /// sinon lumière liée à la caméra (visionneuse).
     pub fn lighting(&self, fixed_sun: bool) -> client_render::Lighting {
@@ -319,6 +377,26 @@ mod tests {
     #[test]
     fn shipped_file_matches_the_defaults() {
         assert_eq!(Config::parse(DEFAULT_TOML).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn quality_replaces_costly_settings_only() {
+        let mut graphics = Config::parse(
+            "[graphics]\nquality = \"low\"\nshadows = \"high\"\nlight_scale = 2.0\nmax_fps = 30\n",
+        )
+        .unwrap()
+        .graphics;
+        graphics.apply_quality();
+        assert_eq!(graphics.shadows, ShadowSetting::Off);
+        assert!(graphics.render_scale < 1.0 && !graphics.antialiasing);
+        assert_eq!((graphics.light_scale, graphics.max_fps), (2.0, 30));
+
+        let mut custom = Config::parse("[graphics]\nrender_scale = 0.5\n")
+            .unwrap()
+            .graphics;
+        custom.apply_quality();
+        assert_eq!(custom.resolution().scale, 0.5);
+        assert!(custom.antialiasing);
     }
 
     #[test]

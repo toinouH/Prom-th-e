@@ -24,7 +24,7 @@ use client_assets::model::{MeshPart, ModelMesh, Vertex, load_glb};
 use client_assets::texture::{Format, TextureData, testing::solid_dds};
 use client_render::{
     Lighting, LightingLevel, MapLight, ModelCamera, ModelInstance, ModelScene, PartMaterial,
-    PrometheeRenderPlugin, ShadowQuality, Sun,
+    PrometheeRenderPlugin, Resolution, ShadowQuality, Sun,
 };
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
@@ -83,6 +83,20 @@ fn render_after(
     disabled: WgpuFeatures,
     lighting: Lighting,
 ) -> Option<Vec<[u8; 4]>> {
+    let resolution = Resolution::default();
+    render_at(resolution, before, scene, camera, dump, disabled, lighting)
+}
+
+/// Comme [`render_after`], à une autre résolution de rendu.
+fn render_at(
+    resolution: Resolution,
+    before: Option<(ModelScene, ModelCamera)>,
+    scene: ModelScene,
+    camera: ModelCamera,
+    dump: &str,
+    disabled: WgpuFeatures,
+    lighting: Lighting,
+) -> Option<Vec<[u8; 4]>> {
     // Un rendu à la fois dans ce processus : llvmpipe (Mesa 26) plante
     // parfois quand plusieurs applications Bevy rendent en même temps.
     static RENDER_LOCK: Mutex<()> = Mutex::new(());
@@ -122,6 +136,7 @@ fn render_after(
     .add_plugins(PrometheeRenderPlugin)
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(lighting)
+    .insert_resource(resolution)
     .insert_resource(captured.clone())
     .add_systems(Startup, setup);
     let mut wanted = Some((scene, camera));
@@ -177,6 +192,62 @@ fn bevy_pass_draws_the_test_mannequin() {
     let camera = ModelCamera::framing(Vec3::from(center), radius, Vec3::Z);
     if let Some(pixels) = render(ModelScene::single(Arc::new(mesh)), camera, "mannequin-bevy") {
         assert_standing_figure(&pixels);
+    }
+}
+
+/// Gauche, haut, droite et bas de ce qui est éclairé.
+fn outline(pixels: &[[u8; 4]]) -> [u32; 4] {
+    let lit = (0..SIZE * SIZE).filter(|i| pixels[*i as usize][..3].iter().any(|c| *c > 60));
+    let mut bounds = [SIZE, SIZE, 0, 0];
+    for i in lit {
+        let (x, y) = (i % SIZE, i / SIZE);
+        bounds = [
+            bounds[0].min(x),
+            bounds[1].min(y),
+            bounds[2].max(x),
+            bounds[3].max(y),
+        ];
+    }
+    assert!(bounds[0] < bounds[2], "image noire");
+    bounds
+}
+
+/// Rendu réduit puis agrandi, avec et sans lissage : la même image, à
+/// l'endroit, aux bords près.
+#[test]
+fn bevy_pass_upscales_a_smaller_image() {
+    let mesh = Arc::new(mannequin());
+    let (center, radius) = mesh.bounding_sphere();
+    // Décalé vers le haut à gauche : une image retournée se verrait.
+    let shift = Mat4::from_translation(Vec3::new(-0.4, 0.3, 0.0) * radius);
+    let scene = || ModelScene {
+        instances: vec![ModelInstance::new(mesh.clone(), shift)],
+        ..ModelScene::default()
+    };
+    let camera = || ModelCamera::framing(Vec3::from(center), radius * 1.6, Vec3::Z);
+    let Some(full) = render(scene(), camera(), "pleine-taille") else {
+        return;
+    };
+    for antialiasing in [false, true] {
+        let resolution = Resolution {
+            scale: 0.5,
+            antialiasing,
+        };
+        let dump = format!("agrandi-lissage-{antialiasing}");
+        let none = WgpuFeatures::empty();
+        let light = Lighting::default();
+        let small = render_at(resolution, None, scene(), camera(), &dump, none, light)
+            .expect("adaptateur présent");
+        assert_ne!(full, small, "rendu non réduit ?");
+        // Même silhouette, à deux pixels de la cible près (un petit pixel).
+        for (a, b) in outline(&full).into_iter().zip(outline(&small)) {
+            assert!(
+                a.abs_diff(b) <= 2,
+                "lissage {antialiasing} : {:?} au lieu de {:?}",
+                outline(&small),
+                outline(&full)
+            );
+        }
     }
 }
 

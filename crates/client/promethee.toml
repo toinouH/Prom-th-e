@@ -4,6 +4,19 @@
 # Un autre emplacement peut être choisi avec la variable PROMETHEE_CONFIG.
 
 [graphics]
+# Réglages d'ensemble : "low" (petite puce graphique, comme l'Intel HD 4400),
+# "medium", "high", ou "custom" : render_scale, antialiasing, lighting et
+# shadows ci-dessous, un par un. Les trois premiers remplacent ces quatre
+# réglages. L'option --quality passe avant.
+quality = "custom"
+
+# Résolution de rendu, en fraction de celle de la fenêtre (de 0.25 à 1.0).
+# 0.75 dessine presque deux fois moins de pixels, puis agrandit. Touche F11.
+render_scale = 1.0
+
+# Lissage des bords (MSAA ×4). Touche F12.
+antialiasing = true
+
 # Images par seconde maximum. 0 = pas de limite (déconseillé : le GPU tourne à fond).
 max_fps = 60
 

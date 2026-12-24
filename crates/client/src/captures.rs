@@ -18,6 +18,8 @@
 //! shadows = "off"           # facultatif
 //! ambient_occlusion = true  # facultatif
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
+//! render_scale = 0.75       # facultatif
+//! antialiasing = false      # facultatif
 //!
 //! [[path]]                  # après les vues
 //! name = "course"
@@ -25,7 +27,7 @@
 //! speed = 5.5               # mètres par seconde
 //! sweep = 60.0              # la tête tourne de ± 60° autour de la marche
 //! laps = 2                  # allers-retours (défaut 1)
-//! # lighting, shadows, ambient_occlusion, sun : comme pour une vue
+//! # lighting, shadows, render_scale... : comme pour une vue
 //! ```
 //!
 //! Un plan qui contient un trajet coupe `vsync` et `max_fps`, et active les
@@ -42,7 +44,8 @@ use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use client_net::game::PlayerState;
-use client_render::{Lighting, ModelCamera, Sun};
+use client_render::resolution::MIN_SCALE;
+use client_render::{Lighting, ModelCamera, Resolution, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ShadowSetting};
@@ -90,17 +93,22 @@ struct View {
     settings: Settings,
 }
 
-/// Réglages d'éclairage d'une vue ou d'un trajet ; absents : ceux du joueur.
+/// Réglages de rendu d'une vue ou d'un trajet ; absents : ceux du joueur.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct Settings {
     lighting: Option<LightingSetting>,
     shadows: Option<ShadowSetting>,
     ambient_occlusion: Option<bool>,
     sun: Option<[f32; 2]>,
+    render_scale: Option<f32>,
+    antialiasing: Option<bool>,
 }
 
+/// Réglages du joueur, avant ceux du plan.
+type Base = (Lighting, Resolution);
+
 impl Settings {
-    fn over(&self, base: Lighting) -> Lighting {
+    fn over(&self, (base, resolution): Base) -> Base {
         let mut wanted = base;
         if let Some(level) = self.lighting {
             wanted.level = level.into();
@@ -114,11 +122,18 @@ impl Settings {
         if let Some([azimuth, elevation]) = self.sun {
             wanted.sun = Some(Sun { azimuth, elevation });
         }
-        wanted
+        let resolution = Resolution {
+            scale: self.render_scale.unwrap_or(resolution.scale),
+            antialiasing: self.antialiasing.unwrap_or(resolution.antialiasing),
+        };
+        (wanted, resolution)
     }
 
     fn valid(&self) -> bool {
         self.sun.is_none_or(|s| s.iter().all(|a| a.is_finite()))
+            && self
+                .render_scale
+                .is_none_or(|s| (MIN_SCALE..=1.0).contains(&s))
     }
 }
 
@@ -288,7 +303,7 @@ struct Progress {
     index: usize,
     wait: u32,
     requested: bool,
-    base: Option<Lighting>,
+    base: Option<Base>,
     run: Option<Run>,
     route: usize,
 }
@@ -325,17 +340,19 @@ fn advance(
     mut commands: Commands,
     mut progress: ResMut<Progress>,
     mut camera: ResMut<ModelCamera>,
-    mut lighting: ResMut<Lighting>,
+    (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
-    let base = *progress.base.get_or_insert(*lighting);
+    let base = *progress.base.get_or_insert((*lighting, *resolution));
     let Some(view) = progress.plan.views.get(progress.index) else {
         return;
     };
     camera.eye = Vec3::from(view.eye);
     camera.target = Vec3::from(view.target);
-    lighting.set_if_neq(view.settings.over(base));
+    let wanted = view.settings.over(base);
+    lighting.set_if_neq(wanted.0);
+    resolution.set_if_neq(wanted.1);
     if progress.requested {
         return;
     }
@@ -383,7 +400,7 @@ fn advance(
 /// images. La caméra est celle du jeu, qui suit le héros.
 fn travel(
     mut progress: ResMut<Progress>,
-    mut lighting: ResMut<Lighting>,
+    (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
     game: Option<ResMut<Game>>,
     input: Option<ResMut<Input>>,
     mut exit: MessageWriter<AppExit>,
@@ -400,8 +417,10 @@ fn travel(
         exit.write(AppExit::error());
         return;
     };
-    let base = *progress.base.get_or_insert(*lighting);
-    lighting.set_if_neq(route.settings.over(base));
+    let base = *progress.base.get_or_insert((*lighting, *resolution));
+    let wanted = route.settings.over(base);
+    lighting.set_if_neq(wanted.0);
+    resolution.set_if_neq(wanted.1);
     let now = Instant::now();
     let time = progress
         .run

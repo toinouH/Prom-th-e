@@ -4,12 +4,15 @@
 use client_render::GraphicsBackend;
 use client_render::backend::{self, UnknownBackend};
 
+use crate::config::QualitySetting;
+
 pub const USAGE: &str = "\
 usage : promethee [options]
 
 options :
   --backend <nom>  backend graphique : dx12, vulkan, metal, gl ou webgpu
                    (passe avant WGPU_BACKEND et promethee.toml)
+  --quality <q>    low, medium, high ou custom (passe avant [graphics] quality)
   --hero <nom>     héros de resources/heroes/ à afficher (passe avant [preview])
   --no-hero        affiche le triangle de démonstration au lieu d'un héros
   --map <nom>      carte de resources/maps/ où jouer (passe avant [preview] map)
@@ -41,12 +44,14 @@ Dans la fenêtre : clic pour capturer la souris (Échap la libère), ZQSD / WASD
 se déplacer, espace pour sauter, souris pour regarder, molette pour la caméra.
 Réglages en jeu (écrits dans le journal) : F1 inspecte la visée, F2 / F3 avancée
 des décalques, F4 / F5 opacité des vitres, F6 occlusion ambiante, F7 niveau
-d'éclairage, F8 / F9 intensité des lumières de la carte, F10 ombres, [ et ]
+d'éclairage, F8 / F9 intensité des lumières de la carte, F10 ombres, F11 résolution
+de rendu, F12 lissage des bords, [ et ]
 tournent le soleil (Maj : hauteur).";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
     pub backend: Option<GraphicsBackend>,
+    pub quality: Option<QualitySetting>,
     /// `Some("")` : aucun héros (`--no-hero`).
     pub hero: Option<String>,
     pub map: Option<String>,
@@ -69,6 +74,7 @@ pub enum CliError {
     Backend(UnknownBackend),
     MissingValue(&'static str),
     Number(&'static str, String),
+    Quality(String),
     Unknown(String),
 }
 
@@ -78,6 +84,10 @@ impl std::fmt::Display for CliError {
             Self::Backend(error) => write!(f, "{error}"),
             Self::MissingValue(flag) => write!(f, "{flag} attend une valeur"),
             Self::Number(flag, value) => write!(f, "{flag} attend un nombre, pas « {value} »"),
+            Self::Quality(name) => write!(
+                f,
+                "qualité « {name} » inconnue (choix : low, medium, high, custom)"
+            ),
             Self::Unknown(arg) => write!(f, "option inconnue : {arg}"),
         }
     }
@@ -98,6 +108,10 @@ where
         match arg.as_str() {
             "-h" | "--help" => options.help = true,
             "--fps" => options.fps = true,
+            "--quality" => {
+                let name = iter.next().ok_or(CliError::MissingValue("--quality"))?;
+                options.quality = Some(name.parse().map_err(|()| CliError::Quality(name.clone()))?);
+            }
             "--orbit" => options.orbit = true,
             "--no-hero" => options.hero = Some(String::new()),
             "--hero" => {

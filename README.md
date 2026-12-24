@@ -63,6 +63,8 @@ lighting = "high"         # facultatif, comme dans [graphics]
 shadows = "off"           # facultatif
 ambient_occlusion = true  # facultatif
 sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
+render_scale = 0.75       # facultatif
+antialiasing = false      # facultatif
 ```
 
 Un plan peut aussi contenir des trajets : le héros les parcourt, aller et retour, et le journal donne les images par seconde (moyenne, 1 % d'images les plus lentes, image la plus longue). La limite d'images et la synchronisation verticale sont alors coupées. Des plans prêts à l'emploi sont dans [`tooling/mesures`](tooling/mesures/).

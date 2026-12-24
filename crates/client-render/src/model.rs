@@ -41,6 +41,7 @@ use client_shaders::{MODEL, SHADOW, Stage, model, shadow};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
 
 use crate::lighting::{self, Lighting, MapLight};
+use crate::resolution::{self, Reduced, Resolution};
 use crate::textures::{self, TextureArrays};
 
 const _: () = assert!(model::frame::GROUP == 0);
@@ -234,17 +235,26 @@ impl Default for DecalLift {
 struct ModelShader {
     model: Handle<Shader>,
     shadow: Handle<Shader>,
+    upscale: Handle<Shader>,
 }
 
-pub(crate) fn build(app: &mut App, shader: Handle<Shader>, shadow: Handle<Shader>) {
+pub(crate) fn build(
+    app: &mut App,
+    shader: Handle<Shader>,
+    shadow: Handle<Shader>,
+    upscale: Handle<Shader>,
+) {
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
         .init_resource::<RenderStatsLog>()
         .init_resource::<DecalLift>()
         .init_resource::<TranslucentOpacity>()
         .init_resource::<Lighting>()
+        .init_resource::<Resolution>()
+        .add_systems(PostUpdate, resolution::apply_antialiasing)
         .add_plugins((
             ExtractResourcePlugin::<Lighting>::default(),
+            ExtractResourcePlugin::<Resolution>::default(),
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalLift>::default(),
@@ -259,6 +269,7 @@ pub(crate) fn build(app: &mut App, shader: Handle<Shader>, shadow: Handle<Shader
         .insert_resource(ModelShader {
             model: shader,
             shadow,
+            upscale,
         })
         .allow_ambiguous_resource::<SpecializedRenderPipelines<ModelPipeline>>()
         .init_gpu_resource::<SpecializedRenderPipelines<ModelPipeline>>()
@@ -537,7 +548,10 @@ struct ModelView {
     overlay: CachedRenderPipelineId,
     key: ModelKey,
     depth: TextureView,
-    depth_size: Extent3d,
+    /// Taille et échantillons de la cible de Bevy, et réglage appliqué.
+    full: (Extent3d, u32, Resolution),
+    /// Rendu plus petit que la cible, à agrandir.
+    reduced: Option<Reduced>,
 }
 
 fn init_model_pipeline(
@@ -1622,7 +1636,11 @@ fn upload_scene(
     stats.longest = stats.longest.max(elapsed);
 }
 
-#[expect(clippy::too_many_arguments, reason = "système de préparation Bevy")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "système de préparation Bevy"
+)]
 fn prepare_model(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -1631,11 +1649,13 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
-    (camera, opacity, log, lighting): (
+    (camera, opacity, log, lighting, resolution, shader): (
         Res<ModelCamera>,
         Res<TranslucentOpacity>,
         Res<RenderStatsLog>,
         Option<Res<Lighting>>,
+        Res<Resolution>,
+        Res<ModelShader>,
     ),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
@@ -1753,15 +1773,30 @@ fn prepare_model(
     }
 
     for (entity, target, msaa, current) in &views {
-        let key = ModelKey {
-            format: target.main_texture_format(),
-            samples: msaa.samples(),
-            overlay: false,
-        };
-        let size = target.main_texture().size();
-        if current.is_some_and(|view| view.key == key && view.depth_size == size) {
+        let full = (target.main_texture().size(), msaa.samples(), *resolution);
+        let format = target.main_texture_format();
+        if current.is_some_and(|view| view.key.format == format && view.full == full) {
             continue;
         }
+        let reduced = resolution.scaled(full.0).map(|size| {
+            Reduced::new(
+                &device,
+                &pipeline_cache,
+                shader.upscale.clone(),
+                &resolution,
+                size,
+                format,
+                full.1,
+            )
+        });
+        let (size, samples) = reduced
+            .as_ref()
+            .map_or((full.0, full.1), |r| (r.size, r.samples));
+        let key = ModelKey {
+            format,
+            samples,
+            overlay: false,
+        };
         let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
         let overlay = pipelines.specialize(
             &pipeline_cache,
@@ -1788,25 +1823,32 @@ fn prepare_model(
             overlay,
             key,
             depth,
-            depth_size: size,
+            full,
+            reduced,
         });
     }
 }
 
+#[expect(clippy::type_complexity, reason = "système de dessin Bevy")]
 fn draw_model(
     view: ViewQuery<(&ViewTarget, &ModelView)>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
-    (lift, lighting): (Option<Res<DecalLift>>, Option<Res<Lighting>>),
+    (lift, lighting, background): (
+        Option<Res<DecalLift>>,
+        Option<Res<Lighting>>,
+        Option<Res<ClearColor>>,
+    ),
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
 ) {
     let (target, model_view) = view.into_inner();
-    let (Some(instances), Some(bind_group), Some(arrays)) = (
+    let (Some(instances), Some(bind_group), Some(arrays), Some(occlusions)) = (
         &pipeline.instances,
         &pipeline.bind_group,
         &pipeline.textures,
+        &pipeline.occlusions,
     ) else {
         return;
     };
@@ -1819,8 +1861,12 @@ fn draw_model(
     ) else {
         return; // pipelines encore en compilation
     };
+    let reduced = model_view.reduced.as_ref();
+    if reduced.is_some_and(|r| !r.ready(&pipeline_cache)) {
+        return;
+    }
 
-    let size = model_view.depth_size;
+    let (size, ..) = model_view.full;
     let view_projection = camera.view_projection(size.width as f32 / size.height.max(1) as f32);
     let lighting = lighting.map(|l| *l).unwrap_or_default();
 
@@ -1941,7 +1987,10 @@ fn draw_model(
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 
-    let color_attachments = [Some(target.get_color_attachment())];
+    let color_attachments = [Some(match reduced {
+        Some(reduced) => reduced.attachment(background.map_or(Color::BLACK, |c| c.0)),
+        None => target.get_color_attachment(),
+    })];
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
@@ -1963,9 +2012,6 @@ fn draw_model(
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
     let (mut bound_array, mut bound_occlusion, mut bound_mesh, mut overlays) =
         (None, None, None, false);
-    let Some(occlusions) = &pipeline.occlusions else {
-        return;
-    };
     for batch in &pipeline.batches {
         if batch.overlay && !overlays {
             pass.set_pipeline(overlay_pipeline);
@@ -2003,6 +2049,10 @@ fn draw_model(
         let end = u64::from(batch.instances.end) * INSTANCE_SIZE;
         pass.set_vertex_buffer(1, (**instances).slice(start..end));
         pass.draw_indexed(indices.clone(), 0, 0..batch.instances.len() as u32);
+    }
+    drop(pass);
+    if let Some(reduced) = reduced {
+        reduced.upscale(&mut ctx, &pipeline_cache, target);
     }
 }
 

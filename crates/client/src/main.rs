@@ -73,6 +73,10 @@ fn main() {
     } else {
         config::load(config::path().as_deref())
     };
+    if let Some(quality) = options.quality {
+        config.graphics.quality = quality;
+    }
+    config.graphics.apply_quality();
     // Mesures : aucune limite d'images par seconde.
     #[cfg(not(target_arch = "wasm32"))]
     let planned_map = captures.as_ref().and_then(captures::Plan::map);
@@ -84,8 +88,6 @@ fn main() {
         config.graphics.max_fps = 0;
         config.debug.log_fps = true;
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = &mut config;
     let library = if cfg!(target_arch = "wasm32") {
         Library::default()
     } else {
@@ -200,7 +202,8 @@ fn main() {
     }
     // Éclairage : soleil fixe en jeu, lumière liée à la caméra dans la
     // visionneuse.
-    app.insert_resource(config.graphics.lighting(!options.orbit));
+    app.insert_resource(config.graphics.lighting(!options.orbit))
+        .insert_resource(config.graphics.resolution());
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
         if let Some(hero) = shown {
