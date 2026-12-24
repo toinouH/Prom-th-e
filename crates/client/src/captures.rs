@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Mode capture (`--captures <plan.toml>`) : place la caméra à des endroits
-//! choisis, enregistre une image PNG de chacun, puis quitte.
+//! choisis, enregistre une image PNG de chacun, puis quitte. Peut aussi faire
+//! courir le héros sur un trajet fixe et mesurer les images par seconde.
 //!
 //! Sert à comparer le rendu d'une version à l'autre sans jouer. Le plan :
 //!
@@ -15,20 +16,34 @@
 //! shadows = "off"           # facultatif
 //! ambient_occlusion = true  # facultatif
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
+//!
+//! [[path]]                  # après les vues
+//! name = "course"
+//! points = [[0.0, 0.0, 0.0], [10.0, 0.0, 5.0]] # pieds du héros
+//! speed = 5.5               # mètres par seconde
+//! sweep = 60.0              # la tête tourne de ± 60° autour de la marche
+//! laps = 2                  # allers-retours (défaut 1)
+//! # lighting, shadows, ambient_occlusion, sun : comme pour une vue
 //! ```
+//!
+//! Pour mesurer, mettre `vsync = false` et `max_fps = 0` dans [graphics].
 //!
 //! Les images viennent de la carte du joueur : à garder chez lui, jamais dans
 //! le dépôt.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use client_net::game::PlayerState;
 use client_render::{Lighting, ModelCamera, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ShadowSetting};
+use crate::sandbox::Input;
+use crate::sim::Game;
 
 /// Taille de la fenêtre, donc des images, en pixels.
 pub const SIZE: (u32, u32) = (1600, 900);
@@ -42,8 +57,10 @@ const SETTLE: u32 = 10;
 pub struct Plan {
     #[serde(default = "default_out")]
     out: PathBuf,
-    #[serde(rename = "view")]
+    #[serde(rename = "view", default)]
     views: Vec<View>,
+    #[serde(rename = "path", default)]
+    paths: Vec<Route>,
 }
 
 fn default_out() -> PathBuf {
@@ -56,10 +73,126 @@ struct View {
     name: String,
     eye: [f32; 3],
     target: [f32; 3],
+    #[serde(flatten)]
+    settings: Settings,
+}
+
+/// Réglages d'éclairage d'une vue ou d'un trajet ; absents : ceux du joueur.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+struct Settings {
     lighting: Option<LightingSetting>,
     shadows: Option<ShadowSetting>,
     ambient_occlusion: Option<bool>,
     sun: Option<[f32; 2]>,
+}
+
+impl Settings {
+    fn over(&self, base: Lighting) -> Lighting {
+        let mut wanted = base;
+        if let Some(level) = self.lighting {
+            wanted.level = level.into();
+        }
+        if let Some(shadows) = self.shadows {
+            wanted.shadows = shadows.into();
+        }
+        if let Some(occlusion) = self.ambient_occlusion {
+            wanted.occlusion = occlusion;
+        }
+        if let Some([azimuth, elevation]) = self.sun {
+            wanted.sun = Some(Sun { azimuth, elevation });
+        }
+        wanted
+    }
+
+    fn valid(&self) -> bool {
+        self.sun.is_none_or(|s| s.iter().all(|a| a.is_finite()))
+    }
+}
+
+/// Trajet mesuré : le héros va de point en point, puis revient.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct Route {
+    name: String,
+    points: Vec<[f32; 3]>,
+    speed: f32,
+    #[serde(default)]
+    sweep: f32,
+    #[serde(default = "one")]
+    laps: u32,
+    #[serde(flatten)]
+    settings: Settings,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// Durée d'un balayage complet de la tête, en secondes.
+const SWEEP_PERIOD: f32 = 3.0;
+
+impl Route {
+    fn length(&self) -> f32 {
+        self.points
+            .windows(2)
+            .map(|p| Vec3::from(p[0]).distance(Vec3::from(p[1])))
+            .sum()
+    }
+
+    fn duration(&self) -> f32 {
+        2.0 * self.length() * self.laps as f32 / self.speed
+    }
+
+    /// Position des pieds et direction du regard (lacet) à `time` secondes.
+    fn at(&self, time: f32) -> (Vec3, f32) {
+        let length = self.length();
+        let along = (time * self.speed).rem_euclid(2.0 * length);
+        let (mut left, back) = if along > length {
+            (2.0 * length - along, true)
+        } else {
+            (along, false)
+        };
+        let sweep = self.sweep.to_radians() * (time * std::f32::consts::TAU / SWEEP_PERIOD).sin();
+        let mut place = (Vec3::from(self.points[0]), sweep);
+        for pair in self.points.windows(2) {
+            let (a, b) = (Vec3::from(pair[0]), Vec3::from(pair[1]));
+            let step = a.distance(b);
+            let walk = if back { a - b } else { b - a };
+            let part = (left / step).clamp(0.0, 1.0);
+            place = (a.lerp(b, part), walk.x.atan2(walk.z) + sweep);
+            if left <= step {
+                break;
+            }
+            left -= step;
+        }
+        place
+    }
+}
+
+/// Résumé des durées d'image d'un trajet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Summary {
+    frames: usize,
+    /// Images par seconde en moyenne, et sur les 1 % d'images les plus lentes.
+    mean: f64,
+    low: f64,
+    /// Durée médiane et la plus longue, en millisecondes.
+    median: f64,
+    longest: f64,
+}
+
+fn summarize(frames: &[f64]) -> Option<Summary> {
+    let mut sorted = frames.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let longest = *sorted.first()?;
+    let slowest = &sorted[..sorted.len().div_ceil(100)];
+    let rate = |times: &[f64]| times.len() as f64 / times.iter().sum::<f64>();
+    Some(Summary {
+        frames: sorted.len(),
+        mean: rate(&sorted),
+        low: rate(slowest),
+        median: sorted[sorted.len() / 2] * 1000.0,
+        longest: longest * 1000.0,
+    })
 }
 
 impl Plan {
@@ -74,8 +207,25 @@ impl Plan {
 
     fn parse(text: &str) -> Result<Self, String> {
         let plan: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        if plan.views.is_empty() {
-            return Err("aucune vue".into());
+        if plan.views.is_empty() && plan.paths.is_empty() {
+            return Err("ni vue ni trajet".into());
+        }
+        for path in &plan.paths {
+            let points = path.points.iter().map(|p| Vec3::from(*p));
+            let steps = path
+                .points
+                .windows(2)
+                .map(|p| Vec3::from(p[0]) != p[1].into());
+            if path.points.len() < 2
+                || path.laps == 0
+                || !points.clone().all(|p| p.is_finite())
+                || !steps.clone().all(|moves| moves)
+                || !(path.speed.is_finite() && path.speed > 0.0)
+                || !path.sweep.is_finite()
+                || !path.settings.valid()
+            {
+                return Err(format!("trajet « {} » invalide", path.name));
+            }
         }
         let mut names = std::collections::HashSet::new();
         for view in &plan.views {
@@ -91,7 +241,7 @@ impl Plan {
                 return Err(format!("deux vues nommées « {} »", view.name));
             }
             let (eye, target) = (Vec3::from(view.eye), Vec3::from(view.target));
-            if view.sun.is_some_and(|s| !s.iter().all(|a| a.is_finite())) {
+            if !view.settings.valid() {
                 return Err(format!("vue « {} » : sun invalide", view.name));
             }
             if !eye.is_finite() || !target.is_finite() || eye.distance(target) < 1e-3 {
@@ -110,6 +260,15 @@ struct Progress {
     wait: u32,
     requested: bool,
     base: Option<Lighting>,
+    run: Option<Run>,
+    route: usize,
+}
+
+/// Trajet en cours de mesure.
+struct Run {
+    started: Instant,
+    last: Instant,
+    frames: Vec<f64>,
 }
 
 pub struct CapturePlugin {
@@ -124,7 +283,10 @@ impl Plugin for CapturePlugin {
             wait: WARMUP,
             requested: false,
             base: None,
+            run: None,
+            route: 0,
         })
+        .add_systems(PreUpdate, travel)
         // Après `Update`, où le bac à sable place la caméra du joueur.
         .add_systems(PostUpdate, advance);
     }
@@ -144,20 +306,7 @@ fn advance(
     };
     camera.eye = Vec3::from(view.eye);
     camera.target = Vec3::from(view.target);
-    let mut wanted = base;
-    if let Some(level) = view.lighting {
-        wanted.level = level.into();
-    }
-    if let Some(shadows) = view.shadows {
-        wanted.shadows = shadows.into();
-    }
-    if let Some(occlusion) = view.ambient_occlusion {
-        wanted.occlusion = occlusion;
-    }
-    if let Some([azimuth, elevation]) = view.sun {
-        wanted.sun = Some(Sun { azimuth, elevation });
-    }
-    lighting.set_if_neq(wanted);
+    lighting.set_if_neq(view.settings.over(base));
     if progress.requested {
         return;
     }
@@ -193,10 +342,81 @@ fn advance(
             progress.requested = false;
             if progress.index == progress.plan.views.len() {
                 info!("captures terminées : {} image(s)", progress.index);
-                exit.write(AppExit::Success);
+                if progress.plan.paths.is_empty() {
+                    exit.write(AppExit::Success);
+                }
             }
         },
     );
+}
+
+/// Après les vues : fait suivre chaque trajet au héros et mesure la durée des
+/// images. La caméra est celle du jeu, qui suit le héros.
+fn travel(
+    mut progress: ResMut<Progress>,
+    mut lighting: ResMut<Lighting>,
+    game: Option<ResMut<Game>>,
+    input: Option<ResMut<Input>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let progress = &mut *progress;
+    if progress.index < progress.plan.views.len() {
+        return;
+    }
+    let Some(route) = progress.plan.paths.get(progress.route) else {
+        return;
+    };
+    let (Some(mut game), Some(mut input)) = (game, input) else {
+        error!("trajets : impossibles avec --orbit");
+        exit.write(AppExit::error());
+        return;
+    };
+    let base = *progress.base.get_or_insert(*lighting);
+    lighting.set_if_neq(route.settings.over(base));
+    let now = Instant::now();
+    let time = progress
+        .run
+        .as_ref()
+        .map_or(0.0, |run| (now - run.started).as_secs_f32());
+    let (feet, yaw) = route.at(time);
+    let player = &mut game.local;
+    // En vol : la pesanteur ne tire pas le héros entre deux images.
+    player.flying = true;
+    player.predicted = PlayerState::at(feet.to_array());
+    player.previous = player.predicted;
+    input.yaw = yaw;
+    input.pitch = 0.0;
+    let Some(run) = &mut progress.run else {
+        if progress.wait > 0 {
+            progress.wait -= 1;
+        } else {
+            progress.run = Some(Run {
+                started: now,
+                last: now,
+                frames: Vec::new(),
+            });
+        }
+        return;
+    };
+    run.frames.push((now - run.last).as_secs_f64());
+    run.last = now;
+    if time < route.duration() {
+        return;
+    }
+    if let Some(s) = summarize(&run.frames) {
+        info!(
+            "trajet {} : {:.0} i/s en moyenne, {:.0} sur les 1 % d'images les plus lentes ; \
+             médiane {:.2} ms, la plus longue {:.2} ms ({} images en {:.1} s)",
+            route.name, s.mean, s.low, s.median, s.longest, s.frames, time
+        );
+    }
+    progress.run = None;
+    progress.wait = WARMUP;
+    progress.route += 1;
+    if progress.route == progress.plan.paths.len() {
+        info!("trajets terminés");
+        exit.write(AppExit::Success);
+    }
 }
 
 #[cfg(test)]
@@ -213,9 +433,12 @@ mod tests {
         .unwrap();
         assert_eq!(plan.out, Path::new("captures"));
         assert_eq!(plan.views.len(), 2);
-        assert_eq!(plan.views[1].lighting, Some(LightingSetting::Ultra));
-        assert_eq!(plan.views[1].shadows, Some(ShadowSetting::Off));
-        assert_eq!(plan.views[1].sun, Some([90.0, 45.5]));
+        assert_eq!(
+            plan.views[1].settings.lighting,
+            Some(LightingSetting::Ultra)
+        );
+        assert_eq!(plan.views[1].settings.shadows, Some(ShadowSetting::Off));
+        assert_eq!(plan.views[1].settings.sun, Some([90.0, 45.5]));
     }
 
     #[test]
@@ -228,5 +451,46 @@ mod tests {
         assert!(Plan::parse(&view("a", "[1, 2, 3]")).is_err());
         assert!(Plan::parse(&(view("a", "[0, 0, 0]") + &view("A", "[0, 0, 0]"))).is_err());
         assert!(Plan::parse(&(view("a", "[0, 0, 0]") + "inconnu = 1\n")).is_err());
+    }
+
+    #[test]
+    fn a_route_goes_there_and_back() {
+        let plan = Plan::parse(
+            "[[path]]\nname = \"course\"\npoints = [[0, 0, 0], [0, 0, 10], [10, 0, 10]]\n\
+             speed = 5\nlaps = 2\nshadows = \"low\"\n",
+        )
+        .unwrap();
+        let route = &plan.paths[0];
+        assert_eq!(route.settings.shadows, Some(ShadowSetting::Low));
+        assert!((route.duration() - 16.0).abs() < 1e-4);
+        let near = |time: f32, x: f32, z: f32, yaw: f32| {
+            let (feet, seen) = route.at(time);
+            assert!(
+                feet.distance(Vec3::new(x, 0.0, z)) < 1e-3,
+                "{time} s : {feet}"
+            );
+            assert!((seen - yaw).abs() < 1e-3, "{time} s : {seen}");
+        };
+        let quarter = std::f32::consts::FRAC_PI_2;
+        near(1.0, 0.0, 5.0, 0.0);
+        near(3.0, 5.0, 10.0, quarter);
+        near(5.0, 5.0, 10.0, -quarter);
+        near(9.0, 0.0, 5.0, 0.0);
+        assert!(Plan::parse("[[path]]\nname = \"x\"\npoints = [[0, 0, 0]]\nspeed = 5\n").is_err());
+        assert!(
+            Plan::parse("[[path]]\nname = \"x\"\npoints = [[0, 0, 0], [1, 0, 0]]\nspeed = 0\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn summary_separates_the_slowest_frames() {
+        let mut frames = vec![0.002; 198];
+        frames.extend([0.010, 0.030]);
+        let s = summarize(&frames).unwrap();
+        assert_eq!(s.frames, 200);
+        assert!((s.low - 50.0).abs() < 1e-6, "{s:?}");
+        assert!((s.median - 2.0).abs() < 1e-9 && (s.longest - 30.0).abs() < 1e-9);
+        assert_eq!(summarize(&[]), None);
     }
 }

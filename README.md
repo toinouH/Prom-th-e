@@ -63,6 +63,18 @@ ambient_occlusion = true  # facultatif
 sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 ```
 
+Un plan peut aussi contenir des trajets : le héros les parcourt, aller et retour, et le journal donne les images par seconde (moyenne, 1 % d'images les plus lentes, image la plus longue). Mettre `vsync = false` et `max_fps = 0` dans `[graphics]` pour mesurer.
+
+```toml
+[[path]]
+name = "course"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0]]   # pieds du héros
+speed = 5.5               # mètres par seconde
+sweep = 60.0              # la tête tourne de ± 60° autour de la marche
+laps = 2                  # allers-retours
+shadows = "medium"        # facultatif, comme pour une vue
+```
+
 Les images montrent la carte du joueur : elles restent chez lui et ne vont pas dans le dépôt.
 
 Dans RustRover, les configurations partagées `Promethee (carte)` et `Tests` sont dans `.run/`. La première lit la carte dans `target/release/resources/` (l'importer avec `--out target/release/resources`).
