@@ -27,7 +27,7 @@ ambient_occlusion = true
 lighting = "medium"
 
 # Ombres du soleil : "off", "low", "medium" ou "high" (1024, 2048 ou 4096
-# texels par zone ; quatre zones de 60 m à 1,6 km autour de la vue, fines de
+# texels par zone ; quatre zones de 80 m à 2 km autour de la vue, fines de
 # près et plus grossières au loin). Touche F10.
 shadows = "medium"
 

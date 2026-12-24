@@ -70,6 +70,19 @@ fn render_with(
     disabled: WgpuFeatures,
     lighting: Lighting,
 ) -> Option<Vec<[u8; 4]>> {
+    render_after(None, scene, camera, dump, disabled, lighting)
+}
+
+/// Comme [`render_with`], mais les premières images montrent `before` (scène
+/// et caméra) : ce qui est gardé d'une image à l'autre doit suivre.
+fn render_after(
+    before: Option<(ModelScene, ModelCamera)>,
+    scene: ModelScene,
+    camera: ModelCamera,
+    dump: &str,
+    disabled: WgpuFeatures,
+    lighting: Lighting,
+) -> Option<Vec<[u8; 4]>> {
     // Un rendu à la fois dans ce processus : llvmpipe (Mesa 26) plante
     // parfois quand plusieurs applications Bevy rendent en même temps.
     static RENDER_LOCK: Mutex<()> = Mutex::new(());
@@ -108,11 +121,15 @@ fn render_with(
     )
     .add_plugins(PrometheeRenderPlugin)
     .insert_resource(ClearColor(Color::BLACK))
-    .insert_resource(scene)
-    .insert_resource(camera)
     .insert_resource(lighting)
     .insert_resource(captured.clone())
     .add_systems(Startup, setup);
+    let mut wanted = Some((scene, camera));
+    if let Some((scene, camera)) = before {
+        app.insert_resource(scene).insert_resource(camera);
+    } else if let Some((scene, camera)) = wanted.take() {
+        app.insert_resource(scene).insert_resource(camera);
+    }
     app.finish();
     app.cleanup();
 
@@ -123,6 +140,11 @@ fn render_with(
             started.elapsed() < CAPTURE_TIMEOUT,
             "aucune capture après {CAPTURE_TIMEOUT:?} ({frame} frames)"
         );
+        if frame == WARMUP_FRAMES / 2
+            && let Some((scene, camera)) = wanted.take()
+        {
+            app.insert_resource(scene).insert_resource(camera);
+        }
         if frame > WARMUP_FRAMES {
             std::thread::sleep(CAPTURE_POLL);
         }
@@ -1209,6 +1231,60 @@ fn bevy_pass_keeps_every_map_light_on() {
         u32::from(left[0]) > u32::from(right[0]) + 25,
         "sous la lumière rouge : {left:?} / loin : {right:?}"
     );
+}
+
+/// Les zones d'ombre sont gardées d'une image à l'autre : quand un objet
+/// mobile, la carte ou la caméra change, l'image doit être la même que si
+/// elle avait été dessinée directement.
+#[test]
+fn bevy_pass_refreshes_kept_shadows() {
+    let mesh = Arc::new(textured_quad());
+    let scene = |x: f32| ModelScene {
+        fixed: Arc::new(vec![
+            floor(&mesh, Vec3::ZERO, 16.0, 1.0, None),
+            floor(&mesh, Vec3::new(x, 2.0, -2.5), 1.2, 1.0, None),
+        ]),
+        instances: vec![floor(&mesh, Vec3::new(-x, 2.0, 2.5), 1.2, 1.0, None)],
+        ..ModelScene::default()
+    };
+    let lighting = Lighting {
+        sun: Some(Sun {
+            azimuth: 90.0,
+            elevation: 45.0,
+        }),
+        shadows: ShadowQuality::Low,
+        ..Lighting::default()
+    };
+    let far_away = ModelCamera {
+        eye: Vec3::new(500.0, 30.0, 0.0),
+        target: Vec3::ZERO,
+        ..camera_above(10.0)
+    };
+    let draw = |before, dump: &str| {
+        render_after(
+            before,
+            scene(1.0),
+            camera_above(10.0),
+            dump,
+            WgpuFeatures::empty(),
+            lighting,
+        )
+    };
+    let Some(direct) = draw(None, "ombres-directes") else {
+        return;
+    };
+    for (name, before) in [
+        ("objets déplacés", (scene(-1.0), camera_above(10.0))),
+        ("caméra déplacée", (scene(1.0), far_away)),
+    ] {
+        let kept = draw(Some(before), "ombres-gardees").expect("adaptateur");
+        let different = direct
+            .iter()
+            .zip(&kept)
+            .filter(|(a, b)| luminance(**a).abs_diff(luminance(**b)) > 6)
+            .count();
+        assert_eq!(different, 0, "{name} : pixels différents");
+    }
 }
 
 /// Ombre au loin : à 100 m et à 400 m de la caméra (deuxième zone et

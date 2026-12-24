@@ -39,7 +39,11 @@ pub const MAX_RANGE: f32 = 60.0;
 /// plus large. Chacune a la même définition : l'ombre est fine près de la
 /// vue, plus grossière au loin, et présente partout. Une zone unique
 /// s'arrêtait à 40 m, et le reste de la carte paraissait en plein soleil.
-pub const SHADOW_EXTENTS: [f32; 4] = [30.0, 90.0, 270.0, 810.0];
+pub const SHADOW_EXTENTS: [f32; 4] = [40.0, 120.0, 360.0, 1080.0];
+
+/// Zones où les objets mobiles projettent une ombre : au-delà, leur ombre ne
+/// ferait que quelques texels, et la zone serait redessinée à chaque pas.
+pub const MOBILE_SHADOW_ZONES: usize = 2;
 
 /// Demi-profondeur d'une zone le long du soleil, en mètres : la zone vue de
 /// biais, plus ce qui peut l'ombrager.
@@ -367,8 +371,9 @@ impl LightGrid {
 
 /// Vue-projection orthographique du soleil, centrée sur `focus` : un carré
 /// de `2 × extent` de côté, profondeur 0 (côté soleil) à 1. Le
-/// centre est aligné sur la grille des texels : l'ombre ne scintille pas
-/// quand la caméra bouge.
+/// centre avance par pas d'un huitième de zone, multiples d'un texel :
+/// l'ombre ne scintille pas quand la caméra bouge, et la zone n'est
+/// redessinée que lorsqu'un pas est franchi.
 pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, extent: f32, resolution: u32) -> Mat4 {
     let toward_sun = toward_sun.normalize_or(Vec3::Y);
     let up = if toward_sun.y.abs() > 0.99 {
@@ -380,11 +385,8 @@ pub fn shadow_view_projection(focus: Vec3, toward_sun: Vec3, extent: f32, resolu
     let depth = shadow_depth(extent);
     let texel = 2.0 * extent / resolution.max(1) as f32;
     let local = view.transform_point3(focus);
-    let snapped = Vec3::new(
-        (local.x / texel).round() * texel,
-        (local.y / texel).round() * texel,
-        local.z,
-    );
+    let step = (extent / 8.0 / texel).round().max(1.0) * texel;
+    let snapped = (local / step).round() * step;
     let projection = orthographic(
         snapped.x - extent,
         snapped.x + extent,
@@ -476,13 +478,28 @@ mod tests {
         let focus = Vec3::new(12.0, 1.0, -7.0);
         let matrix = shadow_view_projection(focus, sun.direction(), 40.0, 2048);
         let center = matrix.project_point3(focus);
-        assert!(center.x.abs() < 0.01 && center.y.abs() < 0.01, "{center}");
-        assert!((center.z - 0.5).abs() < 0.01, "{center}");
+        // Un demi-pas au plus : 1/16 de la zone.
+        assert!(center.x.abs() < 0.07 && center.y.abs() < 0.07, "{center}");
+        assert!((center.z - 0.5).abs() < 0.02, "{center}");
         // Plus près du soleil : profondeur plus petite.
         let higher = matrix.project_point3(focus + sun.direction() * 10.0);
         assert!(higher.z < center.z);
         assert!(in_shadow_box(&matrix, 40.0, focus + Vec3::X * 30.0, 1.0));
         assert!(!in_shadow_box(&matrix, 40.0, focus + Vec3::X * 200.0, 1.0));
+    }
+
+    /// Un petit déplacement garde la même zone ; un grand la change.
+    #[test]
+    fn shadow_box_moves_by_steps() {
+        let up = Vec3::new(0.3, 0.8, 0.2);
+        let at = |x: f32| shadow_view_projection(Vec3::new(x, 0.0, 0.0), up, 40.0, 1024);
+        let changes = (0..400)
+            .filter(|i| at(*i as f32 * 0.1) != at((*i + 1) as f32 * 0.1))
+            .count();
+        assert!(
+            (4..=24).contains(&changes),
+            "{changes} changements sur 40 m"
+        );
     }
 
     #[test]

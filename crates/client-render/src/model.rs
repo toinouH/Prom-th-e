@@ -63,7 +63,7 @@ const _: () = assert!(
 
 /// Format du tampon de profondeur de la passe.
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
-/// Zones d'ombre du soleil, rangées en 2 × 2 dans la carte d'ombre.
+/// Zones d'ombre du soleil, une couche de la carte d'ombre chacune.
 const ZONES: usize = lighting::SHADOW_EXTENTS.len();
 const _: () = assert!(ZONES == 4);
 /// Pas entre les paramètres de deux zones dans leur tampon (alignement
@@ -309,10 +309,8 @@ struct ModelPipeline {
     shadow_bind_groups: Vec<BindGroup>,
     /// Vue-projection du soleil pour chaque zone à cette image (ombre active).
     shadow_matrices: Option<[Mat4; ZONES]>,
-    /// Instances qui projettent une ombre, et leurs lots (maillage, partie).
-    casters: Option<Buffer>,
-    caster_batches: [Vec<(usize, usize, std::ops::Range<u32>)>; ZONES],
-    caster_bytes: Vec<u8>,
+    /// Contenu de chaque zone, gardé d'une image à l'autre.
+    shadow_zones: [ShadowZone; ZONES],
     /// Pipeline de la carte d'ombre (profondeur seule), créé au premier
     /// besoin.
     shadow_pipeline: Option<CachedRenderPipelineId>,
@@ -323,6 +321,8 @@ struct ModelPipeline {
     batches: Vec<Batch>,
     /// Lots de la carte, rangés une fois.
     fixed: Option<FixedCache>,
+    /// Change à chaque rangement de la carte.
+    fixed_generation: u32,
     /// Textures de couleur de la carte.
     fixed_textures: HashMap<usize, Arc<TextureData>>,
     /// Maillages des instances mobiles à la dernière image.
@@ -355,10 +355,121 @@ struct GpuLightGrid {
     view: TextureView,
 }
 
-/// Carte d'ombre : la cible de profondeur et sa vue pour la lecture.
+/// Carte d'ombre : une couche par zone. Côté en texels (0 : pas d'ombre),
+/// vue de toutes les couches pour la lecture, et une vue par couche pour le
+/// dessin.
 struct ShadowTarget {
     resolution: u32,
     view: TextureView,
+    layers: Vec<TextureView>,
+}
+
+/// Instances qui projettent une ombre dans une zone, et leurs lots
+/// (maillage, partie, instances).
+#[derive(Default)]
+struct Casters {
+    buffer: Option<Buffer>,
+    batches: Vec<(usize, usize, std::ops::Range<u32>)>,
+    bytes: Vec<u8>,
+}
+
+impl Casters {
+    /// Range les surfaces opaques qui touchent la zone. Rend vrai si le
+    /// contenu a changé.
+    fn fill(
+        &mut self,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        groups: &Groups,
+        matrix: &Mat4,
+        extent: f32,
+        tile: u32,
+    ) -> bool {
+        // Plus petit qu'un texel de la zone : ombre invisible.
+        let smallest = extent / tile as f32;
+        let mut by_part: BTreeMap<(usize, usize), Vec<&Entry>> = BTreeMap::new();
+        for (key, entries) in &groups.batches {
+            if key.0 != 0 {
+                continue;
+            }
+            let casters = entries.iter().filter(|e| {
+                e.radius >= smallest && lighting::in_shadow_box(matrix, extent, e.center, e.radius)
+            });
+            by_part.entry((key.3, key.4)).or_default().extend(casters);
+        }
+        let (mut batches, mut bytes) = (Vec::new(), Vec::new());
+        let mut next = 0u32;
+        for ((mesh, part), entries) in by_part {
+            let start = next;
+            for entry in entries {
+                for value in &entry.record[..16] {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                // Le reste de la fiche ne sert pas à l'ombre.
+                bytes.resize(bytes.len() + (INSTANCE_FLOATS - 16) * 4, 0);
+                next += 1;
+            }
+            if next > start {
+                batches.push((mesh, part, start..next));
+            }
+        }
+        if batches == self.batches && bytes == self.bytes {
+            return false;
+        }
+        if !bytes.is_empty() {
+            let needed = bytes.len() as u64;
+            if self.buffer.as_ref().is_none_or(|b| b.size() < needed) {
+                self.buffer = Some(device.create_buffer(&BufferDescriptor {
+                    label: Some("model_shadow_casters"),
+                    size: needed.next_power_of_two().max(INSTANCE_SIZE * 16),
+                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buffer) = &self.buffer {
+                queue.write_buffer(buffer, 0, &bytes);
+            }
+        }
+        self.batches = batches;
+        self.bytes = bytes;
+        true
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &HashMap<usize, GpuMesh>) {
+        let Some(buffer) = &self.buffer else {
+            return;
+        };
+        let mut bound_mesh = None;
+        for (mesh, part, range) in &self.batches {
+            let Some(gpu) = meshes.get(mesh) else {
+                continue;
+            };
+            let Some(indices) = gpu.parts.get(*part).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            if bound_mesh != Some(*mesh) {
+                pass.set_vertex_buffer(0, (*gpu.vertices).slice(..));
+                pass.set_index_buffer((*gpu.indices).slice(..), IndexFormat::Uint32);
+                bound_mesh = Some(*mesh);
+            }
+            let start = u64::from(range.start) * INSTANCE_SIZE;
+            let end = u64::from(range.end) * INSTANCE_SIZE;
+            pass.set_vertex_buffer(1, (**buffer).slice(start..end));
+            pass.draw_indexed(indices.clone(), 0, 0..range.len() as u32);
+        }
+    }
+}
+
+/// Une zone d'ombre : la carte est triée quand la zone avance, les mobiles à
+/// chaque image, et la couche n'est redessinée que si l'un d'eux a changé.
+#[derive(Default)]
+struct ShadowZone {
+    /// Vue du soleil et rangement de la carte dont vient `fixed`.
+    key: Option<(Mat4, u32)>,
+    fixed: Casters,
+    mobile: Casters,
+    /// À redessiner ; remis à faux par le dessin.
+    stale: std::sync::atomic::AtomicBool,
 }
 
 /// Un appel de dessin : une partie d'un maillage, ses instances, et les
@@ -449,7 +560,7 @@ fn init_model_pipeline(
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Depth,
-                    view_dimension: TextureViewDimension::D2,
+                    view_dimension: TextureViewDimension::D2Array,
                     multisampled: false,
                 },
                 count: None,
@@ -548,10 +659,9 @@ fn init_model_pipeline(
         shadow_uniform,
         shadow_bind_groups: Vec::new(),
         shadow_matrices: None,
-        casters: None,
-        caster_batches: Default::default(),
-        caster_bytes: Vec::new(),
+        shadow_zones: Default::default(),
         shadow_pipeline: None,
+        fixed_generation: 0,
         frame_stale: true,
         instances: None,
         fixed: None,
@@ -751,7 +861,9 @@ fn shadow_target(device: &RenderDevice, resolution: Option<u32>) -> ShadowTarget
         size: Extent3d {
             width: size,
             height: size,
-            depth_or_array_layers: 1,
+            // Toujours plusieurs couches : sous GL, une seule ferait une
+            // texture 2D, pas un tableau.
+            depth_or_array_layers: ZONES as u32,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -760,9 +872,21 @@ fn shadow_target(device: &RenderDevice, resolution: Option<u32>) -> ShadowTarget
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
+    let layer = |index: u32| {
+        texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2),
+            base_array_layer: index,
+            array_layer_count: Some(1),
+            ..Default::default()
+        })
+    };
     ShadowTarget {
         resolution: resolution.unwrap_or(0),
-        view: texture.create_view(&TextureViewDescriptor::default()),
+        view: texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        }),
+        layers: (0..ZONES as u32).map(layer).collect(),
     }
 }
 
@@ -972,6 +1096,8 @@ struct PrepareStats {
     batches: usize,
     uploads: u32,
     rebuilds: u32,
+    /// Zones d'ombre à redessiner.
+    shadows: u32,
 }
 
 fn mesh_key(mesh: &Arc<ModelMesh>) -> usize {
@@ -1274,6 +1400,7 @@ fn upload_scene(
     }) {
         let mut groups = Groups::default();
         group(&scene.fixed, arrays, occlusions, opacity, &mut groups);
+        pipeline.fixed_generation = pipeline.fixed_generation.wrapping_add(1);
         pipeline.fixed = Some(FixedCache {
             scene: fixed_key,
             textures: pipeline.texture_generation,
@@ -1360,75 +1487,37 @@ fn upload_scene(
     let tile = lighting
         .sun
         .and(lighting.shadows.resolution())
-        .map(|side| side.min(device.limits().max_texture_dimension_2d / 2));
+        .map(|side| side.min(device.limits().max_texture_dimension_2d));
+    if pipeline.shadow.resolution != tile.unwrap_or(0) {
+        pipeline.shadow = shadow_target(device, tile);
+        pipeline.shadow_zones = Default::default();
+        pipeline.frame_stale = true;
+    }
     pipeline.shadow_matrices = None;
-    let mut caster_batches: [Vec<_>; ZONES] = Default::default();
-    let mut caster_bytes = Vec::new();
     if let (Some(sun), Some(tile)) = (lighting.sun, tile) {
-        let forward = (camera.target - camera.eye).normalize_or(Vec3::NEG_Z);
         let matrices = lighting::SHADOW_EXTENTS.map(|extent| {
-            let focus = camera.eye + forward * (extent * 0.5);
-            lighting::shadow_view_projection(focus, sun.direction(), extent, tile)
+            lighting::shadow_view_projection(camera.eye, sun.direction(), extent, tile)
         });
         pipeline.shadow_matrices = Some(matrices);
-        let mut next = 0u32;
-        for (zone, matrix) in matrices.iter().enumerate() {
-            let extent = lighting::SHADOW_EXTENTS[zone];
-            // Plus petit qu'un texel de la zone : ombre invisible.
-            let smallest = extent / tile as f32;
-            let mut by_part: BTreeMap<(usize, usize), Vec<&Entry>> = BTreeMap::new();
-            for (key, entries) in fixed.batches.iter().chain(&mobile.batches) {
-                if key.0 != 0 {
-                    continue;
-                }
-                by_part
-                    .entry((key.3, key.4))
-                    .or_default()
-                    .extend(entries.iter().filter(|e| {
-                        e.radius >= smallest
-                            && lighting::in_shadow_box(matrix, extent, e.center, e.radius)
-                    }));
+        let zones = pipeline.shadow_zones.iter_mut().zip(matrices);
+        for (index, (zone, matrix)) in zones.enumerate() {
+            let extent = lighting::SHADOW_EXTENTS[index];
+            let key = Some((matrix, pipeline.fixed_generation));
+            let mut changed = zone.key != key;
+            if changed {
+                zone.key = key;
+                zone.fixed.fill(device, queue, fixed, &matrix, extent, tile);
             }
-            for ((mesh, part), entries) in by_part {
-                let start = next;
-                for entry in entries {
-                    for value in &entry.record[..16] {
-                        caster_bytes.extend_from_slice(&value.to_le_bytes());
-                    }
-                    // Le reste de la fiche ne sert pas à l'ombre.
-                    caster_bytes.resize(caster_bytes.len() + (INSTANCE_FLOATS - 16) * 4, 0);
-                    next += 1;
-                }
-                if next > start {
-                    caster_batches[zone].push((mesh, part, start..next));
-                }
+            if index < lighting::MOBILE_SHADOW_ZONES {
+                changed |= zone
+                    .mobile
+                    .fill(device, queue, &mobile, &matrix, extent, tile);
+            }
+            if changed {
+                *zone.stale.get_mut() = true;
+                pipeline.stats.shadows += 1;
             }
         }
-    }
-    pipeline.caster_batches = caster_batches;
-    if !caster_bytes.is_empty() && caster_bytes != pipeline.caster_bytes {
-        let needed = caster_bytes.len() as u64;
-        if pipeline
-            .casters
-            .as_ref()
-            .is_none_or(|buffer| buffer.size() < needed)
-        {
-            pipeline.casters = Some(device.create_buffer(&BufferDescriptor {
-                label: Some("model_shadow_casters"),
-                size: needed.next_power_of_two().max(INSTANCE_SIZE * 16),
-                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-        if let Some(buffer) = &pipeline.casters {
-            queue.write_buffer(buffer, 0, &caster_bytes);
-        }
-        pipeline.caster_bytes = caster_bytes;
-    }
-    let side = tile.map(|tile| tile * 2);
-    if pipeline.shadow.resolution != side.unwrap_or(0) {
-        pipeline.shadow = shadow_target(device, side);
-        pipeline.frame_stale = true;
     }
 
     // Textures de projection : rangées quand les lumières changent.
@@ -1530,14 +1619,16 @@ fn prepare_model(
             info!(
                 "rendu : préparation {:.2} ms en moyenne ({:.2} ms au plus), \
                  {} fiches visibles sur {}, {} appels de dessin, \
-                 {} envois d'instances, {} rangements de la carte",
+                 {} envois d'instances, {} rangements de la carte, \
+                 {} zones d'ombre redessinées",
                 s.time.as_secs_f64() * 1000.0 / f64::from(s.frames.max(1)),
                 s.longest.as_secs_f64() * 1000.0,
                 s.visible,
                 s.instances,
                 s.batches,
                 s.uploads,
-                s.rebuilds
+                s.rebuilds,
+                s.shadows
             );
             pipeline.stats = PrepareStats::default();
             pipeline.stats_started = Some(now);
@@ -1690,13 +1781,20 @@ fn draw_model(
 
     // Ombre du soleil : dessinée avant la passe, si tout est prêt.
     let mut shadowed = false;
-    if let (Some(matrices), Some(id), Some(casters)) = (
-        &pipeline.shadow_matrices,
-        pipeline.shadow_pipeline,
-        &pipeline.casters,
-    ) && let Some(shadow_pipeline) = pipeline_cache.get_render_pipeline(id)
+    if let (Some(matrices), Some(id)) = (&pipeline.shadow_matrices, pipeline.shadow_pipeline)
+        && let Some(shadow_pipeline) = pipeline_cache.get_render_pipeline(id)
     {
-        for (zone, matrix) in matrices.iter().enumerate() {
+        let zones = pipeline.shadow_zones.iter().zip(matrices);
+        for (index, (zone, matrix)) in zones.enumerate() {
+            let (Some(layer), Some(group)) = (
+                pipeline.shadow.layers.get(index),
+                pipeline.shadow_bind_groups.get(index),
+            ) else {
+                continue;
+            };
+            if !zone.stale.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
             let columns = matrix.to_cols_array_2d();
             let params = shadow::ShadowParams {
                 view_proj_col0: columns[0],
@@ -1706,58 +1804,30 @@ fn draw_model(
             };
             queue.write_buffer(
                 &pipeline.shadow_uniform,
-                zone as u64 * SHADOW_STRIDE,
+                index as u64 * SHADOW_STRIDE,
                 &params.to_bytes(),
             );
-        }
-        let mut pass = ctx
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
-                label: Some("model_shadow"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &pipeline.shadow.view,
-                    depth_ops: Some(Operations {
-                        load: LoadOp::Clear(1.0),
-                        store: StoreOp::Store,
+            let mut pass = ctx
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some("model_shadow"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: layer,
+                        depth_ops: Some(Operations {
+                            load: LoadOp::Clear(1.0),
+                            store: StoreOp::Store,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        pass.set_pipeline(shadow_pipeline);
-        let mut bound_mesh = None;
-        let tile = pipeline.shadow.resolution / 2;
-        for (zone, (group, batches)) in pipeline
-            .shadow_bind_groups
-            .iter()
-            .zip(&pipeline.caster_batches)
-            .enumerate()
-        {
-            // Un quart de la carte d'ombre par zone.
-            let (x, y) = (zone as u32 % 2 * tile, zone as u32 / 2 * tile);
-            pass.set_viewport(x as f32, y as f32, tile as f32, tile as f32, 0.0, 1.0);
-            pass.set_scissor_rect(x, y, tile, tile);
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            pass.set_pipeline(shadow_pipeline);
             pass.set_bind_group(shadow::sun::GROUP, group, &[]);
-            for (mesh, part, range) in batches {
-                let Some(gpu) = pipeline.meshes.get(mesh) else {
-                    continue;
-                };
-                let Some(indices) = gpu.parts.get(*part).filter(|r| !r.is_empty()) else {
-                    continue;
-                };
-                if bound_mesh != Some(*mesh) {
-                    pass.set_vertex_buffer(0, (*gpu.vertices).slice(..));
-                    pass.set_index_buffer((*gpu.indices).slice(..), IndexFormat::Uint32);
-                    bound_mesh = Some(*mesh);
-                }
-                let start = u64::from(range.start) * INSTANCE_SIZE;
-                let end = u64::from(range.end) * INSTANCE_SIZE;
-                pass.set_vertex_buffer(1, (**casters).slice(start..end));
-                pass.draw_indexed(indices.clone(), 0, 0..range.len() as u32);
-            }
+            zone.fixed.draw(&mut pass, &pipeline.meshes);
+            zone.mobile.draw(&mut pass, &pipeline.meshes);
         }
         shadowed = true;
     }
@@ -1876,8 +1946,8 @@ fn frame_params(
             params.shadow_cols[zone * 4..zone * 4 + 4].copy_from_slice(&matrix.to_cols_array_2d());
         }
         // Un texel et demi de la zone, dans le monde.
-        params.shadow_offsets = lighting::SHADOW_EXTENTS
-            .map(|extent| 1.5 * 2.0 * extent / (shadow_side / 2).max(1) as f32);
+        params.shadow_offsets =
+            lighting::SHADOW_EXTENTS.map(|extent| 1.5 * 2.0 * extent / shadow_side.max(1) as f32);
     }
     if let Some(grid) = grid.filter(|g| g.first_cell > 0) {
         params.light_grid = grid.origin.extend(1.0 / grid.cell).to_array();

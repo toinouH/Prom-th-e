@@ -51,7 +51,7 @@ struct FrameParams
 [[vk::binding(1, 0)]] Texture2DArray<float4> projections;
 [[vk::binding(2, 0)]] SamplerState projectionSampler;
 // Carte d'ombre du soleil (profondeur) et sa comparaison.
-[[vk::binding(3, 0)]] Texture2D<float> shadowMap;
+[[vk::binding(3, 0)]] Texture2DArray<float> shadowMap;
 [[vk::binding(4, 0)]] SamplerComparisonState shadowSampler;
 // Lumières de la carte et grille, rangées à la suite (voir `LightGrid` dans
 // `lighting.rs`) :
@@ -180,17 +180,17 @@ float shadowEdge(float3 place)
     return max(abs(place.x), abs(place.y));
 }
 
-// Quatre comparaisons autour du point (bords adoucis), dans le quart de la
-// carte d'ombre réservé à la zone.
-float shadowTaps(float2 tile, float3 place)
+// Quatre comparaisons autour du point (bords adoucis), dans la couche de
+// la carte d'ombre réservée à la zone.
+float shadowTaps(float zone, float3 place)
 {
-    float2 uv = (float2(place.x * 0.5 + 0.5, 0.5 - place.y * 0.5) + tile) * 0.5;
+    float2 uv = float2(place.x * 0.5 + 0.5, 0.5 - place.y * 0.5);
     float depth = saturate(place.z);
     float texel = frame.settings.z;
-    float sum = shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, -0.5) * texel, depth)
-        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, -0.5) * texel, depth)
-        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(-0.5, 0.5) * texel, depth)
-        + shadowMap.SampleCmpLevelZero(shadowSampler, uv + float2(0.5, 0.5) * texel, depth);
+    float sum = shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(-0.5, -0.5) * texel, zone), depth)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(0.5, -0.5) * texel, zone), depth)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(-0.5, 0.5) * texel, zone), depth)
+        + shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(0.5, 0.5) * texel, zone), depth);
     return sum * 0.25;
 }
 
@@ -207,37 +207,37 @@ float sunVisibility(float3 world, float3 normal)
     float3 p3 = shadowPlace(3, world, normal, frame.shadowOffsets.w);
     float3 near = p3;
     float3 next = p3;
-    float2 nearTile = float2(1.0, 1.0);
-    float2 nextTile = float2(1.0, 1.0);
+    float nearZone = 3.0;
+    float nextZone = 3.0;
     float beyond = 1.0;
     if (shadowEdge(p0) < 0.95)
     {
         near = p0;
-        nearTile = float2(0.0, 0.0);
+        nearZone = 0.0;
         next = p1;
-        nextTile = float2(1.0, 0.0);
+        nextZone = 1.0;
         beyond = 0.0;
     }
     else if (shadowEdge(p1) < 0.95)
     {
         near = p1;
-        nearTile = float2(1.0, 0.0);
+        nearZone = 1.0;
         next = p2;
-        nextTile = float2(0.0, 1.0);
+        nextZone = 2.0;
         beyond = 0.0;
     }
     else if (shadowEdge(p2) < 0.95)
     {
         near = p2;
-        nearTile = float2(0.0, 1.0);
+        nearZone = 2.0;
         beyond = 0.0;
     }
     float edge = shadowEdge(near);
     if (edge >= 0.95)
         return 1.0;
-    float visible = shadowTaps(nearTile, near);
+    float visible = shadowTaps(nearZone, near);
     float blend = smoothstep(0.8, 0.95, edge);
-    float other = beyond > 0.5 ? 1.0 : shadowTaps(nextTile, next);
+    float other = beyond > 0.5 ? 1.0 : shadowTaps(nextZone, next);
     return lerp(visible, other, blend);
 }
 

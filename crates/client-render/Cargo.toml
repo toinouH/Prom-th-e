@@ -25,9 +25,10 @@ client-shaders = { workspace = true }
 client-assets = { workspace = true }
 glam = { workspace = true }
 thiserror = { workspace = true }
+# Même version que Bevy : pour le type RenderPass, qu'il ne réexporte pas.
+wgpu = { workspace = true }
 
 [dev-dependencies]
 # Le test Bevy désactive explicitement le fenêtrage : il lui faut le type WinitPlugin.
 bevy = { workspace = true, features = ["bevy_winit", "x11"] }
 pollster = { workspace = true }
-wgpu = { workspace = true }
