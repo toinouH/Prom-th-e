@@ -145,8 +145,10 @@ jobs:
           cp "target/release/${{ matrix.binary }}" crates/client/promethee.toml README.md LICENSE snapshot/
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp scripts/windows/lancer-promethee.bat scripts/windows/essai-bouchon.bat \
-              scripts/windows/essai-serveur.bat snapshot/
+              scripts/windows/essai-serveur.bat scripts/windows/mesurer-machine.bat snapshot/
           fi
+          # Essai de vitesse, sans donnée du jeu (voir tooling/mesures).
+          cp tooling/mesures/machine.toml snapshot/
           # Outils de contenu, livrés avec le jeu pour convertir ses propres exports.
           ext=""; if [ "$RUNNER_OS" = "Windows" ]; then ext=".exe"; fi
           cargo build --release --locked -p promethee-pack -p promethee-import -p orpheus-bouchon \

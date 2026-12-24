@@ -1,0 +1,75 @@
+# Essai d'une machine modeste (Intel HD 4400) : le niveau « low », puis un
+# réglage changé à la fois. Le rapport est captures/machine/rapport.txt.
+out = "captures/machine"
+map = "practice-range"
+size = [1366, 768]
+
+[[path]]
+name = "bas"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.75
+antialiasing = false
+lighting = "low"
+shadows = "off"
+
+[[path]]
+name = "bas-50"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.5
+antialiasing = false
+lighting = "low"
+shadows = "off"
+
+[[path]]
+name = "bas-100"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = false
+lighting = "low"
+shadows = "off"
+
+[[path]]
+name = "bas-lissage"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.75
+antialiasing = true
+lighting = "low"
+shadows = "off"
+
+[[path]]
+name = "bas-lumieres"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.75
+antialiasing = false
+lighting = "medium"
+shadows = "off"
+
+[[path]]
+name = "bas-ombres"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.75
+antialiasing = false
+lighting = "low"
+shadows = "low"
+
+[[path]]
+name = "moyen"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = true
+lighting = "medium"
+shadows = "medium"

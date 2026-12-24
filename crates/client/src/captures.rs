@@ -42,6 +42,7 @@ use std::time::Instant;
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
+use bevy::render::renderer::RenderAdapter;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use client_net::game::PlayerState;
 use client_render::resolution::MIN_SCALE;
@@ -54,6 +55,8 @@ use crate::sim::Game;
 
 /// Taille de la fenêtre par défaut, donc des images, en pixels.
 const SIZE: (u32, u32) = (1600, 900);
+/// Résultats des trajets, écrits dans le dossier `out`.
+const REPORT: &str = "rapport.txt";
 /// Images d'attente avant la première vue (envoi de la carte, pipelines).
 const WARMUP: u32 = 120;
 /// Images d'attente entre un changement de vue et sa capture.
@@ -306,6 +309,8 @@ struct Progress {
     base: Option<Base>,
     run: Option<Run>,
     route: usize,
+    /// Résultats des trajets, pour [`REPORT`].
+    results: Vec<String>,
 }
 
 /// Trajet en cours de mesure.
@@ -329,6 +334,7 @@ impl Plugin for CapturePlugin {
             base: None,
             run: None,
             route: 0,
+            results: Vec::new(),
         })
         .add_systems(PreUpdate, travel)
         // Après `Update`, où le bac à sable place la caméra du joueur.
@@ -396,13 +402,37 @@ fn advance(
     );
 }
 
+/// Texte du rapport : machine, puis une ligne par trajet mesuré.
+fn report(plan: &Plan, adapter: Option<&RenderAdapter>, results: &[String]) -> String {
+    let gpu = adapter.map_or("inconnu".to_owned(), |adapter| {
+        let info = adapter.get_info();
+        format!(
+            "{} ({:?}), pilote {} {}",
+            info.name, info.backend, info.driver, info.driver_info
+        )
+    });
+    let threads = std::thread::available_parallelism().map_or(0, usize::from);
+    format!(
+        "Prométhée {} ({} {})\nCarte graphique : {gpu}\nProcesseur : {threads} threads\n\
+         Fenêtre : {} × {}\nTrajets : {} mesurés sur {}\n\n{}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        plan.size.0,
+        plan.size.1,
+        results.len(),
+        plan.paths.len(),
+        results.join("\n")
+    )
+}
+
 /// Après les vues : fait suivre chaque trajet au héros et mesure la durée des
 /// images. La caméra est celle du jeu, qui suit le héros.
 fn travel(
     mut progress: ResMut<Progress>,
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
-    game: Option<ResMut<Game>>,
-    input: Option<ResMut<Input>>,
+    (game, input): (Option<ResMut<Game>>, Option<ResMut<Input>>),
+    adapter: Option<Res<RenderAdapter>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
@@ -452,11 +482,21 @@ fn travel(
         return;
     }
     if let Some(s) = summarize(&run.frames) {
-        info!(
+        let line = format!(
             "trajet {} : {:.0} i/s en moyenne, {:.0} sur les 1 % d'images les plus lentes ; \
              médiane {:.2} ms, la plus longue {:.2} ms ({} images en {:.1} s)",
             route.name, s.mean, s.low, s.median, s.longest, s.frames, time
         );
+        info!("{line}");
+        progress.results.push(line);
+        // Réécrit à chaque trajet : un essai interrompu garde ses résultats.
+        let report = report(&progress.plan, adapter.as_deref(), &progress.results);
+        let path = progress.plan.out.join(REPORT);
+        if let Err(error) =
+            std::fs::create_dir_all(&progress.plan.out).and_then(|()| std::fs::write(&path, report))
+        {
+            error!("rapport : {} : {error}", path.display());
+        }
     }
     progress.run = None;
     progress.wait = WARMUP;
@@ -502,6 +542,18 @@ mod tests {
             }
         }
         assert!(count > 0);
+    }
+
+    #[test]
+    fn report_lists_every_result() {
+        let plan = Plan::parse(
+            "[[path]]\nname = \"a\"\npoints = [[0, 0, 0], [1, 0, 0]]\nspeed = 1\nrender_scale = 0.5\n",
+        )
+        .unwrap();
+        let text = report(&plan, None, &["trajet a : 60 i/s".into()]);
+        assert!(text.contains("1 mesurés sur 1") && text.ends_with("trajet a : 60 i/s\n"));
+        let wrong = "[[path]]\nname = \"a\"\npoints = [[0, 0, 0], [1, 0, 0]]\nspeed = 1\nrender_scale = 2.0\n";
+        assert!(Plan::parse(wrong).is_err());
     }
 
     #[test]

@@ -12,6 +12,7 @@ target/release/promethee --captures tooling/mesures/cout.toml --backend gl
 | Plan | Contenu |
 |---|---|
 | `cout.toml` | images par seconde, un effet à la fois |
+| `machine.toml` | essai d'une machine modeste : le niveau `low`, puis un réglage changé à la fois |
 | `pixels.toml` | images par seconde selon la résolution, le lissage et chaque effet |
 | `ombres.toml` | images par seconde selon la qualité des ombres |
 | `marche.toml` | 36 vues le long d'un trajet, pour comparer deux versions ou deux backends |
@@ -19,7 +20,7 @@ target/release/promethee --captures tooling/mesures/cout.toml --backend gl
 | `soleil.toml` | la même vue sous 16 directions du soleil |
 | `trace.toml` | trajet court, pour une trace |
 
-Les résultats des trajets sont dans le journal, aux lignes `trajet`.
+Les résultats des trajets sont dans le journal, aux lignes `trajet`, et dans `rapport.txt`, dans le dossier `out` du plan, avec le nom de la carte graphique et du pilote.
 
 ## Comparer deux versions
 
@@ -35,10 +36,33 @@ python3 tooling/mesures/lire_trace.py trace.json
 
 Copier l'exécutable à côté de `resources/`. La première compilation est longue (environ 5 min).
 
+## Essayer une autre machine
+
+Copier le dossier du jeu, avec `resources/` (la carte et le héros), et `machine.toml` à côté de l'exécutable, puis lancer, secteur branché :
+
+```sh
+promethee --captures machine.toml --backend gl
+```
+
+Les snapshots contiennent déjà `machine.toml`, et `mesurer-machine.bat` pour Windows : un double-clic suffit une fois la carte importée. L'essai dure quelques minutes et écrit `captures/machine/rapport.txt`. Il ne contient aucune image du jeu.
+
 ## Simuler une machine faible
 
 - `--backend gl` : le chemin que prendra un Intel HD 4400. Sous Windows, OpenGL coûte surtout du temps de processeur.
 - Limiter à deux cœurs, dans PowerShell : `(Get-Process promethee).ProcessorAffinity = 15`.
 - `WGPU_FORCE_FALLBACK_ADAPTER=1` (Windows, DX12) : rendu logiciel WARP. Environ 1 image par seconde en 1600 × 900 ; ne sert qu'à comparer le coût des effets entre eux, avec une petite `size`.
+
+Mesuré ainsi avec `pixels.toml` en 480 × 270 (durée médiane d'une image) :
+
+| Réglage | ms |
+|---|---|
+| sans effet, résolution 50 % / 75 % / 100 % | 70 / 100 / 129 |
+| + lissage ×4 | 208 |
+| + lumières moyennes | 199 |
+| + ombres basses | 209 |
+| lissage, lumières et ombres moyennes | 376 |
+| sans occlusion ambiante | 126 |
+
+Le niveau `low` en découle : 75 %, ni lissage, ni ombres, ni lumières de la carte, mais l'occlusion ambiante, presque gratuite.
 
 Aucun de ces essais ne prédit les images par seconde d'une vraie machine.
