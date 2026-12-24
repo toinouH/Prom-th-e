@@ -1103,6 +1103,50 @@ fn bevy_pass_reads_occlusion_with_the_chosen_uv_set() {
     );
 }
 
+/// Six textures carrées de même taille : sous GL, wgpu prenait leur tableau
+/// pour un cube. Chaque surface doit garder sa couleur.
+#[test]
+fn bevy_pass_reads_arrays_of_six_textures() {
+    let mesh = Arc::new(textured_quad());
+    // Avec la couche blanche ajoutée à chaque scène ou sans elle : de 4 à 7
+    // textures, un des tableaux a 6 couches.
+    for count in 4..=7usize {
+        let colors: Vec<[u8; 3]> = (0..count)
+            .map(|i| [[220, 30, 30], [30, 220, 30], [30, 30, 220]][i % 3].map(|c| c - i as u8))
+            .collect();
+        let place = |i: usize| (i as f32 - (count as f32 - 1.0) / 2.0) * 0.75;
+        let instances = colors
+            .iter()
+            .enumerate()
+            .map(|(i, rgb)| {
+                let mut instance = floor(&mesh, Vec3::new(place(i), 0.0, 0.0), 0.7, 1.0, None);
+                let mut material = instance.materials.as_ref().unwrap()[0].clone();
+                material.base_color = Some(Arc::new(
+                    TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 8, *rgb)).unwrap(),
+                ));
+                instance.materials = Some(Arc::from([material]));
+                instance
+            })
+            .collect();
+        let scene = ModelScene {
+            instances,
+            ..ModelScene::default()
+        };
+        let Some(pixels) = render(scene, camera_above(8.0), "six-textures") else {
+            return;
+        };
+        for (i, rgb) in colors.iter().enumerate() {
+            let seen = pixel(&pixels, column(place(i), 8.0), SIZE / 2);
+            let strongest = |c: &[u8]| (0..3).max_by_key(|k| c[*k]);
+            assert_eq!(
+                strongest(&seen),
+                strongest(rgb),
+                "{count} textures, n° {i} : {seen:?} au lieu de {rgb:?}"
+            );
+        }
+    }
+}
+
 /// Lumière de la carte : rouge, au-dessus de la gauche d'un grand sol ;
 /// la gauche rougit, la droite (hors de portée) non. Niveau bas : aucune.
 #[test]

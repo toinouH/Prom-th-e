@@ -64,6 +64,10 @@ fn main() {
         },
         None => None,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let fixed_size = captures.as_ref().map(captures::Plan::size);
+    #[cfg(target_arch = "wasm32")]
+    let fixed_size = None;
     let (config, mut notes) = if cfg!(target_arch = "wasm32") {
         (Config::default(), Vec::new())
     } else {
@@ -139,7 +143,7 @@ fn main() {
                     canvas: cfg!(target_arch = "wasm32").then(|| "#promethee".into()),
                     fit_canvas_to_parent: true,
                     present_mode,
-                    resolution: window_resolution(&options),
+                    resolution: window_resolution(fixed_size),
                     ..default()
                 }),
                 ..default()
@@ -195,14 +199,10 @@ fn main() {
 
 /// Taille de la fenêtre : celle de Bevy, ou une taille fixe en pixels réels
 /// pour les captures (images comparables d'un écran à l'autre).
-fn window_resolution(options: &cli::Options) -> bevy::window::WindowResolution {
-    #[cfg(not(target_arch = "wasm32"))]
-    if options.captures.is_some() {
-        let (width, height) = captures::SIZE;
-        return bevy::window::WindowResolution::new(width, height).with_scale_factor_override(1.0);
-    }
-    let _ = options;
-    default()
+fn window_resolution(fixed: Option<(u32, u32)>) -> bevy::window::WindowResolution {
+    fixed.map_or_else(default, |(width, height)| {
+        bevy::window::WindowResolution::new(width, height).with_scale_factor_override(1.0)
+    })
 }
 
 /// `--backend`, puis `WGPU_BACKEND`, puis le fichier, puis le défaut.

@@ -56,6 +56,21 @@ pub(crate) fn key(texture: &Arc<TextureData>) -> usize {
     Arc::as_ptr(texture) as usize
 }
 
+/// Couches à demander pour un tableau de `count` textures carrées ou non.
+///
+/// Sous GL, wgpu devine le genre d'une texture d'après sa taille : une seule
+/// couche en fait une texture 2D, et un multiple de 6 (carré) un cube ou un
+/// tableau de cubes. Le shader lit un tableau dans tous les cas : une couche
+/// de plus, vide, évite ces nombres.
+pub(crate) fn array_layers(count: usize) -> u32 {
+    let count = (count as u32).max(2);
+    if count.is_multiple_of(6) {
+        count + 1
+    } else {
+        count
+    }
+}
+
 impl TextureArrays {
     pub fn slot(&self, texture: &Arc<TextureData>) -> Slot {
         self.slots.get(&key(texture)).copied().unwrap_or(self.white)
@@ -124,10 +139,7 @@ impl TextureArrays {
                     size: Extent3d {
                         width,
                         height,
-                        // Au moins 2 couches : sous GL, une texture d'une
-                        // seule couche devient une texture 2D simple, que le
-                        // shader ne peut pas lire comme un tableau.
-                        depth_or_array_layers: (chunk.len() as u32).max(2),
+                        depth_or_array_layers: array_layers(chunk.len()),
                     },
                     mip_level_count: mips,
                     sample_count: 1,

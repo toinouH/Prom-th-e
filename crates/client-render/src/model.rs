@@ -382,7 +382,10 @@ struct Scenery {
 /// (maillage, partie, instances).
 #[derive(Default)]
 struct Casters {
+    /// Tampon à elles (carte) ; sinon elles sont rangées dans celui des
+    /// instances, à partir de `base` (mobiles).
     buffer: Option<Buffer>,
+    base: u64,
     batches: Vec<(usize, usize, std::ops::Range<u32>)>,
     bytes: Vec<u8>,
 }
@@ -390,15 +393,7 @@ struct Casters {
 impl Casters {
     /// Range les surfaces opaques qui touchent la zone. Rend vrai si le
     /// contenu a changé.
-    fn fill(
-        &mut self,
-        device: &RenderDevice,
-        queue: &RenderQueue,
-        groups: &Groups,
-        matrix: &Mat4,
-        extent: f32,
-        tile: u32,
-    ) -> bool {
+    fn fill(&mut self, groups: &Groups, matrix: &Mat4, extent: f32, tile: u32) -> bool {
         // Plus petit qu'un texel de la zone : ombre invisible.
         let smallest = extent / tile as f32;
         let mut by_part: BTreeMap<(usize, usize), Vec<&Entry>> = BTreeMap::new();
@@ -430,8 +425,15 @@ impl Casters {
         if batches == self.batches && bytes == self.bytes {
             return false;
         }
-        if !bytes.is_empty() {
-            let needed = bytes.len() as u64;
+        self.batches = batches;
+        self.bytes = bytes;
+        true
+    }
+
+    /// Envoie les instances dans un tampon à elles.
+    fn upload(&mut self, device: &RenderDevice, queue: &RenderQueue) {
+        if !self.bytes.is_empty() {
+            let needed = self.bytes.len() as u64;
             if self.buffer.as_ref().is_none_or(|b| b.size() < needed) {
                 self.buffer = Some(device.create_buffer(&BufferDescriptor {
                     label: Some("model_shadow_casters"),
@@ -441,16 +443,18 @@ impl Casters {
                 }));
             }
             if let Some(buffer) = &self.buffer {
-                queue.write_buffer(buffer, 0, &bytes);
+                queue.write_buffer(buffer, 0, &self.bytes);
             }
         }
-        self.batches = batches;
-        self.bytes = bytes;
-        true
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &HashMap<usize, GpuMesh>) {
-        let Some(buffer) = &self.buffer else {
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        meshes: &HashMap<usize, GpuMesh>,
+        shared: Option<&Buffer>,
+    ) {
+        let Some(buffer) = self.buffer.as_ref().or(shared) else {
             return;
         };
         let mut bound_mesh = None;
@@ -466,8 +470,8 @@ impl Casters {
                 pass.set_index_buffer((*gpu.indices).slice(..), IndexFormat::Uint32);
                 bound_mesh = Some(*mesh);
             }
-            let start = u64::from(range.start) * INSTANCE_SIZE;
-            let end = u64::from(range.end) * INSTANCE_SIZE;
+            let start = self.base + u64::from(range.start) * INSTANCE_SIZE;
+            let end = self.base + u64::from(range.end) * INSTANCE_SIZE;
             pass.set_vertex_buffer(1, (**buffer).slice(start..end));
             pass.draw_indexed(indices.clone(), 0, 0..range.len() as u32);
         }
@@ -960,8 +964,7 @@ fn build_projections(
     if images.is_empty() {
         images.push(vec![255; 4]);
     }
-    // Au moins 2 couches : sous GL, une seule couche ferait une texture 2D.
-    let count = (images.len() as u32).max(2);
+    let count = textures::array_layers(images.len());
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("model_projections"),
         size: Extent3d {
@@ -1542,17 +1545,23 @@ fn upload_scene(
                 zone.key = key;
                 *zone.fixed_stale.get_mut() = true;
                 pipeline.stats.shadows += 1;
-                zone.fixed.fill(device, queue, fixed, &matrix, extent, tile);
+                zone.fixed.fill(fixed, &matrix, extent, tile);
+                zone.fixed.upload(device, queue);
             }
             if index < lighting::MOBILE_SHADOW_ZONES
-                && zone
-                    .mobile
-                    .fill(device, queue, &mobile, &matrix, extent, tile)
+                && zone.mobile.fill(&mobile, &matrix, extent, tile)
             {
                 *zone.mobile_stale.get_mut() = true;
                 pipeline.stats.mobile_shadows += 1;
             }
         }
+    }
+
+    // Ombres des mobiles : à la suite des instances, un seul envoi par image
+    // (chaque envoi coûte cher sous GL).
+    for zone in &mut pipeline.shadow_zones {
+        zone.mobile.base = bytes.len() as u64;
+        bytes.extend_from_slice(&zone.mobile.bytes);
     }
 
     // Textures de projection : rangées quand les lumières changent.
@@ -1834,18 +1843,21 @@ fn draw_model(
             if !fixed && !mobile {
                 continue;
             }
-            let columns = matrix.to_cols_array_2d();
-            let params = shadow::ShadowParams {
-                view_proj_col0: columns[0],
-                view_proj_col1: columns[1],
-                view_proj_col2: columns[2],
-                view_proj_col3: columns[3],
-            };
-            queue.write_buffer(
-                &pipeline.shadow_uniform,
-                index as u64 * SHADOW_STRIDE,
-                &params.to_bytes(),
-            );
+            // La vue du soleil ne change qu'avec la carte à redessiner.
+            if fixed {
+                let columns = matrix.to_cols_array_2d();
+                let params = shadow::ShadowParams {
+                    view_proj_col0: columns[0],
+                    view_proj_col1: columns[1],
+                    view_proj_col2: columns[2],
+                    view_proj_col3: columns[3],
+                };
+                queue.write_buffer(
+                    &pipeline.shadow_uniform,
+                    index as u64 * SHADOW_STRIDE,
+                    &params.to_bytes(),
+                );
+            }
             let draw = |encoder: &mut wgpu::CommandEncoder,
                         view: &TextureView,
                         load,
@@ -1868,7 +1880,7 @@ fn draw_model(
                 pass.set_pipeline(shadow_pipeline);
                 pass.set_bind_group(shadow::sun::GROUP, group, &[]);
                 for casters in casters {
-                    casters.draw(&mut pass, &pipeline.meshes);
+                    casters.draw(&mut pass, &pipeline.meshes, pipeline.instances.as_ref());
                 }
             };
             let encoder = ctx.command_encoder();

@@ -52,6 +52,7 @@ Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier ; pour l
 
 ```toml
 out = "captures"          # dossier des images, relatif au plan
+size = [1600, 900]        # facultatif : fenêtre et images, en pixels
 
 [[view]]
 name = "pilier"           # pilier.png

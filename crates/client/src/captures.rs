@@ -7,6 +7,7 @@
 //!
 //! ```toml
 //! out = "captures"          # dossier des images, relatif au plan
+//! size = [1600, 900]        # facultatif : fenêtre et images, en pixels
 //!
 //! [[view]]
 //! name = "pilier"           # nom du fichier : pilier.png
@@ -45,8 +46,8 @@ use crate::config::{LightingSetting, ShadowSetting};
 use crate::sandbox::Input;
 use crate::sim::Game;
 
-/// Taille de la fenêtre, donc des images, en pixels.
-pub const SIZE: (u32, u32) = (1600, 900);
+/// Taille de la fenêtre par défaut, donc des images, en pixels.
+const SIZE: (u32, u32) = (1600, 900);
 /// Images d'attente avant la première vue (envoi de la carte, pipelines).
 const WARMUP: u32 = 120;
 /// Images d'attente entre un changement de vue et sa capture.
@@ -57,10 +58,17 @@ const SETTLE: u32 = 10;
 pub struct Plan {
     #[serde(default = "default_out")]
     out: PathBuf,
+    /// Taille de la fenêtre, en pixels.
+    #[serde(default = "default_size")]
+    size: (u32, u32),
     #[serde(rename = "view", default)]
     views: Vec<View>,
     #[serde(rename = "path", default)]
     paths: Vec<Route>,
+}
+
+fn default_size() -> (u32, u32) {
+    SIZE
 }
 
 fn default_out() -> PathBuf {
@@ -196,6 +204,10 @@ fn summarize(frames: &[f64]) -> Option<Summary> {
 }
 
 impl Plan {
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// Lit et vérifie un plan ; `out` devient relatif au dossier du plan.
     pub fn load(path: &Path) -> Result<Self, String> {
         let text =
@@ -209,6 +221,9 @@ impl Plan {
         let plan: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if plan.views.is_empty() && plan.paths.is_empty() {
             return Err("ni vue ni trajet".into());
+        }
+        if !(64..=8192).contains(&plan.size.0) || !(64..=8192).contains(&plan.size.1) {
+            return Err("size : de 64 à 8192 pixels".into());
         }
         for path in &plan.paths {
             let points = path.points.iter().map(|p| Vec3::from(*p));
