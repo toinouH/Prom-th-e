@@ -30,6 +30,9 @@ options :
   --protocol <p>   promethee (défaut, serveur de Prométhée) ou orpheus (ORPHEUS, bouchon)
   --name <nom>     nom du joueur sur le serveur
   --runtime <dos>  runtime ORPHEUS (schémas des messages), passe avant [server] runtime
+  --captures <plan>
+                   enregistre une image PNG par vue du plan (fichier TOML,
+                   voir README), puis quitte
   --fps            écrit les images par seconde dans le journal
   -h, --help       affiche cette aide
 
@@ -55,6 +58,7 @@ pub struct Options {
     pub protocol: Option<String>,
     pub name: Option<String>,
     pub runtime: Option<String>,
+    pub captures: Option<String>,
     pub fps: bool,
     pub orbit: bool,
     pub help: bool,
@@ -130,6 +134,10 @@ where
                     .ok_or_else(|| CliError::Number("--map-floor", value.clone()))?;
                 options.map_floor = Some(y);
             }
+            "--captures" => {
+                let plan = iter.next().ok_or(CliError::MissingValue("--captures"))?;
+                options.captures = Some(plan.clone());
+            }
             "--connect" => {
                 let address = iter.next().ok_or(CliError::MissingValue("--connect"))?;
                 options.connect = Some(address.clone());
@@ -194,6 +202,8 @@ mod tests {
         assert_eq!(options.name.as_deref(), Some("Joueur"));
         let options = parse(["--runtime", "C:/runtime-104319"]).unwrap();
         assert_eq!(options.runtime.as_deref(), Some("C:/runtime-104319"));
+        let options = parse(["--captures", "vues.toml"]).unwrap();
+        assert_eq!(options.captures.as_deref(), Some("vues.toml"));
         assert_eq!(parse::<[&str; 0], &str>([]).unwrap(), Options::default());
     }
 

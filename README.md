@@ -46,6 +46,26 @@ log_fps = false   # images/s réelles dans le journal (ou l'option --fps)
 
 Pour le backend, `--backend` et `WGPU_BACKEND` passent avant le fichier ; pour le héros, `--hero <nom>` (ou `--no-hero`) passe avant `[preview]`. `promethee --help` liste les options. Le fichier commenté est dans [`crates/client/promethee.toml`](crates/client/promethee.toml) et inclus dans les snapshots de bureau. Dans le navigateur, c'est le navigateur qui cadence les images.
 
+## Captures automatiques
+
+`promethee --map practice-range --captures vues.toml` place la caméra à des endroits choisis, enregistre une image PNG (1600 × 900) de chacun, puis quitte : de quoi comparer deux versions sans jouer. Le plan est un fichier TOML :
+
+```toml
+out = "captures"          # dossier des images, relatif au plan
+
+[[view]]
+name = "pilier"           # pilier.png
+eye = [12.0, 3.0, -4.0]   # à recopier de la ligne « vue (F1) » du journal
+target = [10.0, 2.0, 0.0]
+lighting = "high"         # facultatif, comme dans [graphics]
+shadows = "off"           # facultatif
+ambient_occlusion = true  # facultatif
+```
+
+Les images montrent la carte du joueur : elles restent chez lui et ne vont pas dans le dépôt.
+
+Dans RustRover, les configurations partagées `Promethee (carte)` et `Tests` sont dans `.run/`. La première lit la carte dans `target/release/resources/` (l'importer avec `--out target/release/resources`).
+
 ## Contenu : le dossier `resources/`
 
 Les héros et les maps se rangent à côté de l'exécutable, dans `resources/heroes/<nom>/` et `resources/maps/<nom>/`. Chaque paquet a un `manifest.json` (tailles, empreintes SHA-256) ; au démarrage, le client vérifie tout et ignore les paquets invalides en le signalant dans le journal. Les paquets se créent avec [`promethee-pack`](tooling/) ; les snapshots de bureau contiennent déjà le mannequin de test (`heroes/mannequin`, CC0, voir [`assets/test/`](assets/test/)).

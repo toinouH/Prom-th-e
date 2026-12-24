@@ -35,7 +35,7 @@ toml = { workspace = true }
 
 # Bureau : threads, fenêtres X11 / Wayland, et backend OpenGL natif de wgpu.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bevy = { workspace = true, features = ["multi_threaded", "x11", "wayland"] }
+bevy = { workspace = true, features = ["multi_threaded", "x11", "wayland", "png"] }
 bevy_render = { workspace = true }
 
 # Navigateur : WebGPU uniquement (pas de repli WebGL2, cf. plan de rendu).

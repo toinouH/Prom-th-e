@@ -194,19 +194,36 @@ pub enum ShadowSetting {
     High,
 }
 
+impl From<LightingSetting> for client_render::LightingLevel {
+    fn from(setting: LightingSetting) -> Self {
+        match setting {
+            LightingSetting::Low => Self::Low,
+            LightingSetting::Medium => Self::Medium,
+            LightingSetting::High => Self::High,
+            LightingSetting::Ultra => Self::Ultra,
+        }
+    }
+}
+
+impl From<ShadowSetting> for client_render::ShadowQuality {
+    fn from(setting: ShadowSetting) -> Self {
+        match setting {
+            ShadowSetting::Off => Self::Off,
+            ShadowSetting::Low => Self::Low,
+            ShadowSetting::Medium => Self::Medium,
+            ShadowSetting::High => Self::High,
+        }
+    }
+}
+
 impl Graphics {
     /// Réglages d'éclairage du rendu. `fixed_sun` : soleil fixe (en jeu) ;
     /// sinon lumière liée à la caméra (visionneuse).
     pub fn lighting(&self, fixed_sun: bool) -> client_render::Lighting {
-        use client_render::{LightingLevel, ShadowQuality, Sun};
+        use client_render::Sun;
         client_render::Lighting {
             occlusion: self.ambient_occlusion,
-            level: match self.lighting {
-                LightingSetting::Low => LightingLevel::Low,
-                LightingSetting::Medium => LightingLevel::Medium,
-                LightingSetting::High => LightingLevel::High,
-                LightingSetting::Ultra => LightingLevel::Ultra,
-            },
+            level: self.lighting.into(),
             light_scale: if self.light_scale.is_finite() {
                 self.light_scale.clamp(0.0, 100.0)
             } else {
@@ -216,12 +233,7 @@ impl Graphics {
                 azimuth: self.sun_azimuth,
                 elevation: self.sun_elevation.clamp(-90.0, 90.0),
             }),
-            shadows: match self.shadows {
-                ShadowSetting::Off => ShadowQuality::Off,
-                ShadowSetting::Low => ShadowQuality::Low,
-                ShadowSetting::Medium => ShadowQuality::Medium,
-                ShadowSetting::High => ShadowQuality::High,
-            },
+            shadows: self.shadows.into(),
         }
     }
 }

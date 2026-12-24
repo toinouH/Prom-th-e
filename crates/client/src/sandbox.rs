@@ -190,6 +190,13 @@ fn inspect_map(
         Some(pick) => info!("inspection (F1) : {}", map.describe(&pick)),
         None => info!("inspection (F1) : rien dans la visée"),
     }
+    // À recopier dans un plan de `--captures`.
+    let short = |v: Vec3| v.to_array().map(|c| (c * 100.0).round() / 100.0);
+    info!(
+        "vue (F1) : eye = {:?}, target = {:?}",
+        short(camera.eye),
+        short(camera.target)
+    );
 }
 
 /// Sur une carte avec collision : le joueur apparaît sur son sol et s'y

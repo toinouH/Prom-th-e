@@ -9,6 +9,8 @@
 //! la variable `WGPU_BACKEND`, puis le fichier, puis le défaut de la
 //! plateforme (voir `client_render::backend`).
 
+#[cfg(not(target_arch = "wasm32"))]
+mod captures;
 mod cli;
 mod config;
 mod diagnostics;
@@ -51,6 +53,17 @@ fn main() {
         println!("{}", cli::USAGE);
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let captures = match options.captures.as_deref() {
+        Some(path) => match captures::Plan::load(path.as_ref()) {
+            Ok(plan) => Some(plan),
+            Err(error) => {
+                eprintln!("promethee : --captures : {error}");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
     let (config, mut notes) = if cfg!(target_arch = "wasm32") {
         (Config::default(), Vec::new())
     } else {
@@ -126,6 +139,7 @@ fn main() {
                     canvas: cfg!(target_arch = "wasm32").then(|| "#promethee".into()),
                     fit_canvas_to_parent: true,
                     present_mode,
+                    resolution: window_resolution(&options),
                     ..default()
                 }),
                 ..default()
@@ -168,11 +182,27 @@ fn main() {
         }
         app.add_plugins(sandbox::SandboxPlugin);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(plan) = captures {
+        app.add_plugins(captures::CapturePlugin { plan });
+    }
     if config.debug.log_fps || options.fps {
         app.add_plugins(diagnostics::FpsLogPlugin)
             .insert_resource(client_render::RenderStatsLog(true));
     }
     app.run();
+}
+
+/// Taille de la fenêtre : celle de Bevy, ou une taille fixe en pixels réels
+/// pour les captures (images comparables d'un écran à l'autre).
+fn window_resolution(options: &cli::Options) -> bevy::window::WindowResolution {
+    #[cfg(not(target_arch = "wasm32"))]
+    if options.captures.is_some() {
+        let (width, height) = captures::SIZE;
+        return bevy::window::WindowResolution::new(width, height).with_scale_factor_override(1.0);
+    }
+    let _ = options;
+    default()
 }
 
 /// `--backend`, puis `WGPU_BACKEND`, puis le fichier, puis le défaut.
