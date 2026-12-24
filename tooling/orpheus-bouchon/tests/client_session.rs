@@ -153,9 +153,12 @@ fn client_reaches_the_game_and_measures_ping() {
             Step::GameClosed { .. } => "fin",
             Step::LobbyClosed { .. } => "lobby fermé",
         })
+        // Le lobby et la partie se ferment sur deux fils du bouchon : l'ordre
+        // dans lequel il les constate ne dit rien du client.
+        .filter(|&kind| kind != "lobby fermé")
         .collect();
     assert_eq!(
-        &kinds[..7],
+        kinds,
         [
             "lobby",
             "connexion",
