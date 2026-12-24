@@ -172,6 +172,11 @@ impl SpecializedRenderPipeline for TrianglePipeline {
     }
 }
 
+/// Le triangle de démonstration laisse la place à un modèle ou une carte.
+fn hidden(scene: &ModelScene) -> bool {
+    !scene.instances.is_empty() || !scene.fixed.is_empty()
+}
+
 #[expect(clippy::too_many_arguments, reason = "système de préparation Bevy")]
 fn prepare_triangle(
     mut commands: Commands,
@@ -181,8 +186,12 @@ fn prepare_triangle(
     tint: Res<TriangleTint>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    scene: Res<ModelScene>,
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&TriangleView>)>,
 ) {
+    if hidden(&scene) {
+        return;
+    }
     if pipeline.bind_group.is_none() {
         pipeline.bind_group = Some(device.create_bind_group(
             "triangle_frame",
@@ -217,8 +226,7 @@ fn draw_triangle(
     scene: Res<ModelScene>,
     mut ctx: RenderContext,
 ) {
-    // Le triangle de démonstration laisse la place à un modèle ou une carte.
-    if !scene.instances.is_empty() || !scene.fixed.is_empty() {
+    if hidden(&scene) {
         return;
     }
     let (target, triangle_view) = view.into_inner();

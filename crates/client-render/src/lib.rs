@@ -16,8 +16,11 @@ pub mod triangle;
 
 use std::collections::HashMap;
 
+use bevy::core_pipeline::Core2d;
+use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
-use bevy::render::renderer::RenderAdapter;
+use bevy::render::renderer::{RenderAdapter, RenderGraph};
+use bevy::render::{Render, RenderApp, RenderStartup};
 use bevy::shader::Shader;
 use client_shaders::{MODEL, SHADOW, TRIANGLE};
 
@@ -72,8 +75,30 @@ impl Plugin for PrometheeRenderPlugin {
             shaders.handles[SHADOW.name].clone(),
         );
         triangle::build(app, shaders.handles[TRIANGLE.name].clone());
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(RenderStartup, render_on_one_thread);
+        }
         app.insert_resource(shaders);
     }
+}
+
+/// OpenGL : un seul fil prépare et encode le rendu.
+///
+/// wgpu rend le contexte GL à chaque appel ; le reprendre depuis un autre fil
+/// coûte bien plus que le travail lui-même (de l'ordre de la milliseconde par
+/// envoi de données). Les autres backends gardent leurs fils parallèles.
+fn render_on_one_thread(adapter: Res<RenderAdapter>, mut schedules: ResMut<Schedules>) {
+    if adapter.get_info().backend != wgpu::Backend::Gl {
+        return;
+    }
+    let mut changed = 0;
+    for label in [Render.intern(), RenderGraph.intern(), Core2d.intern()] {
+        if let Some(schedule) = schedules.get_mut(label) {
+            schedule.set_executor(SingleThreadedExecutor::new());
+            changed += 1;
+        }
+    }
+    info!("OpenGL : rendu sur un seul fil ({changed} étapes sur 3)");
 }
 
 /// Enregistre chaque shader compilé comme asset : SPIR-V sur le bureau,
