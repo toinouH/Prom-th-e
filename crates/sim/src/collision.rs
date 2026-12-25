@@ -361,10 +361,11 @@ impl CollisionMesh {
         let inverse = dir.map(|d| 1.0 / d);
         let mut best: Option<RayHit> = None;
         let mut limit = max;
-        let mut stack = vec![0usize];
-        while let Some(index) = stack.pop() {
+        // Nœuds à visiter et distance d'entrée dans leur boîte.
+        let mut stack = vec![(0usize, 0.0f32)];
+        while let Some((index, near)) = stack.pop() {
             let node = self.nodes[index];
-            if node.bounds.ray(origin, inverse, limit).is_none() {
+            if near > limit {
                 continue;
             }
             if node.count > 0 {
@@ -389,11 +390,48 @@ impl CollisionMesh {
                     }
                 }
             } else {
-                stack.push(node.first as usize);
-                stack.push(node.first as usize + 1);
+                let first = node.first as usize;
+                let enter = |i: usize| Some((i, self.nodes[i].bounds.ray(origin, inverse, limit)?));
+                // Le plus proche en dernier, donc visité d'abord : ce qu'il
+                // touche écarte souvent l'autre.
+                let (a, b) = (enter(first), enter(first + 1));
+                let swap = a.zip(b).is_some_and(|(a, b)| a.1 < b.1);
+                let (far, close) = if swap { (b, a) } else { (a, b) };
+                stack.extend(far);
+                stack.extend(close);
             }
         }
         best
+    }
+
+    /// Vrai si quelque chose coupe le rayon avant `max` : plus rapide que
+    /// [`Self::raycast`], qui cherche le plus proche.
+    pub fn blocked(&self, origin: [f32; 3], direction: [f32; 3], max: f32) -> bool {
+        let len = length(direction);
+        if self.nodes.is_empty() || len <= 0.0 || !len.is_finite() {
+            return false;
+        }
+        let dir = scale(direction, 1.0 / len);
+        let inverse = dir.map(|d| 1.0 / d);
+        let mut stack = vec![0usize];
+        while let Some(index) = stack.pop() {
+            let node = self.nodes[index];
+            if node.bounds.ray(origin, inverse, max).is_none() {
+                continue;
+            }
+            let first = node.first as usize;
+            if node.count == 0 {
+                stack.extend([first, first + 1]);
+                continue;
+            }
+            for &t in &self.order[first..first + node.count as usize] {
+                let [a, b, c] = self.corners(t);
+                if ray_triangle(origin, dir, a, b, c).is_some_and(|d| d <= max) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Appelle `visit` avec les trois sommets de chaque triangle dont la
@@ -719,6 +757,10 @@ mod tests {
                 ((k % 5) as f32 - 2.0) * 0.1,
             ];
             let fast = mesh.raycast(origin, dir, 100.0);
+            for max in [1.0, 5.0, 100.0] {
+                let near = mesh.raycast(origin, dir, max).is_some();
+                assert_eq!(mesh.blocked(origin, dir, max), near);
+            }
             // Force brute.
             let d = normalize(dir);
             let slow = (0..mesh.triangles().len() as u32)

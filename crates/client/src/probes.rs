@@ -109,25 +109,36 @@ fn sky_directions() -> [Vec3; RAYS] {
     })
 }
 
+/// Un rayon sur `PROBING` cherche aussi quelle face il touche.
+const PROBING: usize = 5;
+
 /// Part de ciel vue d'un point : moyenne et direction moyenne des rayons
 /// libres. `None` : le point est dans la matière (la plupart des rayons
 /// touchent l'envers d'une surface).
 fn look_up(mesh: &CollisionMesh, point: Vec3, directions: &[Vec3; RAYS]) -> Option<Vec4> {
     let mut open = Vec4::ZERO;
-    let mut behind = 0;
-    for direction in directions {
-        match mesh.raycast(point.to_array(), direction.to_array(), FAR) {
-            None => open += direction.extend(1.0),
-            Some(hit) => {
+    let (mut behind, mut probing) = (0, 0);
+    for (index, direction) in directions.iter().enumerate() {
+        let (from, toward) = (point.to_array(), direction.to_array());
+        let hidden = if index % PROBING == 0 {
+            probing += 1;
+            let hit = mesh.raycast(from, toward, FAR);
+            if let Some(hit) = hit {
                 let [a, b, c] = mesh.triangles()[hit.triangle as usize]
                     .map(|v| Vec3::from(mesh.vertices()[v as usize]));
                 if (b - a).cross(c - a).dot(*direction) > 0.0 {
                     behind += 1;
                 }
             }
+            hit.is_some()
+        } else {
+            mesh.blocked(from, toward, FAR)
+        };
+        if !hidden {
+            open += direction.extend(1.0);
         }
     }
-    (behind * 2 <= RAYS).then_some(open / RAYS as f32)
+    (behind * 2 <= probing).then_some(open / RAYS as f32)
 }
 
 /// La carte sans ses volumes invisibles.
