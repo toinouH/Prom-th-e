@@ -5,11 +5,12 @@
 //! autant de ciel que dehors. Des rayons lancés dans la géométrie de collision
 //! (tous les triangles affichés, sauf les volumes invisibles) mesurent ce qui
 //! le cache. Calcul fait une fois par carte, en arrière-plan, au premier usage
-//! du réglage ; le shader ne lit ensuite qu'une petite texture 3D.
+//! du réglage, puis gardé dans `cache/` à côté du jeu ; le shader ne lit ensuite qu'une petite texture 3D.
 //!
 //! Limites : une vitre cache le ciel comme un mur, et une cloison plus fine
 //! qu'une case laisse passer un peu de clarté.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -63,23 +64,115 @@ fn start(
     let result = Arc::new(std::sync::Mutex::new(None));
     commands.insert_resource(Baking(result.clone()));
     let (mesh, spawn) = (world.mesh.clone(), Vec3::from(world.spawn));
+    let key = Key {
+        checksum: world.checksum,
+        spawn,
+    };
+    let cache = crate::config::exe_dir().map(|dir| key.path(&dir));
     let started = std::thread::Builder::new()
         .name("sondes de ciel".into())
         .spawn(move || {
-            let now = Instant::now();
-            // Rien à cacher : une sonde qui voit tout le ciel.
-            let clear = || SkyGrid::new(Vec3::ZERO, CELL, UVec3::ONE, [Vec4::new(0., 0.5, 0., 1.)]);
-            let grid = bake(&mesh, spawn).unwrap_or_else(clear);
-            info!(
-                "sondes de ciel : {} tous les {CELL} m, calculées en {:.1} s",
-                grid.size,
-                now.elapsed().as_secs_f32()
-            );
+            let known = cache
+                .as_deref()
+                .and_then(|path| key.read(&std::fs::read(path).ok()?));
+            let grid = known.unwrap_or_else(|| {
+                let now = Instant::now();
+                info!("sondes de ciel : calcul en cours, une seule fois pour cette carte");
+                // Rien à cacher : une sonde qui voit tout le ciel.
+                let clear = || {
+                    let open = [Vec4::new(0.0, 0.5, 0.0, 1.0)];
+                    SkyGrid::new(Vec3::ZERO, CELL, UVec3::ONE, open)
+                };
+                let grid = bake(&mesh, spawn).unwrap_or_else(clear);
+                info!(
+                    "sondes de ciel : {} tous les {CELL} m, calculées en {:.1} s",
+                    grid.size,
+                    now.elapsed().as_secs_f32()
+                );
+                if let Some(path) = &cache
+                    && let Err(error) = write(path, &key.bytes(&grid))
+                {
+                    warn!("sondes de ciel : {} : {error}", path.display());
+                }
+                grid
+            });
             *result.lock().expect("sondes") = Some(grid);
         });
     if let Err(error) = started {
         error!("sondes de ciel : {error}");
     }
+}
+
+/// Fichier gardé : à augmenter quand le calcul ou le format change.
+const VERSION: u32 = 1;
+const MAGIC: &[u8; 4] = b"PSKY";
+/// Sondes au plus par axe dans un fichier (garde-fou s'il est abîmé).
+const MAX_SIDE: u32 = 1024;
+
+/// Ce dont dépend une grille, en plus de [`VERSION`].
+#[derive(Clone, Copy)]
+struct Key {
+    checksum: u64,
+    spawn: Vec3,
+}
+
+impl Key {
+    fn path(&self, folder: &Path) -> PathBuf {
+        let name = format!("sondes-{:016x}.bin", self.checksum);
+        folder.join("cache").join(name)
+    }
+
+    fn head(&self) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(VERSION.to_le_bytes());
+        bytes.extend(self.checksum.to_le_bytes());
+        bytes.extend(self.spawn.to_array().iter().flat_map(|v| v.to_le_bytes()));
+        bytes
+    }
+
+    fn bytes(&self, grid: &SkyGrid) -> Vec<u8> {
+        let mut bytes = self.head();
+        bytes.extend(grid.origin.to_array().iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend(grid.cell.to_le_bytes());
+        bytes.extend(grid.size.to_array().iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend(grid.texels.as_flattened());
+        bytes
+    }
+
+    /// `None` : fichier d'une autre carte ou version, ou abîmé.
+    fn read(&self, bytes: &[u8]) -> Option<SkyGrid> {
+        let rest = bytes.strip_prefix(self.head().as_slice())?;
+        let (fields, texels) = rest.split_first_chunk::<28>()?;
+        let (words, _) = fields.as_chunks::<4>();
+        let float = |i: usize| f32::from_le_bytes(words[i]);
+        let count = |i: usize| u32::from_le_bytes(words[i]);
+        let origin = Vec3::new(float(0), float(1), float(2));
+        let (cell, size) = (float(3), UVec3::new(count(4), count(5), count(6)));
+        let (texels, extra) = texels.as_chunks::<4>();
+        let valid = origin.is_finite()
+            && cell.is_finite()
+            && cell > 0.0
+            && size.min_element() > 0
+            && size.max_element() <= MAX_SIDE
+            && extra.is_empty()
+            && texels.len() == size.element_product() as usize;
+        valid.then(|| SkyGrid {
+            origin,
+            cell,
+            size,
+            texels: texels.to_vec(),
+        })
+    }
+}
+
+/// Écrit à côté puis remplace : une coupure ne laisse pas un fichier tronqué.
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let draft = path.with_extension("nouveau");
+    std::fs::write(&draft, bytes)?;
+    std::fs::rename(draft, path)
 }
 
 /// Donne la grille au rendu dès qu'elle est prête, décalée comme la carte.
@@ -291,6 +384,26 @@ mod tests {
         let grid = bake(&mesh, Vec3::ZERO).unwrap();
         let ground = grid.openness(Vec3::new(1.0, 0.7, 1.0), Vec3::Y);
         assert!(ground > 0.97, "{ground}");
+    }
+
+    #[test]
+    fn a_kept_grid_is_read_back_only_for_the_same_map() {
+        let grid = bake(&shelter(), Vec3::ZERO).unwrap();
+        let key = Key {
+            checksum: 7,
+            spawn: Vec3::ZERO,
+        };
+        let bytes = key.bytes(&grid);
+        assert_eq!(key.read(&bytes), Some(grid));
+        let other = Key { checksum: 8, ..key };
+        assert_eq!(other.read(&bytes), None);
+        let moved = Key {
+            spawn: Vec3::X,
+            ..key
+        };
+        assert_eq!(moved.read(&bytes), None);
+        assert_eq!(key.read(&bytes[..bytes.len() - 4]), None, "tronqué");
+        assert_eq!(key.read(&[]), None);
     }
 
     #[test]
