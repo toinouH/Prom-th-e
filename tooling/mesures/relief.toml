@@ -1,0 +1,89 @@
+# Mêmes vues avec et sans relief des surfaces.
+out = "captures/relief"
+map = "practice-range"
+
+[[view]]
+name = "pilier-avec"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+relief = true
+
+[[view]]
+name = "pilier-sans"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+relief = false
+
+[[view]]
+name = "mur-avec"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+relief = true
+
+[[view]]
+name = "mur-sans"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+relief = false
+
+[[view]]
+name = "pad-avec"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+relief = true
+
+[[view]]
+name = "pad-sans"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+relief = false
+
+[[view]]
+name = "plot-avec"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+relief = true
+
+[[view]]
+name = "plot-sans"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+relief = false
+
+[[view]]
+name = "ouest-avec"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+relief = true
+
+[[view]]
+name = "ouest-sans"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+relief = false
+
+[[view]]
+name = "trepied-avec"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]
+relief = true
+
+[[view]]
+name = "trepied-sans"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]
+relief = false
+
+[[path]]
+name = "sans"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+relief = false
+
+[[path]]
+name = "avec"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+relief = true

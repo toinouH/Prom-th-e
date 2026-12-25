@@ -13,6 +13,7 @@ render_scale = 0.67
 antialiasing = true
 lighting = "low"
 shadows = "off"
+relief = false
 
 [[path]]
 name = "bas-50"
@@ -23,6 +24,7 @@ render_scale = 0.5
 antialiasing = true
 lighting = "low"
 shadows = "off"
+relief = false
 
 [[path]]
 name = "bas-75"
@@ -33,6 +35,7 @@ render_scale = 0.75
 antialiasing = true
 lighting = "low"
 shadows = "off"
+relief = false
 
 [[path]]
 name = "bas-100"
@@ -43,6 +46,7 @@ render_scale = 1.0
 antialiasing = true
 lighting = "low"
 shadows = "off"
+relief = false
 
 [[path]]
 name = "bas-sans-lissage"
@@ -53,6 +57,7 @@ render_scale = 0.67
 antialiasing = false
 lighting = "low"
 shadows = "off"
+relief = false
 
 [[path]]
 name = "bas-lumieres"
@@ -63,6 +68,7 @@ render_scale = 0.67
 antialiasing = true
 lighting = "medium"
 shadows = "off"
+relief = false
 
 [[path]]
 name = "bas-ombres"
@@ -73,6 +79,18 @@ render_scale = 0.67
 antialiasing = true
 lighting = "low"
 shadows = "low"
+relief = false
+
+[[path]]
+name = "bas-relief"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.67
+antialiasing = true
+lighting = "low"
+shadows = "off"
+relief = true
 
 [[path]]
 name = "moyen"
@@ -83,3 +101,4 @@ render_scale = 1.0
 antialiasing = true
 lighting = "medium"
 shadows = "medium"
+relief = true
