@@ -7,8 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
+use bevy::prelude::Resource;
 use client_render::GraphicsBackend;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Nom du fichier de configuration.
 pub const FILE_NAME: &str = "promethee.toml";
@@ -134,7 +135,7 @@ impl Assets {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Graphics {
     /// Réglages d'ensemble ; `Custom` : ceux qui suivent, un par un.
@@ -188,7 +189,7 @@ impl Default for Graphics {
 }
 
 /// `quality` : réglages d'ensemble.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QualitySetting {
     /// Petite puce graphique, comme l'Intel HD 4400.
@@ -214,7 +215,7 @@ impl std::str::FromStr for QualitySetting {
 }
 
 /// `lighting` : niveau d'éclairage (voir [`client_render::LightingLevel`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LightingSetting {
     Low,
@@ -225,7 +226,7 @@ pub enum LightingSetting {
 }
 
 /// `shadows` : qualité des ombres (voir [`client_render::ShadowQuality`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShadowSetting {
     Off,
@@ -236,7 +237,7 @@ pub enum ShadowSetting {
 }
 
 /// `reflections` : reflets (voir [`client_render::Reflections`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReflectionSetting {
     #[default]
@@ -407,6 +408,60 @@ pub fn load(path: Option<&Path>) -> (Config, Vec<String>) {
     }
 }
 
+/// Écrit la section `[graphics]` dans le fichier, en gardant ses commentaires
+/// et ses autres sections. Un fichier illisible n'est pas touché.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save(path: &Path, graphics: &Graphics) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_TOML.to_owned(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let text = with_graphics(&text, graphics)?;
+    // Écriture à côté puis remplacement : une coupure ne laisse pas un
+    // fichier à moitié écrit.
+    let draft = path.with_extension("toml.nouveau");
+    std::fs::write(&draft, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&draft, path).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_graphics(text: &str, graphics: &Graphics) -> Result<String, String> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    let mut document: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let values = toml::Table::try_from(graphics).map_err(|e| e.to_string())?;
+    let section = document
+        .entry("graphics")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or("[graphics] n'est pas une section")?;
+    for (key, new) in values {
+        let mut item = match new {
+            toml::Value::String(text) => value(text),
+            toml::Value::Boolean(on) => value(on),
+            toml::Value::Integer(number) => value(number),
+            // Les réglages sont des f32 : sans arrondi, 0,67 s'écrirait
+            // 0.6700000166893005.
+            toml::Value::Float(number) => value((number * 1e4).round() / 1e4),
+            other => return Err(format!("{key} : {other} non pris en charge")),
+        };
+        match section.get_mut(&key) {
+            // Remplacée sur place : les commentaires au-dessus tiennent à la
+            // clé, celui en fin de ligne à la valeur.
+            Some(old) => {
+                if let (Some(old), Some(new)) = (old.as_value(), item.as_value_mut()) {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                *old = item;
+            }
+            None => {
+                section.insert(&key, item);
+            }
+        }
+    }
+    Ok(document.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +469,37 @@ mod tests {
     #[test]
     fn shipped_file_matches_the_defaults() {
         assert_eq!(Config::parse(DEFAULT_TOML).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn saving_keeps_comments_and_other_sections() {
+        let graphics = Graphics {
+            render_scale: 0.67,
+            shadows: ShadowSetting::Off,
+            max_fps: 0,
+            ..Graphics::default()
+        };
+        let text = with_graphics(DEFAULT_TOML, &graphics).unwrap();
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.graphics, graphics);
+        assert_eq!(config.preview, Preview::default());
+        assert!(text.contains("render_scale = 0.67\n"), "{text}");
+        let comments = |t: &str| -> Vec<String> {
+            t.lines()
+                .filter(|l| l.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(comments(&text), comments(DEFAULT_TOML));
+        // Rien à changer : fichier identique, à l'octet près.
+        let same = with_graphics(DEFAULT_TOML, &Graphics::default()).unwrap();
+        assert_eq!(same, DEFAULT_TOML);
+        // Fichier réduit par le joueur, avec un commentaire en fin de ligne.
+        let short = "[graphics]\nmax_fps = 60 # mon écran\n\n[server]\nname = \"Moi\"\n";
+        let text = with_graphics(short, &graphics).unwrap();
+        assert!(text.contains("max_fps = 0 # mon écran"), "{text}");
+        assert_eq!(Config::parse(&text).unwrap().server.name, "Moi");
+        assert!(with_graphics("[graphics\n", &graphics).is_err());
     }
 
     #[test]

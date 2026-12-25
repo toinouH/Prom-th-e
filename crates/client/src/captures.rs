@@ -22,6 +22,7 @@
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 //! render_scale = 0.75       # facultatif
 //! antialiasing = false      # facultatif
+//! menu = true               # facultatif : menu des réglages ouvert
 //!
 //! [[path]]                  # après les vues
 //! name = "course"
@@ -52,6 +53,7 @@ use client_render::{Lighting, ModelCamera, RenderPending, Resolution, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ReflectionSetting, ShadowSetting};
+use crate::menu::Menu;
 use crate::sandbox::Input;
 use crate::sim::Game;
 
@@ -94,6 +96,8 @@ struct View {
     name: String,
     eye: [f32; 3],
     target: [f32; 3],
+    #[serde(default)]
+    menu: bool,
     #[serde(flatten)]
     settings: Settings,
 }
@@ -358,6 +362,7 @@ fn advance(
     mut camera: ResMut<ModelCamera>,
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
     pending: Res<RenderPending>,
+    menu: Option<ResMut<Menu>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
@@ -370,6 +375,11 @@ fn advance(
     let wanted = view.settings.over(base);
     lighting.set_if_neq(wanted.0);
     resolution.set_if_neq(wanted.1);
+    if let Some(mut menu) = menu
+        && menu.open != view.menu
+    {
+        menu.open = view.menu;
+    }
     if progress.requested {
         return;
     }

@@ -24,6 +24,10 @@ bevy = { workspace = true, features = [
     "bevy_winit",
     "bevy_render",
     "bevy_core_pipeline",
+    # Menu : boutons, curseurs et défilement sans style, texte, souris.
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "ui_picking",
 ] }
 client-assets = { workspace = true }
 client-game = { workspace = true }
@@ -37,6 +41,7 @@ toml = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bevy = { workspace = true, features = ["multi_threaded", "x11", "wayland", "png"] }
 bevy_render = { workspace = true }
+toml_edit = { workspace = true }
 
 # Navigateur : WebGPU uniquement (pas de repli WebGL2, cf. plan de rendu).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

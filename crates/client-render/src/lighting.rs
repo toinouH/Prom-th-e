@@ -106,15 +106,6 @@ pub enum Reflections {
 }
 
 impl Reflections {
-    /// Niveau suivant, en boucle (sans la variante de comparaison).
-    pub fn next(self) -> Self {
-        match self {
-            Self::Off => Self::Simple,
-            Self::Simple => Self::Medium,
-            Self::Medium | Self::Blinn => Self::Off,
-        }
-    }
-
     /// Point d'entrée de `model.slang`.
     pub(crate) fn entry_point(self) -> &'static str {
         match self {
@@ -163,12 +154,6 @@ impl LightingLevel {
         self >= Self::High
     }
 
-    /// Niveau suivant (le dernier revient au premier).
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Low => "basse",
@@ -200,11 +185,6 @@ impl ShadowQuality {
             Self::Medium => Some(2048),
             Self::High => Some(4096),
         }
-    }
-
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|q| *q == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
     }
 
     pub fn name(self) -> &'static str {

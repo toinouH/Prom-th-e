@@ -15,16 +15,17 @@ mod cli;
 mod config;
 mod diagnostics;
 mod frame_limit;
+mod menu;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
 mod sandbox;
+mod settings;
 mod sim;
 mod viewer;
 
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, WgpuSettings};
-use bevy::window::PresentMode;
 use client_assets::library::{self, Category, Library};
 use client_assets::model;
 use client_render::{PrometheeRenderPlugin, backend, recovery};
@@ -150,11 +151,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let present_mode = if config.graphics.vsync {
-        PresentMode::AutoVsync
-    } else {
-        PresentMode::AutoNoVsync
-    };
+    let present_mode = settings::present_mode(config.graphics.vsync);
 
     let wgpu_settings = WgpuSettings {
         backends: Some(backends),
@@ -203,7 +200,8 @@ fn main() {
     // Éclairage : soleil fixe en jeu, lumière liée à la caméra dans la
     // visionneuse.
     app.insert_resource(config.graphics.lighting(!options.orbit))
-        .insert_resource(config.graphics.resolution());
+        .insert_resource(config.graphics.resolution())
+        .insert_resource(config.graphics.clone());
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
         if let Some(hero) = shown {

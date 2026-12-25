@@ -2,6 +2,8 @@
 # Ce fichier se place à côté de l'exécutable (promethee / promethee.exe).
 # S'il est absent, le client le recrée avec ces valeurs par défaut.
 # Un autre emplacement peut être choisi avec la variable PROMETHEE_CONFIG.
+# Le menu du jeu (Échap) écrit ses réglages dans [graphics] ; le reste du
+# fichier, commentaires compris, ne change pas.
 
 [graphics]
 # Réglages d'ensemble : "low" (petite puce graphique, comme l'Intel HD 4400),

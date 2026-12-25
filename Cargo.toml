@@ -63,6 +63,8 @@ getrandom = "0.4"
 orpheus-wire = { git = "https://github.com/leafall903/ORPHEUS", rev = "3a531860308046103b839b5a4b6757ac9830199a" }
 thiserror = "2"
 toml = "1"
+# Réécrit promethee.toml sans perdre ses commentaires.
+toml_edit = "0.25"
 
 client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }

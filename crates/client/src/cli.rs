@@ -40,8 +40,8 @@ options :
   -h, --help       affiche cette aide
 
 Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
-Dans la fenêtre : clic pour capturer la souris (Échap la libère), ZQSD / WASD pour
-se déplacer, espace pour sauter, souris pour regarder, molette pour la caméra.
+Dans la fenêtre : clic pour capturer la souris, Échap pour ouvrir le menu
+des réglages, ZQSD / WASD pour se déplacer, espace pour sauter, souris pour regarder, molette pour la caméra.
 Réglages en jeu (écrits dans le journal) : F1 inspecte la visée, F2 / F3 avancée
 des décalques, F4 / F5 opacité des vitres, F6 occlusion ambiante, F7 niveau
 d'éclairage, F8 / F9 intensité des lumières de la carte, F10 ombres, F11 résolution
