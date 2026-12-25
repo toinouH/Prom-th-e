@@ -10,6 +10,7 @@
 use bevy::app::AppExit;
 use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin};
 use bevy::input_focus::{InputFocus, InputFocusVisible};
+use bevy::picking::PickingSettings;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::FontSize;
@@ -177,9 +178,14 @@ fn show(
     (menu, fonts, graphics): (Res<Menu>, Res<Fonts>, Res<Graphics>),
     panels: Query<Entity, With<Panel>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut scale: ResMut<UiScale>,
+    (mut scale, mut picking): (ResMut<UiScale>, ResMut<PickingSettings>),
     (mut focus, mut focus_visible): (ResMut<InputFocus>, ResMut<InputFocusVisible>),
 ) {
+    // Menu fermé, rien à survoler ni à cliquer : la recherche de ce qui est
+    // sous la souris s'arrête.
+    if picking.is_enabled != menu.open {
+        picking.is_enabled = menu.open;
+    }
     if menu.open
         && let Ok(window) = windows.single()
     {
@@ -543,6 +549,7 @@ mod tests {
             .init_resource::<InputFocus>()
             .init_resource::<InputFocusVisible>()
             .init_resource::<UiScale>()
+            .init_resource::<PickingSettings>()
             .init_resource::<Input>()
             .insert_resource(Graphics::default())
             .insert_resource(Graphics::default().lighting(true))
