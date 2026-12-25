@@ -151,6 +151,8 @@ pub struct Graphics {
     pub backend: String,
     /// Occlusion ambiante des matériaux.
     pub ambient_occlusion: bool,
+    /// Relief des surfaces (textures de normales).
+    pub relief: bool,
     /// Niveau d'éclairage.
     pub lighting: LightingSetting,
     /// Qualité des ombres du soleil.
@@ -172,6 +174,7 @@ impl Default for Graphics {
             vsync: true,
             backend: "auto".to_owned(),
             ambient_occlusion: true,
+            relief: true,
             lighting: LightingSetting::Medium,
             shadows: ShadowSetting::Medium,
             light_scale: 1.0,
@@ -264,6 +267,7 @@ impl Graphics {
             QualitySetting::Medium => (1.0, true, LightingSetting::Medium, ShadowSetting::Medium),
             QualitySetting::High => (1.0, true, LightingSetting::High, ShadowSetting::High),
         };
+        self.relief = self.quality != QualitySetting::Low;
         self.render_scale = scale;
         self.antialiasing = antialiasing;
         self.lighting = lighting;
@@ -283,6 +287,7 @@ impl Graphics {
         use client_render::Sun;
         client_render::Lighting {
             occlusion: self.ambient_occlusion,
+            relief: self.relief,
             level: self.lighting.into(),
             light_scale: if self.light_scale.is_finite() {
                 self.light_scale.clamp(0.0, 100.0)
@@ -390,6 +395,7 @@ mod tests {
         .graphics;
         graphics.apply_quality();
         assert_eq!(graphics.shadows, ShadowSetting::Off);
+        assert!(!graphics.relief);
         assert!(graphics.render_scale < 1.0 && graphics.antialiasing);
         assert_eq!((graphics.light_scale, graphics.max_fps), (2.0, 30));
 

@@ -71,6 +71,10 @@ struct FrameParams
 [[vk::binding(0, 2)]] Texture2DArray<float4> occlusions;
 [[vk::binding(1, 2)]] SamplerState occlusionSampler;
 
+// Tableau de textures de normales du lot (groupe 3, canaux rouge et vert).
+[[vk::binding(0, 3)]] Texture2DArray<float4> reliefs;
+[[vk::binding(1, 3)]] SamplerState reliefSampler;
+
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
@@ -81,6 +85,8 @@ struct VertexInput
     [[vk::location(9)]] float weight : WEIGHT;
     // Second jeu de coordonnées (occlusion de certains matériaux).
     [[vk::location(12)]] float2 uv1 : TEXCOORD1;
+    // Tangente (xyz) et sens de la bitangente (w) ; nulle : pas de relief.
+    [[vk::location(13)]] float4 tangent : TANGENT;
     // Par instance : matrice modèle en colonnes (sans échelle non uniforme),
     // couleur du matériau et couche de sa texture.
     [[vk::location(4)]] float4 modelCol0 : MODEL0;
@@ -96,7 +102,8 @@ struct VertexInput
     // 2 additive.
     [[vk::location(10)]] float4 options : OPTIONS;
     // x = couche de la texture d'occlusion, y = 1 si elle lit le second jeu
-    // de coordonnées ; z, w réservés.
+    // de coordonnées ; z = couche + 1 de la texture de normales (0 : aucune) ;
+    // w réservé.
     [[vk::location(11)]] float4 shading : SHADING;
 };
 
@@ -118,7 +125,9 @@ struct VertexOutput
     nointerpolation float second : SECOND;
     nointerpolation float opacity : OPACITY;
     nointerpolation float additive : ADDITIVE;
-    nointerpolation float occlusion : OCCLUSION;
+    // Couche d'occlusion ; couche + 1 de relief.
+    nointerpolation float2 shading : SHADING;
+    float4 tangent : TANGENT;
     float weight : WEIGHT;
 };
 
@@ -133,6 +142,11 @@ VertexOutput vertexMain(VertexInput input)
     output.normal = input.modelCol0.xyz * input.normal.x
         + input.modelCol1.xyz * input.normal.y
         + input.modelCol2.xyz * input.normal.z;
+    // Une instance en miroir retourne la bitangente.
+    float mirror = dot(cross(input.modelCol0.xyz, input.modelCol1.xyz), input.modelCol2.xyz) < 0.0 ? -1.0 : 1.0;
+    output.tangent = float4(input.modelCol0.xyz * input.tangent.x
+        + input.modelCol1.xyz * input.tangent.y
+        + input.modelCol2.xyz * input.tangent.z, input.tangent.w * mirror);
     // Position éclairée : celle de la surface, avant l'avancée des
     // décalques (qui ne change que leur profondeur).
     output.world = world.xyz;
@@ -159,7 +173,7 @@ VertexOutput vertexMain(VertexInput input)
     output.second = input.options.z;
     output.opacity = input.options.y;
     output.additive = input.options.w;
-    output.occlusion = input.shading.x;
+    output.shading = float2(input.shading.x, input.shading.z);
     output.weight = input.weight;
     return output;
 }
@@ -301,17 +315,35 @@ float3 mapLights(float3 world, float3 normal)
     return lightSum;
 }
 
+// Normale creusée par la texture de relief : X le long de la tangente, Y le
+// long de la bitangente (haut de la texture), Z reconstruit.
+float3 reliefNormal(VertexOutput input, float3 surface)
+{
+    float2 slope = reliefs.Sample(reliefSampler, float3(input.uv, round(input.shading.y) - 1.0)).rg * 2.0 - 1.0;
+    // Deux couches : ce relief est celui de la couleur de base.
+    if (input.second > 0.5)
+        slope *= saturate(input.weight);
+    float up = sqrt(saturate(1.0 - dot(slope, slope)));
+    // Sans l'échelle de l'instance ; nulle si le maillage n'a pas de tangentes.
+    float3 tangent = input.tangent.xyz / max(length(input.tangent.xyz), 1e-4);
+    float3 bitangent = cross(surface, tangent) * input.tangent.w;
+    return normalize(tangent * slope.x + bitangent * slope.y + surface * max(up, 0.05));
+}
+
 [shader("fragment")]
 float4 fragmentMain(VertexOutput input) : SV_Target
 {
-    float3 normal = normalize(input.normal);
+    float3 surface = normalize(input.normal);
+    float3 normal = surface;
+    if (input.shading.y > 0.5)
+        normal = reliefNormal(input, surface);
     float diffuse = max(dot(normal, frame.lightDirection.xyz), 0.0);
     if (diffuse > 0.0)
-        diffuse *= sunVisibility(input.world, normal);
+        diffuse *= sunVisibility(input.world, surface);
     // Ambiance : plus claire vers le ciel (+Y), plus sombre vers le sol,
     // assombrie par l'occlusion du matériau.
     float sky = normal.y * 0.5 + 0.5;
-    float occlusion = occlusions.Sample(occlusionSampler, float3(input.occlusionUv, round(input.occlusion))).r;
+    float occlusion = occlusions.Sample(occlusionSampler, float3(input.occlusionUv, round(input.shading.x))).r;
     occlusion = lerp(1.0, occlusion, frame.settings.x);
     float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky) * occlusion;
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));

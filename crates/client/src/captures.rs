@@ -17,6 +17,7 @@
 //! lighting = "high"         # facultatif, comme dans [graphics]
 //! shadows = "off"           # facultatif
 //! ambient_occlusion = true  # facultatif
+//! relief = true             # facultatif
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 //! render_scale = 0.75       # facultatif
 //! antialiasing = false      # facultatif
@@ -102,6 +103,7 @@ struct Settings {
     lighting: Option<LightingSetting>,
     shadows: Option<ShadowSetting>,
     ambient_occlusion: Option<bool>,
+    relief: Option<bool>,
     sun: Option<[f32; 2]>,
     render_scale: Option<f32>,
     antialiasing: Option<bool>,
@@ -118,6 +120,9 @@ impl Settings {
         }
         if let Some(shadows) = self.shadows {
             wanted.shadows = shadows.into();
+        }
+        if let Some(relief) = self.relief {
+            wanted.relief = relief;
         }
         if let Some(occlusion) = self.ambient_occlusion {
             wanted.occlusion = occlusion;

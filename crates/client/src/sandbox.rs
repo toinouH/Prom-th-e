@@ -119,6 +119,7 @@ fn tune_translucency(
 /// - F7 : niveau d'éclairage suivant ;
 /// - F8 / F9 : intensité des lumières de la carte ÷ ou × 1,25 ;
 /// - F10 : qualité des ombres suivante ;
+/// - N : relief des surfaces activé ou non ;
 /// - [ / ] : soleil tourné de 15° (azimut), avec Maj : hauteur ± 5°.
 fn tune_lighting(keys: Res<ButtonInput<KeyCode>>, mut lighting: ResMut<client_render::Lighting>) {
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -130,6 +131,17 @@ fn tune_lighting(keys: Res<ButtonInput<KeyCode>>, mut lighting: ResMut<client_re
                 "activée"
             } else {
                 "désactivée"
+            }
+        );
+    }
+    if keys.just_pressed(KeyCode::KeyN) {
+        lighting.relief = !lighting.relief;
+        info!(
+            "relief des surfaces : {} (N)",
+            if lighting.relief {
+                "activé"
+            } else {
+                "désactivé"
             }
         );
     }

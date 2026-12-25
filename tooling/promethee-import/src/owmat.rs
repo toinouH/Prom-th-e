@@ -27,6 +27,10 @@ pub const DEFAULT_ROLES: &str = include_str!("../data/base-color-roles.toml");
 /// 8 × 8 du même rôle sont des textures de remplissage, écartées.
 pub const OCCLUSION_ROLES: [u32; 2] = [0xC6D1_7199, 0xE032_34D0];
 
+/// Rôles des textures de normales (BC5 : X et Y dans le plan de la surface,
+/// Z reconstruit) : shaders principaux, puis shader 0x22.
+pub const NORMAL_ROLES: [u32; 2] = [0x1696_15AA, 0x2185_68E4];
+
 /// Jeu d'UV que lit une texture d'occlusion : le second pour « baseao »
 /// (repli sur le premier s'il manque), le premier pour « ao ».
 ///
@@ -339,7 +343,6 @@ impl Material {
             .map(|(path, _)| (path.as_str(), formats.as_slice()))
     }
 
-    /// Seconde couche de couleur selon la table (chemin de la texture).
     /// Texture d'occlusion ambiante : premier rôle de [`OCCLUSION_ROLES`]
     /// présent. Le format n'est pas vérifié ici.
     /// Rend aussi le jeu d'UV à lire ([`occlusion_uv_set`]).
@@ -352,6 +355,18 @@ impl Material {
         })
     }
 
+    /// Texture de normales : premier rôle de [`NORMAL_ROLES`] présent. Le
+    /// format n'est pas vérifié ici.
+    pub fn normals(&self) -> Option<&str> {
+        NORMAL_ROLES.iter().find_map(|wanted| {
+            self.textures
+                .iter()
+                .find(|(_, role)| role == wanted)
+                .map(|(path, _)| path.as_str())
+        })
+    }
+
+    /// Seconde couche de couleur selon la table (chemin de la texture).
     pub fn layer(&self, roles: &ColorRoles) -> Option<&str> {
         let wanted = roles.layers.get(&self.shader)?;
         self.textures
@@ -532,6 +547,7 @@ mod tests {
             material.base_color(&ColorRoles::builtin()),
             Some("../Textures/color.dds")
         );
+        assert_eq!(material.normals(), Some("../Textures/normal.dds"));
     }
 
     #[test]
@@ -545,6 +561,7 @@ mod tests {
             panic!("matériau attendu");
         };
         assert_eq!(terrain.base_color(&roles), Some("../Textures/c.dds"));
+        assert_eq!(terrain.normals(), Some("../Textures/n.dds"));
         // Même rôle dans un shader non listé : pas de couleur devinée.
         let Owmat::Material(other) = read(&writer::material(0x40, &textures)).unwrap() else {
             panic!("matériau attendu");

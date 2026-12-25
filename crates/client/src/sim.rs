@@ -296,6 +296,7 @@ impl MapScene {
                     additive: material.additive,
                     occlusion: material.occlusion.and_then(|t| textures.get(t)).cloned(),
                     occlusion_uv1: material.occlusion_uv1,
+                    normals: material.normals.and_then(|t| textures.get(t)).cloned(),
                 },
                 None => PartMaterial {
                     color: [0.8; 3],
@@ -308,6 +309,7 @@ impl MapScene {
                     additive: false,
                     occlusion: None,
                     occlusion_uv1: false,
+                    normals: None,
                 },
             };
         // Matériaux à deux couches : les deux couleurs rendues compatibles
@@ -460,6 +462,7 @@ impl HeroModel {
                     additive: false,
                     occlusion: None,
                     occlusion_uv1: false,
+                    normals: None,
                 })
                 .collect()
         });
@@ -706,6 +709,7 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
                     uv: [0.0; 2],
                     weight: 1.0,
                     uv1: [0.0; 2],
+                    tangent: [0; 4],
                 });
             }
             // Face vers le haut, sens antihoraire vu d'au-dessus.
@@ -851,6 +855,7 @@ mod pick_tests {
                     uv: [0.0; 2],
                     weight: 1.0,
                     uv1: [0.0; 2],
+                    tangent: [0; 4],
                 });
             }
             mesh.parts.push(MeshPart {
@@ -895,6 +900,7 @@ mod pick_tests {
                     uv: [0.0; 2],
                     weight: 1.0,
                     uv1: [0.0; 2],
+                    tangent: [0; 4],
                 })
                 .collect(),
             indices: vec![0, 1, 2, 0, 2, 3],
@@ -924,6 +930,7 @@ mod pick_tests {
                 volume,
                 occlusion: None,
                 occlusion_uv1: false,
+                normals: None,
             }],
             instances: vec![
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),

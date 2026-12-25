@@ -19,7 +19,7 @@ use gltf::Gltf;
 
 use crate::texture::{DDS_MIME, TextureData};
 
-/// Sommet tel qu'envoyé au GPU : 14 `f32`, 56 octets.
+/// Sommet tel qu'envoyé au GPU : 14 `f32` et 4 octets signés, 60 octets.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct Vertex {
@@ -36,11 +36,14 @@ pub struct Vertex {
     /// Second jeu de coordonnées (`TEXCOORD_1`, repli sur le jeu 0) : sert à
     /// l'occlusion ambiante de certains matériaux.
     pub uv1: [f32; 2],
+    /// Tangente (`TANGENT`, sens de U croissant) et sens de la bitangente,
+    /// en octets signés normalisés ; nulle sans tangentes (pas de relief).
+    pub tangent: [i8; 4],
 }
 
 impl Vertex {
     /// Taille d'un sommet en octets.
-    pub const SIZE: usize = 56;
+    pub const SIZE: usize = 60;
 }
 
 /// Plage d'indices d'une primitive glTF : l'unité qui reçoit un matériau.
@@ -77,6 +80,7 @@ impl ModelMesh {
             {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
+            bytes.extend(vertex.tangent.map(|c| c as u8));
         }
         bytes
     }
@@ -215,6 +219,10 @@ pub struct SceneMaterial {
     pub occlusion: Option<usize>,
     /// L'occlusion lit le second jeu d'UV ([`Vertex::uv1`]).
     pub occlusion_uv1: bool,
+    /// Relief (`normalTexture`, premier jeu d'UV) : indice dans
+    /// [`SceneModel::textures`]. X vers U croissant et Y vers le haut de la
+    /// texture, comme en glTF ; Z est à reconstruire (BC5).
+    pub normals: Option<usize>,
 }
 
 /// Une lumière de la carte (extension `KHR_lights_punctual`).
@@ -491,7 +499,12 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
         let occlusion_uv1 = material
             .occlusion_texture()
             .is_some_and(|info| info.tex_coord() == 1);
+        let normals = material
+            .normal_texture()
+            .filter(|info| info.tex_coord() == 0)
+            .and_then(|info| load_texture(&mut scene, info.texture()));
         scene.materials.push(SceneMaterial {
+            normals,
             occlusion,
             occlusion_uv1,
             name: material.name().unwrap_or("").to_owned(),
@@ -763,6 +776,11 @@ fn push_primitive(
         None => None,
     };
 
+    let tangents: Option<Vec<[f32; 4]>> = reader
+        .read_tangents()
+        .map(|t| t.collect())
+        .filter(|t: &Vec<_>| t.len() == count);
+
     let first =
         u32::try_from(mesh.vertices.len()).map_err(|_| ModelError::TooLarge(MAX_VERTICES))?;
     for (i, (position, normal)) in positions.iter().zip(&normals).enumerate() {
@@ -772,6 +790,19 @@ fn push_primitive(
         if !p.is_finite() {
             return Err(ModelError::Invalid(name, "positions finies"));
         }
+        // Une matrice en miroir retourne aussi la bitangente.
+        let tangent = tangents.as_ref().map_or([0; 4], |tangents| {
+            let [x, y, z, w] = tangents[i];
+            let t = matrix
+                .transform_vector3(Vec3::new(x, y, z))
+                .normalize_or_zero();
+            let side = if (w < 0.0) == (matrix.determinant() < 0.0) {
+                1.0
+            } else {
+                -1.0
+            };
+            t.extend(side).to_array().map(|c| (c * 127.0).round() as i8)
+        });
         mesh.vertices.push(Vertex {
             position: p.into(),
             normal: n.into(),
@@ -779,6 +810,7 @@ fn push_primitive(
             uv: uvs[i],
             weight: weights[i],
             uv1: uvs1[i],
+            tangent,
         });
     }
 
@@ -971,6 +1003,7 @@ mod tests {
                     uv: [0.0; 2],
                     weight: 1.0,
                     uv1: [0.0; 2],
+                    tangent: [0; 4],
                 })
                 .to_vec(),
             indices: vec![0, 1, 2, 0, 2, 3],

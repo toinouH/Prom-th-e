@@ -209,6 +209,8 @@ impl Sun {
 pub struct Lighting {
     /// Occlusion ambiante des matériaux.
     pub occlusion: bool,
+    /// Relief des surfaces (textures de normales).
+    pub relief: bool,
     pub level: LightingLevel,
     /// Facteur appliqué à couleur × intensité des lumières de la carte
     /// (unités du jeu inconnues). Choisi à l'œil.
@@ -223,6 +225,7 @@ impl Default for Lighting {
     fn default() -> Self {
         Self {
             occlusion: true,
+            relief: true,
             level: LightingLevel::default(),
             light_scale: 1.0,
             sun: None,

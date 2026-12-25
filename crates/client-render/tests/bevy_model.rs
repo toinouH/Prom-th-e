@@ -298,6 +298,7 @@ fn textured_quad() -> ModelMesh {
                 uv: [x + 0.5, 0.5 - y],
                 weight: 1.0,
                 uv1: [0.0; 2],
+                tangent: [0; 4],
             })
             .collect(),
         indices: vec![0, 1, 2, 0, 2, 3],
@@ -358,6 +359,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     additive: false,
                     occlusion: None,
                     occlusion_uv1: false,
+                    normals: None,
                 }])),
             })
             .collect(),
@@ -423,6 +425,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }]))
     };
     let solid = Arc::new(textured_quad());
@@ -493,6 +496,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }]))
     };
     let quad = Arc::new(textured_quad());
@@ -571,6 +575,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }])),
     };
     // Les deux autres textures sont dans la scène (même tableau) mais
@@ -632,6 +637,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -694,6 +700,7 @@ fn bevy_pass_blends_glass_and_adds_glows() {
             additive,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -778,6 +785,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
                 additive: false,
                 occlusion: None,
                 occlusion_uv1: false,
+                normals: None,
             }])),
         }],
         ..ModelScene::default()
@@ -839,6 +847,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }])),
     };
     let scene = ModelScene {
@@ -921,6 +930,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }])),
     };
     let scene = ModelScene {
@@ -994,6 +1004,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
             additive: false,
             occlusion: None,
             occlusion_uv1: false,
+            normals: None,
         }])),
     };
     let scene = ModelScene {
@@ -1058,6 +1069,7 @@ fn floor(
                 Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8, 8, rgb)).unwrap())
             }),
             occlusion_uv1: false,
+            normals: None,
         }])),
     }
 }
@@ -1214,6 +1226,60 @@ fn bevy_pass_reads_arrays_of_six_textures() {
                 strongest(rgb),
                 "{count} textures, n° {i} : {seen:?} au lieu de {rgb:?}"
             );
+        }
+    }
+}
+
+/// Relief : une normale penchée vers le soleil éclaircit la surface, à
+/// l'opposé elle l'assombrit, le long de U comme de V (vert vers le haut de
+/// la texture) ; coupé, plus de différence.
+#[test]
+fn bevy_pass_tilts_surfaces_with_normal_textures() {
+    let mut quad = textured_quad();
+    for vertex in &mut quad.vertices {
+        vertex.tangent = [127, 0, 0, 127];
+    }
+    let mesh = Arc::new(quad);
+    let tilted = |x: f32, rgb: [u8; 3]| {
+        let mut instance = floor(&mesh, Vec3::new(x, 0.0, 0.0), 2.5, 0.4, None);
+        let mut material = instance.materials.as_ref().unwrap()[0].clone();
+        material.normals = Some(Arc::new(
+            TextureData::from_dds(&solid_dds(Format::Rgba8, 8, rgb)).unwrap(),
+        ));
+        instance.materials = Some(Arc::from([material]));
+        instance
+    };
+    // (azimut du soleil, normale vers lui, normale à l'opposé). Le carré est
+    // couché : U va vers +X, le haut de la texture vers -Z.
+    for (azimuth, toward, away) in [
+        (90.0, [200, 128, 255], [56, 128, 255]),
+        (180.0, [128, 200, 255], [128, 56, 255]),
+    ] {
+        for relief in [true, false] {
+            let scene = ModelScene {
+                instances: vec![tilted(-1.5, toward), tilted(1.5, away)],
+                ..ModelScene::default()
+            };
+            let lighting = Lighting {
+                relief,
+                sun: Some(Sun {
+                    azimuth,
+                    elevation: 40.0,
+                }),
+                ..Lighting::default()
+            };
+            let dump = format!("relief-{azimuth}-{relief}");
+            let none = WgpuFeatures::empty();
+            let Some(pixels) = render_with(scene, camera_above(8.0), &dump, none, lighting) else {
+                return;
+            };
+            let at = |x: f32| luminance(pixel(&pixels, column(x, 8.0), SIZE / 2));
+            let (left, right) = (at(-1.5), at(1.5));
+            if relief {
+                assert!(left > right + 30, "soleil {azimuth} : {left} / {right}");
+            } else {
+                assert!(left.abs_diff(right) <= 6, "coupé : {left} / {right}");
+            }
         }
     }
 }

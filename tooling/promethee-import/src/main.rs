@@ -268,6 +268,12 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
             report.occluded_materials
         );
     }
+    if report.relief_materials > 0 {
+        println!(
+            "  relief : {} matériau(x) avec texture de normales (BC5)",
+            report.relief_materials
+        );
+    }
     if report.placements == 0 {
         return Err("aucun placement exploitable dans la carte".to_owned());
     }
@@ -552,6 +558,20 @@ fn read_materials<'a>(
                         assets
                             .occlusion
                             .insert(material_path.clone(), (occlusion, uv_set));
+                    }
+                }
+                // Normales : BC5 seulement, les autres formats du rôle sont
+                // des remplissages.
+                if let Some(relative) = material.normals()
+                    && let Some(normals) = locate(base, &material_path, relative)
+                {
+                    let loaded = std::fs::read(base.join(&normals)).ok().filter(|bytes| {
+                        client_assets::texture::TextureData::from_dds(bytes)
+                            .is_ok_and(|t| t.format == client_assets::texture::Format::Bc5)
+                    });
+                    if let Some(bytes) = loaded {
+                        assets.textures.insert(normals.clone(), bytes);
+                        assets.normals.insert(material_path.clone(), normals);
                     }
                 }
                 assets.base_colors.insert(material_path, texture);

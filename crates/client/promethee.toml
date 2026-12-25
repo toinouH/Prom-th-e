@@ -5,8 +5,8 @@
 
 [graphics]
 # Réglages d'ensemble : "low" (petite puce graphique, comme l'Intel HD 4400),
-# "medium", "high", ou "custom" : render_scale, antialiasing, lighting et
-# shadows ci-dessous, un par un. Les trois premiers remplacent ces quatre
+# "medium", "high", ou "custom" : render_scale, antialiasing, relief, lighting
+# et shadows ci-dessous, un par un. Les trois premiers remplacent ces cinq
 # réglages. L'option --quality passe avant.
 quality = "custom"
 
@@ -33,6 +33,10 @@ backend = "auto"
 # Occlusion ambiante des matériaux : assombrit les creux et les recoins.
 # Touche F6 en jeu pour comparer.
 ambient_occlusion = true
+
+# Relief des surfaces (rainures, vis, panneaux), si la carte importée en a.
+# Touche N.
+relief = true
 
 # Éclairage : "low" (soleil et ambiance), "medium" (+ les lumières
 # ponctuelles de la carte), "high" (+ les lumières projetées et leurs

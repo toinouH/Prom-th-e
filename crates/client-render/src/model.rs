@@ -53,6 +53,12 @@ const _: () = assert!(
         && model::occlusions::BINDING == model::base_colors::BINDING
         && model::occlusion_sampler::BINDING == model::base_color_sampler::BINDING
 );
+// Ceux de relief aussi.
+const _: () = assert!(
+    model::reliefs::GROUP == 3
+        && model::reliefs::BINDING == model::base_colors::BINDING
+        && model::relief_sampler::BINDING == model::base_color_sampler::BINDING
+);
 const _: () = assert!(
     model::projections::GROUP == 0
         && model::projection_sampler::GROUP == 0
@@ -108,6 +114,9 @@ pub struct PartMaterial {
     pub occlusion: Option<Arc<TextureData>>,
     /// L'occlusion lit le second jeu de coordonnées (`Vertex::uv1`).
     pub occlusion_uv1: bool,
+    /// Relief : normales (X, Y vers le haut de la texture ; Z reconstruit).
+    /// Demande des tangentes (`Vertex::tangent`). Ignoré sans `base_color`.
+    pub normals: Option<Arc<TextureData>>,
 }
 
 /// Un modèle placé dans la scène.
@@ -306,6 +315,11 @@ struct ModelPipeline {
     occlusions: Option<TextureArrays>,
     /// Textures d'occlusion de la carte.
     fixed_occlusions: HashMap<usize, Arc<TextureData>>,
+    /// Textures de normales (groupe 3) ; vides quand le relief est coupé.
+    reliefs: Option<TextureArrays>,
+    fixed_reliefs: HashMap<usize, Arc<TextureData>>,
+    /// Réglage du relief appliqué à `fixed_reliefs`.
+    relief: bool,
     /// Textures de projection des lumières de la carte.
     projections: Option<Projections>,
     /// Lumières de la carte rangées par cases, pour le shader.
@@ -408,14 +422,14 @@ impl Casters {
         // Plus petit qu'un texel de la zone : ombre invisible.
         let smallest = extent / tile as f32;
         let mut by_part: BTreeMap<(usize, usize), Vec<&Entry>> = BTreeMap::new();
-        for (key, entries) in &groups.batches {
-            if key.0 != 0 {
+        for (&(pass, _, _, _, mesh, part), entries) in &groups.batches {
+            if pass != 0 {
                 continue;
             }
             let casters = entries.iter().filter(|e| {
                 e.radius >= smallest && lighting::in_shadow_box(matrix, extent, e.center, e.radius)
             });
-            by_part.entry((key.3, key.4)).or_default().extend(casters);
+            by_part.entry((mesh, part)).or_default().extend(casters);
         }
         let (mut batches, mut bytes) = (Vec::new(), Vec::new());
         let mut next = 0u32;
@@ -508,6 +522,7 @@ struct Batch {
     overlay: bool,
     array: usize,
     occlusion: usize,
+    relief: usize,
     mesh: usize,
     part: usize,
     instances: std::ops::Range<u32>,
@@ -524,7 +539,8 @@ struct GpuMesh {
 
 /// Taille d'une instance : une matrice 4×4 de `f32`, la couleur (rgb) et la
 /// couche de texture (a), les options (découpe, opacité, seconde couche,
-/// sortie), puis l'éclairage (couche d'occlusion, son jeu d'UV, 2 réservés).
+/// sortie), puis l'éclairage (couche d'occlusion, son jeu d'UV, couche de relief,
+/// 1 réservé).
 const INSTANCE_SIZE: u64 = 112;
 /// Flottants par instance.
 const INSTANCE_FLOATS: usize = INSTANCE_SIZE as usize / 4;
@@ -674,6 +690,9 @@ fn init_model_pipeline(
         textures: None,
         occlusions: None,
         fixed_occlusions: HashMap::new(),
+        reliefs: None,
+        fixed_reliefs: HashMap::new(),
+        relief: false,
         projections: None,
         light_grid: None,
         shadow: shadow_target(&device, None, false),
@@ -735,9 +754,11 @@ impl SpecializedRenderPipeline for ModelPipeline {
         };
         RenderPipelineDescriptor {
             label: Some("model".into()),
-            // Groupe 2 (occlusion) : même forme que le groupe 1 (couleur).
+            // Groupes 2 (occlusion) et 3 (relief) : même forme que le groupe
+            // 1 (couleur).
             layout: vec![
                 self.layout.clone(),
+                self.textures_layout.clone(),
                 self.textures_layout.clone(),
                 self.textures_layout.clone(),
             ],
@@ -755,6 +776,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                             attribute(3, 36, VertexFormat::Float32x2),
                             attribute(9, 44, VertexFormat::Float32),
                             attribute(12, 48, VertexFormat::Float32x2),
+                            attribute(13, 56, VertexFormat::Snorm8x4),
                         ],
                     },
                     VertexBufferLayout {
@@ -1114,10 +1136,10 @@ struct Entry {
     radius: f32,
 }
 
-/// Clé d'un lot : (passe, tableau de couleur, tableau d'occlusion,
+/// Clé d'un lot : (passe, tableaux de couleur, d'occlusion et de relief,
 /// maillage, partie). Passes : 0 opaque, 1 couches superposées, décalques
 /// et additifs, 2 translucides.
-type GroupKey = (u8, usize, usize, usize, usize);
+type GroupKey = (u8, usize, usize, usize, usize, usize);
 
 /// Instances rangées par lot.
 #[derive(Default)]
@@ -1208,8 +1230,7 @@ impl Frustum {
 /// Range des instances par lot (voir [`Groups`]).
 fn group(
     instances: &[ModelInstance],
-    arrays: &TextureArrays,
-    occlusions: &TextureArrays,
+    [arrays, occlusions, reliefs]: [&TextureArrays; 3],
     opacity: Option<f32>,
     groups: &mut Groups,
 ) {
@@ -1239,6 +1260,13 @@ fn group(
                 .map_or(occlusions.white, |texture| occlusions.slot(texture));
             record[24] = occlusion.layer as f32;
             record[25] = f32::from(material.is_some_and(|m| m.occlusion_uv1));
+            // Relief : couche + 1, ou 0 sans texture (rien n'est lu).
+            let relief = material
+                .filter(|m| m.base_color.is_some())
+                .and_then(|m| m.normals.as_ref())
+                .map(|texture| reliefs.slot(texture))
+                .filter(|slot| *slot != reliefs.white);
+            record[26] = relief.map_or(0.0, |slot| slot.layer as f32 + 1.0);
             record[20] = if material.is_some_and(|m| m.cutout) {
                 CUTOFF
             } else {
@@ -1284,6 +1312,7 @@ fn group(
                 pass,
                 slot.array,
                 occlusion.array,
+                relief.unwrap_or(reliefs.white).array,
                 mesh_key(&instance.mesh),
                 part,
             );
@@ -1385,6 +1414,49 @@ fn upload_scene(
             }
         }
     };
+    let relieved = |instances: &mut dyn Iterator<Item = &ModelInstance>,
+                    used: &mut HashMap<usize, Arc<TextureData>>| {
+        for instance in instances {
+            for material in instance.materials.iter().flat_map(|m| m.iter()) {
+                if let Some(texture) = &material.normals {
+                    used.entry(textures::key(texture))
+                        .or_insert_with(|| texture.clone());
+                }
+            }
+        }
+    };
+    if fixed_changed || pipeline.relief != lighting.relief {
+        pipeline.relief = lighting.relief;
+        pipeline.fixed_reliefs.clear();
+        if lighting.relief {
+            relieved(&mut scene.fixed.iter(), &mut pipeline.fixed_reliefs);
+        }
+    }
+    let mut used_reliefs = pipeline.fixed_reliefs.clone();
+    if lighting.relief {
+        relieved(&mut scene.instances.iter(), &mut used_reliefs);
+    }
+    let mut relief_signature: Vec<usize> = used_reliefs.keys().copied().collect();
+    relief_signature.sort_unstable();
+    if pipeline
+        .reliefs
+        .as_ref()
+        .is_none_or(|arrays| !arrays.covers(&relief_signature))
+    {
+        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
+        let arrays = TextureArrays::build(
+            device,
+            queue,
+            &layout,
+            &pipeline.sampler,
+            used_reliefs.into_values().collect(),
+        );
+        if !relief_signature.is_empty() {
+            info!("relief : {}", arrays.summary);
+        }
+        pipeline.reliefs = Some(arrays);
+        pipeline.texture_generation += 1;
+    }
     if fixed_changed {
         let mut fixed_textures = HashMap::new();
         textured(&mut scene.fixed.iter(), &mut fixed_textures);
@@ -1443,6 +1515,8 @@ fn upload_scene(
     }
     let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
     let occlusions = pipeline.occlusions.as_ref().expect("tableaux d'occlusion");
+    let reliefs = pipeline.reliefs.as_ref().expect("tableaux de relief");
+    let arrays = [arrays, occlusions, reliefs];
 
     // Lots de la carte, rangés de nouveau seulement si nécessaire.
     if pipeline.fixed.as_ref().is_none_or(|cache| {
@@ -1451,7 +1525,7 @@ fn upload_scene(
             || cache.opacity != opacity
     }) {
         let mut groups = Groups::default();
-        group(&scene.fixed, arrays, occlusions, opacity, &mut groups);
+        group(&scene.fixed, arrays, opacity, &mut groups);
         pipeline.fixed_generation = pipeline.fixed_generation.wrapping_add(1);
         pipeline.fixed = Some(FixedCache {
             scene: fixed_key,
@@ -1462,7 +1536,7 @@ fn upload_scene(
         pipeline.stats.rebuilds += 1;
     }
     let mut mobile = Groups::default();
-    group(&scene.instances, arrays, occlusions, opacity, &mut mobile);
+    group(&scene.instances, arrays, opacity, &mut mobile);
     let fixed = &pipeline.fixed.as_ref().expect("lots de la carte").groups;
 
     // Ce que la caméra peut voir.
@@ -1496,11 +1570,12 @@ fn upload_scene(
                 next += 1;
             }
             if next > start {
-                let (pass, array, occlusion, mesh, part) = key;
+                let (pass, array, occlusion, relief, mesh, part) = key;
                 batches.push(Batch {
                     overlay: pass > 0,
                     array,
                     occlusion,
+                    relief,
                     mesh,
                     part,
                     instances: start..next,
@@ -1844,11 +1919,12 @@ fn draw_model(
     mut ctx: RenderContext,
 ) {
     let (target, model_view) = view.into_inner();
-    let (Some(instances), Some(bind_group), Some(arrays), Some(occlusions)) = (
+    let (Some(instances), Some(bind_group), Some(arrays), Some(occlusions), Some(reliefs)) = (
         &pipeline.instances,
         &pipeline.bind_group,
         &pipeline.textures,
         &pipeline.occlusions,
+        &pipeline.reliefs,
     ) else {
         return;
     };
@@ -2010,8 +2086,8 @@ fn draw_model(
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-    let (mut bound_array, mut bound_occlusion, mut bound_mesh, mut overlays) =
-        (None, None, None, false);
+    let (mut bound_array, mut bound_occlusion, mut bound_relief) = (None, None, None);
+    let (mut bound_mesh, mut overlays) = (None, false);
     for batch in &pipeline.batches {
         if batch.overlay && !overlays {
             pass.set_pipeline(overlay_pipeline);
@@ -2029,6 +2105,9 @@ fn draw_model(
         let Some(occlusion) = occlusions.bind_groups.get(batch.occlusion) else {
             continue;
         };
+        let Some(relief) = reliefs.bind_groups.get(batch.relief) else {
+            continue;
+        };
         if bound_array != Some(batch.array) {
             pass.set_bind_group(model::base_colors::GROUP, textures, &[]);
             bound_array = Some(batch.array);
@@ -2036,6 +2115,10 @@ fn draw_model(
         if bound_occlusion != Some(batch.occlusion) {
             pass.set_bind_group(model::occlusions::GROUP, occlusion, &[]);
             bound_occlusion = Some(batch.occlusion);
+        }
+        if bound_relief != Some(batch.relief) {
+            pass.set_bind_group(model::reliefs::GROUP, relief, &[]);
+            bound_relief = Some(batch.relief);
         }
         if bound_mesh != Some(batch.mesh) {
             pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));

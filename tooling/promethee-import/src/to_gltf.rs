@@ -517,6 +517,8 @@ pub struct MapReport {
     pub projected_lights: usize,
     /// Matériaux avec une texture d'occlusion ambiante.
     pub occluded_materials: usize,
+    /// Matériaux avec une texture de normales.
+    pub relief_materials: usize,
 }
 
 /// Ce qu'une carte référence, lu depuis l'export. Les chemins sont relatifs
@@ -551,6 +553,8 @@ pub struct MapAssets {
     pub part_volumes: std::collections::HashMap<String, std::collections::HashMap<usize, u8>>,
     /// Matériau → chemin de sa texture d'occlusion ambiante (BC4) et jeu d'UV à lire.
     pub occlusion: std::collections::HashMap<String, (String, u32)>,
+    /// Matériau → chemin de sa texture de normales (BC5).
+    pub normals: std::collections::HashMap<String, String>,
     /// GUID d'une texture de projection de lumière → chemin de la texture.
     pub projections: std::collections::HashMap<u64, String>,
     /// Textures DDS, par chemin (vérifiées).
@@ -628,6 +632,13 @@ impl<'a> MaterialWriter<'a> {
             // Un maillage sans second jeu d'UV lit le premier (repli du
             // chargeur de Prométhée).
             material["occlusionTexture"] = json!({ "index": occlusion, "texCoord": uv_set });
+        }
+        if texture.is_some()
+            && let Some(path) = assets.normals.get(path)
+            && let Some(normals) = self.embed(b, assets, path)
+        {
+            // BC5 : X et Y seulement, le lecteur reconstruit Z.
+            material["normalTexture"] = json!({ "index": normals });
         }
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
@@ -816,6 +827,11 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
         .iter()
         .filter(|m| m["occlusionTexture"].is_object())
         .count();
+    report.relief_materials = writer
+        .materials
+        .iter()
+        .filter(|m| m["normalTexture"].is_object())
+        .count();
     report.textures = writer.images.len();
 
     let roots: Vec<usize> = (0..nodes.len()).collect();
@@ -915,6 +931,7 @@ mod map_tests {
             )]
             .into(),
             occlusion: Default::default(),
+            normals: Default::default(),
             projections: Default::default(),
             textures: [(
                 "Textures/red.dds".to_owned(),
@@ -937,6 +954,13 @@ mod map_tests {
         assets.textures.insert(
             "Textures/ao.dds".into(),
             solid_dds(Format::Rgba8, 8, [128, 0, 0]),
+        );
+        assets
+            .normals
+            .insert("Materials/red.owmat".into(), "Textures/n.dds".into());
+        assets.textures.insert(
+            "Textures/n.dds".into(),
+            solid_dds(Format::Rgba8, 8, [200, 100, 0]),
         );
         assets
             .projections
@@ -974,6 +998,11 @@ mod map_tests {
         let occlusion = scene.materials[0].occlusion.expect("occlusion");
         assert_eq!(scene.textures[occlusion].level(0)[0], 128);
         assert!(scene.materials[0].occlusion_uv1, "second jeu d'UV");
+        assert_eq!(report.relief_materials, 1);
+        let normals = scene.materials[0].normals.expect("normales");
+        assert_eq!(scene.textures[normals].level(0)[..2], [200, 100]);
+        let tangent = scene.meshes[0].vertices[0].tangent;
+        assert_eq!(tangent[3].abs(), 127, "sens de la bitangente : {tangent:?}");
         assert_eq!(scene.skipped_occlusion, 0);
         assert_eq!(scene.lights.len(), 2);
         let (point, spot) = (&scene.lights[0], &scene.lights[1]);
