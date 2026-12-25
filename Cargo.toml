@@ -37,6 +37,8 @@ repository = "https://github.com/toinouH/Prom-th-e"
 publish = false
 
 [workspace.dependencies]
+# Versions liées : Bevy 0.20 impose wgpu 30, naga 30 et glam 0.33. Les monter
+# seuls donnerait deux copies incompatibles ; ils suivront Bevy 0.21 (wgpu 31).
 # Bevy fournit l'ECS, les assets, l'interface et le debug ; le rendu du jeu est en Slang.
 bevy = { version = "0.20.1", default-features = false }
 # Décompression BC (secours quand le GPU ne lit pas les textures compressées).
@@ -57,8 +59,8 @@ sha2 = "0.11"
 hmac = "0.13"
 getrandom = "0.4"
 # Codecs du protocole Overwatch 1.74 (MIT), ceux du serveur ORPHEUS : figés à un
-# commit de la branche `rust` pour que client et serveur parlent la même langue.
-orpheus-wire = { git = "https://github.com/leafall903/ORPHEUS", rev = "71adc78d52211de9994ec45c037379f91d6cbfc4" }
+# commit de sa branche principale pour que client et serveur parlent la même langue.
+orpheus-wire = { git = "https://github.com/leafall903/ORPHEUS", rev = "3a531860308046103b839b5a4b6757ac9830199a" }
 thiserror = "2"
 toml = "1"
 

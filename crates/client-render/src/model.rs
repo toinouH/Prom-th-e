@@ -329,15 +329,12 @@ struct ModelPipeline {
     bind_group: Option<BindGroup>,
     /// Maillages téléversés, par adresse de leur `Arc`.
     meshes: HashMap<usize, GpuMesh>,
-    /// Textures de couleur de la scène, rangées en tableaux.
-    textures: Option<TextureArrays>,
-    /// Textures d'occlusion de la scène, rangées de même (groupe 2).
-    occlusions: Option<TextureArrays>,
-    /// Textures d'occlusion de la carte.
-    fixed_occlusions: HashMap<usize, Arc<TextureData>>,
+    /// Textures de couleur (groupe 1) et d'occlusion (groupe 2).
+    colors: TextureSet,
+    occlusions: TextureSet,
     /// Textures de normales et de surface (groupe 3).
-    reliefs: Detail,
-    surfaces: Detail,
+    reliefs: TextureSet,
+    surfaces: TextureSet,
     detail_layout: BindGroupLayoutDescriptor,
     /// Groupe 3 de chaque paire (tableau de relief, tableau de surface).
     detail_groups: HashMap<(usize, usize), BindGroup>,
@@ -375,8 +372,6 @@ struct ModelPipeline {
     fixed: Option<FixedCache>,
     /// Change à chaque rangement de la carte.
     fixed_generation: u32,
-    /// Textures de couleur de la carte.
-    fixed_textures: HashMap<usize, Arc<TextureData>>,
     /// Maillages des instances mobiles à la dernière image.
     mobile_meshes: Vec<usize>,
     /// Numéro des tableaux de textures (change à chaque reconstruction).
@@ -539,21 +534,36 @@ struct ShadowZone {
     mobile_stale: std::sync::atomic::AtomicBool,
 }
 
-/// Textures facultatives d'un réglage (relief, surface) : rangées en tableaux
-/// seulement quand il est actif.
+/// Textures d'un usage (couleur, occlusion, relief, surface), rangées en
+/// tableaux ; vides quand le réglage qui s'en sert est coupé.
 #[derive(Default)]
-struct Detail {
+struct TextureSet {
     arrays: Option<TextureArrays>,
-    /// Textures de la carte.
-    fixed: HashMap<usize, Arc<TextureData>>,
+    /// Textures des instances mobiles au dernier rangement, triées.
+    mobile: Vec<usize>,
     on: bool,
 }
 
-/// Texture d'un réglage dans un matériau.
+/// Texture d'un usage dans un matériau.
 type Pick = fn(&PartMaterial) -> Option<&Arc<TextureData>>;
 
-impl Detail {
+/// Textures choisies par `picks` dans `instances`.
+fn picked<'a>(
+    instances: &'a [ModelInstance],
+    picks: &'a [Pick],
+) -> impl Iterator<Item = &'a Arc<TextureData>> {
+    instances
+        .iter()
+        .flat_map(|instance| &instance.materials)
+        .flat_map(|materials| &**materials)
+        .flat_map(move |material| picks.iter().filter_map(move |pick| pick(material)))
+}
+
+impl TextureSet {
     /// Range de nouveau les textures si l'ensemble a changé. Vrai alors.
+    ///
+    /// La carte n'est parcourue que dans ce cas : à chaque image, seules les
+    /// textures des instances mobiles (quelques-unes) sont comparées.
     fn update(
         &mut self,
         (device, queue): (&RenderDevice, &RenderQueue),
@@ -561,31 +571,28 @@ impl Detail {
         scene: &ModelScene,
         fixed_changed: bool,
         on: bool,
-        (name, pick): (&str, Pick),
+        (name, picks): (&str, &[Pick]),
     ) -> bool {
-        let gather = |instances: &[ModelInstance], used: &mut HashMap<usize, Arc<TextureData>>| {
-            for material in instances
-                .iter()
-                .flat_map(|i| &i.materials)
-                .flat_map(|m| &**m)
-            {
-                if let Some(texture) = pick(material) {
-                    used.entry(textures::key(texture))
-                        .or_insert_with(|| texture.clone());
-                }
-            }
+        let mut mobile: Vec<usize> = if on {
+            picked(&scene.instances, picks).map(textures::key).collect()
+        } else {
+            Vec::new()
         };
-        if fixed_changed || self.on != on {
-            self.on = on;
-            self.fixed.clear();
-            if on {
-                gather(&scene.fixed, &mut self.fixed);
-            }
+        mobile.sort_unstable();
+        mobile.dedup();
+        if self.arrays.is_some() && !fixed_changed && self.on == on && self.mobile == mobile {
+            return false;
         }
-        let mut used = self.fixed.clone();
-        if on {
-            gather(&scene.instances, &mut used);
-        }
+        self.on = on;
+        self.mobile = mobile;
+        let used: HashMap<usize, Arc<TextureData>> = if on {
+            picked(&scene.fixed, picks)
+                .chain(picked(&scene.instances, picks))
+                .map(|texture| (textures::key(texture), texture.clone()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut signature: Vec<usize> = used.keys().copied().collect();
         signature.sort_unstable();
         if self
@@ -801,11 +808,10 @@ fn init_model_pipeline(
         sampler: textures::sampler(&device),
         bind_group: None,
         meshes: HashMap::new(),
-        textures: None,
-        occlusions: None,
-        fixed_occlusions: HashMap::new(),
-        reliefs: Detail::default(),
-        surfaces: Detail::default(),
+        colors: TextureSet::default(),
+        occlusions: TextureSet::default(),
+        reliefs: TextureSet::default(),
+        surfaces: TextureSet::default(),
         detail_layout,
         detail_groups: HashMap::new(),
         upscale_pipelines: HashMap::new(),
@@ -835,7 +841,6 @@ fn init_model_pipeline(
         frame_stale: true,
         instances: None,
         fixed: None,
-        fixed_textures: HashMap::new(),
         mobile_meshes: Vec::new(),
         texture_generation: 0,
         bytes: Vec::new(),
@@ -1510,125 +1515,59 @@ fn upload_scene(
         pipeline.mobile_meshes = mobile_meshes;
     }
 
-    // Textures de couleur : rangées de nouveau si l'ensemble a changé.
-    let mut used: HashMap<usize, Arc<TextureData>> = HashMap::new();
-    let textured = |instances: &mut dyn Iterator<Item = &ModelInstance>,
-                    used: &mut HashMap<usize, Arc<TextureData>>| {
-        for instance in instances {
-            for material in instance.materials.iter().flat_map(|m| m.iter()) {
-                for texture in [&material.base_color, &material.second_color]
-                    .into_iter()
-                    .flatten()
-                {
-                    used.entry(textures::key(texture))
-                        .or_insert_with(|| texture.clone());
-                }
-            }
-        }
-    };
-    let occluded = |instances: &mut dyn Iterator<Item = &ModelInstance>,
-                    used: &mut HashMap<usize, Arc<TextureData>>| {
-        for instance in instances {
-            for material in instance.materials.iter().flat_map(|m| m.iter()) {
-                if let Some(texture) = &material.occlusion {
-                    used.entry(textures::key(texture))
-                        .or_insert_with(|| texture.clone());
-                }
-            }
-        }
-    };
+    // Textures : rangées de nouveau si l'ensemble a changé.
     let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
-    let gpu = (device, queue);
-    let shared = (&layout, &pipeline.sampler);
-    let relief_changed = pipeline.reliefs.update(
-        gpu,
-        shared,
-        scene,
-        fixed_changed,
-        lighting.relief,
-        ("relief", |m| m.normals.as_ref()),
-    );
-    let surface_changed = pipeline.surfaces.update(
-        gpu,
-        shared,
-        scene,
-        fixed_changed,
-        lighting.reflections != Reflections::Off,
-        ("reflets", |m| m.surface.as_ref()),
-    );
-    if relief_changed || surface_changed {
+    let reflecting = lighting.reflections != Reflections::Off;
+    let mut changed = [false; 4];
+    let sets: [(&mut TextureSet, bool, &str, &[Pick]); 4] = [
+        (
+            &mut pipeline.colors,
+            true,
+            "couleurs",
+            &[|m| m.base_color.as_ref(), |m| m.second_color.as_ref()],
+        ),
+        (
+            &mut pipeline.occlusions,
+            true,
+            "occlusion ambiante",
+            &[|m| m.occlusion.as_ref()],
+        ),
+        (
+            &mut pipeline.reliefs,
+            lighting.relief,
+            "relief",
+            &[|m| m.normals.as_ref()],
+        ),
+        (
+            &mut pipeline.surfaces,
+            reflecting,
+            "reflets",
+            &[|m| m.surface.as_ref()],
+        ),
+    ];
+    for (changed, (set, on, name, picks)) in changed.iter_mut().zip(sets) {
+        *changed = set.update(
+            (device, queue),
+            (&layout, &pipeline.sampler),
+            scene,
+            fixed_changed,
+            on,
+            (name, picks),
+        );
+    }
+    if changed.contains(&true) {
+        pipeline.texture_generation += 1;
+    }
+    if changed[2] || changed[3] {
         pipeline.detail_groups.clear();
-        pipeline.texture_generation += 1;
     }
-    if fixed_changed {
-        let mut fixed_textures = HashMap::new();
-        textured(&mut scene.fixed.iter(), &mut fixed_textures);
-        pipeline.fixed_textures = fixed_textures;
-        let mut fixed_occlusions = HashMap::new();
-        occluded(&mut scene.fixed.iter(), &mut fixed_occlusions);
-        pipeline.fixed_occlusions = fixed_occlusions;
-    }
-    let mut used_occlusions: HashMap<usize, Arc<TextureData>> = pipeline
-        .fixed_occlusions
-        .iter()
-        .map(|(k, v)| (*k, v.clone()))
-        .collect();
-    occluded(&mut scene.instances.iter(), &mut used_occlusions);
-    let mut occlusion_signature: Vec<usize> = used_occlusions.keys().copied().collect();
-    occlusion_signature.sort_unstable();
-    if pipeline
-        .occlusions
-        .as_ref()
-        .is_none_or(|arrays| !arrays.covers(&occlusion_signature))
-    {
-        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
-        let arrays = TextureArrays::build(
-            device,
-            queue,
-            &layout,
-            &pipeline.sampler,
-            used_occlusions.into_values().collect(),
-        );
-        if !occlusion_signature.is_empty() {
-            info!("occlusion ambiante : {}", arrays.summary);
-        }
-        pipeline.occlusions = Some(arrays);
-        pipeline.texture_generation += 1;
-    }
-    used.extend(pipeline.fixed_textures.iter().map(|(k, v)| (*k, v.clone())));
-    textured(&mut scene.instances.iter(), &mut used);
-    let mut signature: Vec<usize> = used.keys().copied().collect();
-    signature.sort_unstable();
-    if pipeline
-        .textures
-        .as_ref()
-        .is_none_or(|arrays| !arrays.covers(&signature))
-    {
-        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
-        let arrays = TextureArrays::build(
-            device,
-            queue,
-            &layout,
-            &pipeline.sampler,
-            used.into_values().collect(),
-        );
-        info!("modèles : {}", arrays.summary);
-        pipeline.textures = Some(arrays);
-        pipeline.texture_generation += 1;
-    }
-    let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
-    let occlusions = pipeline.occlusions.as_ref().expect("tableaux d'occlusion");
-    let reliefs = pipeline
-        .reliefs
-        .arrays
-        .as_ref()
-        .expect("tableaux de relief");
-    let surfaces = pipeline
-        .surfaces
-        .arrays
-        .as_ref()
-        .expect("tableaux de surface");
-    let arrays = [arrays, occlusions, reliefs, surfaces];
+    let arrays = [
+        &pipeline.colors,
+        &pipeline.occlusions,
+        &pipeline.reliefs,
+        &pipeline.surfaces,
+    ]
+    .map(|set| set.arrays.as_ref().expect("tableaux de textures"));
 
     // Lots de la carte, rangés de nouveau seulement si nécessaire.
     if pipeline.fixed.as_ref().is_none_or(|cache| {
@@ -2091,8 +2030,8 @@ fn draw_model(
     let (Some(instances), Some(bind_group), Some(arrays), Some(occlusions)) = (
         &pipeline.instances,
         &pipeline.bind_group,
-        &pipeline.textures,
-        &pipeline.occlusions,
+        &pipeline.colors.arrays,
+        &pipeline.occlusions.arrays,
     ) else {
         return;
     };

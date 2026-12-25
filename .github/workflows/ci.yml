@@ -22,7 +22,7 @@ env:
   # Rust figé : un nouveau stable change l'empreinte de tous les caches et
   # forçait une compilation complète (~30 min sous Windows). Monter cette
   # version exprès, en une fois.
-  RUST_TOOLCHAIN: "1.100.1"
+  RUST_TOOLCHAIN: "1.101.0"
   # sccache garde chaque crate compilée dans le cache de GitHub : après un
   # changement de Cargo.lock, seules les crates touchées sont recompilées
   # (le cache de rust-cache, lui, se perd en entier).
