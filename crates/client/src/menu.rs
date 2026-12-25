@@ -8,12 +8,14 @@
 //! Le panneau n'existe que menu ouvert : fermé, il ne coûte rien.
 
 use bevy::app::AppExit;
+use bevy::image::TextureAtlasPlugin;
 use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin};
 use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::PickingSettings;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::sprite_render::{SpriteAssetEvents, extract_sprite_events};
 use bevy::text::FontSize;
 use bevy::ui::UiSystems;
 use bevy::ui_render::RenderUiSystems;
@@ -57,9 +59,9 @@ pub struct Menu {
 /// Images laissées à Bevy après la fermeture pour oublier le panneau.
 const LAST_FRAMES: u8 = 4;
 
-/// Endort l'interface de Bevy quand le menu est fermé : à vide, elle coûtait
-/// 0,15 ms de processeur par image (5 % des images par seconde en OpenGL).
-fn sleep_when_closed(app: &mut App) {
+/// Allège l'interface de Bevy, qui coûterait sinon du temps de processeur à
+/// chaque image, menu fermé compris.
+fn lighten(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         (
@@ -72,12 +74,21 @@ fn sleep_when_closed(app: &mut App) {
         )
             .run_if(|menu: Res<Menu>| menu.awake > 0),
     );
+    if !app.is_plugin_added::<TextureAtlasPlugin>() {
+        app.add_plugins(TextureAtlasPlugin);
+    }
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        // Sans vue d'interface, sa passe ne s'exécute pas non plus.
-        render.configure_sets(
-            ExtractSchedule,
-            RenderUiSystems::ExtractCameraViews.run_if(|menu: Extract<Res<Menu>>| menu.awake > 0),
-        );
+        render
+            // Sans vue d'interface, sa passe ne s'exécute pas non plus.
+            .configure_sets(
+                ExtractSchedule,
+                RenderUiSystems::ExtractCameraViews
+                    .run_if(|menu: Extract<Res<Menu>>| menu.awake > 0),
+            )
+            // `main` retire le moteur de sprites ; l'interface n'en lit que
+            // la liste des images changées (les lettres du texte).
+            .init_resource::<SpriteAssetEvents>()
+            .add_systems(ExtractSchedule, extract_sprite_events);
     }
 }
 
@@ -124,7 +135,7 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<TabNavigationPlugin>() {
             app.add_plugins(TabNavigationPlugin);
         }
-        sleep_when_closed(app);
+        lighten(app);
         app.insert_resource(fonts)
             .init_resource::<Menu>()
             .add_observer(on_activate)

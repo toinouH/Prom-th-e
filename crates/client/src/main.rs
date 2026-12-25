@@ -176,7 +176,10 @@ fn main() {
             .set(RenderPlugin {
                 render_creation: wgpu_settings.clone().into(),
                 ..default()
-            }),
+            })
+            // Moteur de sprites 2D, amené par l'interface : rien ne s'en sert.
+            .disable::<bevy::sprite::SpritePlugin>()
+            .disable::<bevy::sprite_render::SpriteRenderPlugin>(),
     )
     .add_plugins(PrometheeRenderPlugin)
     .add_plugins(FrameLimitPlugin {
