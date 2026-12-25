@@ -44,7 +44,7 @@ def report(path):
             name, start = stack.pop()
             if first < start < last:
                 spent[name].append(event["ts"] - start)
-    images = max(1, len(spent.get("update", [])))
+    images = max((len(t) for name, t in spent.items() if name.startswith("update")), default=1)
     print(f"== {path} : {images} images, {1200 / images:.2f} ms par image")
     ranked = sorted(spent.items(), key=lambda item: -sum(item[1]))
     for name, times in ranked[:LINES]:
