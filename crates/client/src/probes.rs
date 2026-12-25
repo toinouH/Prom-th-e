@@ -15,10 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use bevy::prelude::*;
-use client_render::{SkyGrid, SkyProbes};
+use client_render::{Lighting, SkyGrid, SkyProbes};
 use promethee_sim::collision::{Aabb, CollisionMesh};
 
-use crate::config::Graphics;
 use crate::sandbox::MapWorld;
 use crate::sim::MapScene;
 
@@ -43,17 +42,22 @@ impl Plugin for ProbesPlugin {
     }
 }
 
+/// Vrai si l'éclairage demande des sondes qui ne sont pas encore prêtes.
+pub fn missing(lighting: &Lighting, probes: &SkyProbes, world: Option<&MapWorld>) -> bool {
+    lighting.sky && world.is_some() && probes.grid.is_none()
+}
+
 /// Calcul en cours : rempli par le fil d'arrière-plan.
 #[derive(Resource)]
 struct Baking(Arc<std::sync::Mutex<Option<SkyGrid>>>);
 
 fn start(
     mut commands: Commands,
-    graphics: Res<Graphics>,
+    lighting: Res<Lighting>,
     world: Option<Res<MapWorld>>,
     baking: Option<Res<Baking>>,
 ) {
-    let (true, Some(world), None) = (graphics.sky_ambient, world, baking) else {
+    let (true, Some(world), None) = (lighting.sky, world, baking) else {
         return;
     };
     let result = Arc::new(std::sync::Mutex::new(None));
@@ -63,14 +67,15 @@ fn start(
         .name("sondes de ciel".into())
         .spawn(move || {
             let now = Instant::now();
-            if let Some(grid) = bake(&mesh, spawn) {
-                info!(
-                    "sondes de ciel : {:?} tous les {CELL} m, calculées en {:.1} s",
-                    grid.size,
-                    now.elapsed().as_secs_f32()
-                );
-                *result.lock().expect("sondes") = Some(grid);
-            }
+            // Rien à cacher : une sonde qui voit tout le ciel.
+            let clear = || SkyGrid::new(Vec3::ZERO, CELL, UVec3::ONE, [Vec4::new(0., 0.5, 0., 1.)]);
+            let grid = bake(&mesh, spawn).unwrap_or_else(clear);
+            info!(
+                "sondes de ciel : {} tous les {CELL} m, calculées en {:.1} s",
+                grid.size,
+                now.elapsed().as_secs_f32()
+            );
+            *result.lock().expect("sondes") = Some(grid);
         });
     if let Err(error) = started {
         error!("sondes de ciel : {error}");

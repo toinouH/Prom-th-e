@@ -1,0 +1,101 @@
+# Ambiance uniforme, puis selon le ciel visible (sondes) : mêmes vues, même trajet.
+out = "captures/sondes"
+map = "practice-range"
+
+[[view]]
+name = "pilier-uniforme"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+reflections = "medium"
+sky_ambient = false
+
+[[view]]
+name = "pilier-ciel"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+reflections = "medium"
+sky_ambient = true
+
+[[view]]
+name = "mur-uniforme"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+reflections = "medium"
+sky_ambient = false
+
+[[view]]
+name = "mur-ciel"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+reflections = "medium"
+sky_ambient = true
+
+[[view]]
+name = "ensemble-uniforme"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+reflections = "medium"
+sky_ambient = false
+
+[[view]]
+name = "ensemble-ciel"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+reflections = "medium"
+sky_ambient = true
+
+[[view]]
+name = "plot-uniforme"
+eye = [71.4, 2.42, 9.24]
+target = [81.0, -1.9, 15.0]
+reflections = "medium"
+sky_ambient = false
+
+[[view]]
+name = "plot-ciel"
+eye = [71.4, 2.42, 9.24]
+target = [81.0, -1.9, 15.0]
+reflections = "medium"
+sky_ambient = true
+
+[[view]]
+name = "pad-uniforme"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+reflections = "medium"
+sky_ambient = false
+
+[[view]]
+name = "pad-ciel"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+reflections = "medium"
+sky_ambient = true
+
+[[path]]
+name = "uniforme"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+sky_ambient = false
+
+[[path]]
+name = "ciel"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+sky_ambient = true
+
+[[path]]
+name = "uniforme"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+sky_ambient = false
+
+[[path]]
+name = "ciel"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+sky_ambient = true

@@ -50,12 +50,13 @@ use bevy::render::renderer::RenderAdapter;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use client_net::game::PlayerState;
 use client_render::resolution::MIN_SCALE;
-use client_render::{Lighting, ModelCamera, RenderPending, Resolution, Sun};
+use client_render::{Lighting, ModelCamera, RenderPending, Resolution, SkyProbes, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ReflectionSetting, ShadowSetting};
 use crate::menu::Menu;
-use crate::sandbox::Input;
+use crate::probes;
+use crate::sandbox::{Input, MapWorld};
 use crate::sim::Game;
 
 /// Taille de la fenêtre par défaut, donc des images, en pixels.
@@ -366,7 +367,7 @@ fn advance(
     mut progress: ResMut<Progress>,
     mut camera: ResMut<ModelCamera>,
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
-    pending: Res<RenderPending>,
+    (pending, probes, world): (Res<RenderPending>, Res<SkyProbes>, Option<Res<MapWorld>>),
     menu: Option<ResMut<Menu>>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -388,8 +389,9 @@ fn advance(
     if progress.requested {
         return;
     }
-    // Shader en compilation : l'image montrerait encore l'ancien réglage.
-    if pending.get() {
+    // Shader en compilation ou sondes en calcul : l'image montrerait encore
+    // l'ancien réglage.
+    if pending.get() || probes::missing(&lighting, &probes, world.as_deref()) {
         progress.wait = progress.wait.max(SETTLE);
         return;
     }
@@ -464,6 +466,7 @@ fn travel(
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
     (game, input): (Option<ResMut<Game>>, Option<ResMut<Input>>),
     (adapter, pending): (Option<Res<RenderAdapter>>, Res<RenderPending>),
+    (probes, world): (Res<SkyProbes>, Option<Res<MapWorld>>),
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
@@ -496,7 +499,7 @@ fn travel(
     input.yaw = yaw;
     input.pitch = 0.0;
     let Some(run) = &mut progress.run else {
-        if pending.get() {
+        if pending.get() || probes::missing(&lighting, &probes, world.as_deref()) {
             progress.wait = progress.wait.max(SETTLE);
         } else if progress.wait > 0 {
             progress.wait -= 1;
