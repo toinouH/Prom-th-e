@@ -73,6 +73,8 @@ Lissage et résolution, sans autre effet :
 | 67 % | 88 | 131 |
 | 75 % | 98 | 148 |
 
+Reflets, avec les autres réglages par défaut (`reflets.toml`, même taille) : coupés 392 ms, `simple` 456, `medium` 479. La variante Blinn-Phong n'est là que pour comparer.
+
 Le niveau `low` en découle : 67 % avec lissage (à l'œil, 50 % est flou, et sans lissage les bords gênent même à 100 %), ni ombres ni lumières de la carte, mais l'occlusion ambiante, presque gratuite.
 
 Aucun de ces essais ne prédit les images par seconde d'une vraie machine.
