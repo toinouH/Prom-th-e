@@ -9,8 +9,8 @@ name = "bas"
 points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
 speed = 14.0
 sweep = 60.0
-render_scale = 0.75
-antialiasing = false
+render_scale = 0.67
+antialiasing = true
 lighting = "low"
 shadows = "off"
 
@@ -20,22 +20,12 @@ points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2
 speed = 14.0
 sweep = 60.0
 render_scale = 0.5
-antialiasing = false
+antialiasing = true
 lighting = "low"
 shadows = "off"
 
 [[path]]
-name = "bas-100"
-points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
-speed = 14.0
-sweep = 60.0
-render_scale = 1.0
-antialiasing = false
-lighting = "low"
-shadows = "off"
-
-[[path]]
-name = "bas-lissage"
+name = "bas-75"
 points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
 speed = 14.0
 sweep = 60.0
@@ -45,12 +35,32 @@ lighting = "low"
 shadows = "off"
 
 [[path]]
+name = "bas-100"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 1.0
+antialiasing = true
+lighting = "low"
+shadows = "off"
+
+[[path]]
+name = "bas-sans-lissage"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.67
+antialiasing = false
+lighting = "low"
+shadows = "off"
+
+[[path]]
 name = "bas-lumieres"
 points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
 speed = 14.0
 sweep = 60.0
-render_scale = 0.75
-antialiasing = false
+render_scale = 0.67
+antialiasing = true
 lighting = "medium"
 shadows = "off"
 
@@ -59,8 +69,8 @@ name = "bas-ombres"
 points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
 speed = 14.0
 sweep = 60.0
-render_scale = 0.75
-antialiasing = false
+render_scale = 0.67
+antialiasing = true
 lighting = "low"
 shadows = "low"
 

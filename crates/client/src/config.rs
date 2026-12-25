@@ -258,7 +258,9 @@ impl Graphics {
     pub fn apply_quality(&mut self) {
         let (scale, antialiasing, lighting, shadows) = match self.quality {
             QualitySetting::Custom => return,
-            QualitySetting::Low => (0.75, false, LightingSetting::Low, ShadowSetting::Off),
+            // Plus petit mais lissé : sans lissage, les bords en escalier
+            // gênent à toutes les résolutions.
+            QualitySetting::Low => (0.67, true, LightingSetting::Low, ShadowSetting::Off),
             QualitySetting::Medium => (1.0, true, LightingSetting::Medium, ShadowSetting::Medium),
             QualitySetting::High => (1.0, true, LightingSetting::High, ShadowSetting::High),
         };
@@ -388,7 +390,7 @@ mod tests {
         .graphics;
         graphics.apply_quality();
         assert_eq!(graphics.shadows, ShadowSetting::Off);
-        assert!(graphics.render_scale < 1.0 && !graphics.antialiasing);
+        assert!(graphics.render_scale < 1.0 && graphics.antialiasing);
         assert_eq!((graphics.light_scale, graphics.max_fps), (2.0, 30));
 
         let mut custom = Config::parse("[graphics]\nrender_scale = 0.5\n")

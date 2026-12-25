@@ -63,6 +63,14 @@ Mesuré ainsi avec `pixels.toml` en 480 × 270 (durée médiane d'une image) :
 | lissage, lumières et ombres moyennes | 376 |
 | sans occlusion ambiante | 126 |
 
-Le niveau `low` en découle : 75 %, ni lissage, ni ombres, ni lumières de la carte, mais l'occlusion ambiante, presque gratuite.
+Lissage et résolution, sans autre effet :
+
+| Résolution | sans lissage | avec lissage |
+|---|---|---|
+| 50 % | 70 | 106 |
+| 67 % | 88 | 131 |
+| 75 % | 98 | 148 |
+
+Le niveau `low` en découle : 67 % avec lissage (à l'œil, 50 % est flou, et sans lissage les bords gênent même à 100 %), ni ombres ni lumières de la carte, mais l'occlusion ambiante, presque gratuite.
 
 Aucun de ces essais ne prédit les images par seconde d'une vraie machine.
