@@ -40,6 +40,11 @@ impl CompiledShader {
         self.entry_points.iter().find(|entry| entry.stage == stage)
     }
 
+    /// Point d'entrée nommé `name`, pour un étage qui en a plusieurs.
+    pub fn named(&self, name: &str) -> Option<&'static EntryPoint> {
+        self.entry_points.iter().find(|entry| entry.name == name)
+    }
+
     /// Le SPIR-V en mots de 32 bits (petit-boutiste, l'ordre de Slang).
     pub fn spirv_words(&self) -> Vec<u32> {
         let (words, _) = self.spirv.as_chunks::<4>();

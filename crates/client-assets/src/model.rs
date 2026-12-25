@@ -223,6 +223,10 @@ pub struct SceneMaterial {
     /// [`SceneModel::textures`]. X vers U croissant et Y vers le haut de la
     /// texture, comme en glTF ; Z est à reconstruire (BC5).
     pub normals: Option<usize>,
+    /// Surface (`extras.owSurfaceTexture`, premier jeu d'UV) : indice dans
+    /// [`SceneModel::textures`]. Rouge = réflectance puis métal, vert =
+    /// brillance : pas la disposition de glTF, d'où cette extension maison.
+    pub surface: Option<usize>,
 }
 
 /// Une lumière de la carte (extension `KHR_lights_punctual`).
@@ -499,12 +503,18 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
         let occlusion_uv1 = material
             .occlusion_texture()
             .is_some_and(|info| info.tex_coord() == 1);
+        let surface = extras
+            .as_ref()
+            .and_then(|e| e.get("owSurfaceTexture")?.as_u64())
+            .and_then(|index| document.textures().nth(index as usize))
+            .and_then(|texture| load_texture(&mut scene, texture));
         let normals = material
             .normal_texture()
             .filter(|info| info.tex_coord() == 0)
             .and_then(|info| load_texture(&mut scene, info.texture()));
         scene.materials.push(SceneMaterial {
             normals,
+            surface,
             occlusion,
             occlusion_uv1,
             name: material.name().unwrap_or("").to_owned(),

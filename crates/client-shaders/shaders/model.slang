@@ -74,6 +74,19 @@ struct FrameParams
 // Tableau de textures de normales du lot (groupe 3, canaux rouge et vert).
 [[vk::binding(0, 3)]] Texture2DArray<float4> reliefs;
 [[vk::binding(1, 3)]] SamplerState reliefSampler;
+// Tableau de textures de surface du lot : rouge = réflectance (0 à 0,5) puis
+// métal (0,5 à 1), vert = brillance (1 : lisse).
+[[vk::binding(2, 3)]] Texture2DArray<float4> surfaces;
+
+// Niveaux de reflets, un point d'entrée chacun : ce qu'un niveau n'utilise
+// pas n'est pas dans son shader.
+static const int REFLECT_OFF = 0;
+// Reflet du soleil, et du ciel et du sol.
+static const int REFLECT_SIMPLE = 1;
+// + reflet des lumières de la carte.
+static const int REFLECT_MEDIUM = 2;
+// Comme le précédent avec la formule de Blinn-Phong, pour comparer.
+static const int REFLECT_BLINN = 3;
 
 struct VertexInput
 {
@@ -103,7 +116,7 @@ struct VertexInput
     [[vk::location(10)]] float4 options : OPTIONS;
     // x = couche de la texture d'occlusion, y = 1 si elle lit le second jeu
     // de coordonnées ; z = couche + 1 de la texture de normales (0 : aucune) ;
-    // w réservé.
+    // w = couche + 1 de la texture de surface (0 : mate).
     [[vk::location(11)]] float4 shading : SHADING;
 };
 
@@ -125,8 +138,8 @@ struct VertexOutput
     nointerpolation float second : SECOND;
     nointerpolation float opacity : OPACITY;
     nointerpolation float additive : ADDITIVE;
-    // Couche d'occlusion ; couche + 1 de relief.
-    nointerpolation float2 shading : SHADING;
+    // Couche d'occlusion ; couches + 1 de relief et de surface.
+    nointerpolation float3 shading : SHADING;
     float4 tangent : TANGENT;
     float weight : WEIGHT;
 };
@@ -173,7 +186,7 @@ VertexOutput vertexMain(VertexInput input)
     output.second = input.options.z;
     output.opacity = input.options.y;
     output.additive = input.options.w;
-    output.shading = float2(input.shading.x, input.shading.z);
+    output.shading = float3(input.shading.x, input.shading.z, input.shading.w);
     output.weight = input.weight;
     return output;
 }
@@ -261,17 +274,53 @@ float sunVisibility(float3 world, float3 normal)
 // somme vide sous OpenGL). Pas de `break` ni de `continue` non plus : avec
 // eux, la somme était vide sous Vulkan (essais de décembre 2026).
 static float3 lightSum;
+// De même, somme de leurs reflets.
+static float3 lightGloss;
 
 float4 lightTexel(int index)
 {
     return lightData.Load(int3(index % LIGHT_DATA_WIDTH, index / LIGHT_DATA_WIDTH, 0));
 }
 
+// Reflet d'une lumière venue de `toward`, à multiplier par la réflectance et
+// par la lumière reçue (sans division par pi, comme la part diffuse).
+// GGX simplifié : la visibilité et Fresnel sont approchés ensemble par
+// l'angle entre la lumière et la bissectrice.
+float glossLobe<let MODE : int>(float3 normal, float3 view, float3 toward, float rough)
+{
+    float3 middle = normalize(view + toward);
+    float facing = saturate(dot(normal, middle));
+    float width = rough * rough;
+    if (MODE == REFLECT_BLINN)
+    {
+        float power = max(2.0 / (width * width) - 2.0, 1.0);
+        return (power + 2.0) * 0.125 * pow(max(facing, 1e-3), power);
+    }
+    else
+    {
+        float grazing = saturate(dot(toward, middle));
+        float width2 = width * width;
+        float d = facing * facing * (width2 - 1.0) + 1.0;
+        return width2 / (d * d * max(grazing * grazing, 0.1) * (width * 4.0 + 2.0));
+    }
+}
+
+// Part de la lumière ambiante réfléchie : approximation analytique de
+// l'intégrale de GGX (B. Karis, « Physically Based Shading on Mobile »).
+float3 ambientReflectance(float3 f0, float rough, float facing)
+{
+    float4 r = rough * float4(-1.0, -0.0275, -0.572, 0.022) + float4(1.0, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
+    float2 scale = float2(-1.04, 1.04) * a + r.zw;
+    return f0 * scale.x + scale.y;
+}
+
 // Lumières de la carte reçues par `world` : toutes celles dont la portée
 // touche la case du point, où que soit la caméra.
-float3 mapLights(float3 world, float3 normal)
+float3 mapLights<let MODE : int>(float3 world, float3 normal, float3 view, float rough)
 {
     lightSum = float3(0.0, 0.0, 0.0);
+    lightGloss = float3(0.0, 0.0, 0.0);
     float3 place = floor((world - frame.lightGrid.xyz) * frame.lightGrid.w);
     float3 size = frame.lightGridSize.xyz;
     if (any(place < 0.0) || any(place >= size))
@@ -310,7 +359,10 @@ float3 mapLights(float3 world, float3 normal)
             float2 uv = float2(dot(local, right), -dot(local, up.xyz)) * forward.w * 0.5 + 0.5;
             projected = projections.SampleLevel(projectionSampler, float3(uv, colorLayer.w - 1.0), 0.0).rgb;
         }
-        lightSum += received * cone * projected;
+        float3 arrived = received * cone * projected;
+        lightSum += arrived;
+        if (MODE >= REFLECT_MEDIUM)
+            lightGloss += arrived * glossLobe<MODE>(normal, view, direction, rough);
     }
     return lightSum;
 }
@@ -330,8 +382,7 @@ float3 reliefNormal(VertexOutput input, float3 surface)
     return normalize(tangent * slope.x + bitangent * slope.y + surface * max(up, 0.05));
 }
 
-[shader("fragment")]
-float4 fragmentMain(VertexOutput input) : SV_Target
+float4 shade<let MODE : int>(VertexOutput input)
 {
     float3 surface = normalize(input.normal);
     float3 normal = surface;
@@ -360,10 +411,60 @@ float4 fragmentMain(VertexOutput input) : SV_Target
         float3 other = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.second) - 1.0)).rgb;
         albedo = lerp(other, albedo, saturate(input.weight));
     }
-    float3 light = frame.lightColor.rgb * diffuse + ambient;
-    if (frame.lightGridSize.w > 0.5)
-        light += mapLights(input.world, normal);
-    float3 lit = input.color * albedo * light;
+    float3 lit;
+    if (MODE == REFLECT_OFF)
+    {
+        float3 light = frame.lightColor.rgb * diffuse + ambient;
+        if (frame.lightGridSize.w > 0.5)
+            light += mapLights<MODE>(input.world, normal, normal, 1.0);
+        lit = input.color * albedo * light;
+    }
+    else
+    {
+        float3 own = input.color * albedo;
+        // Sans texture de surface : mate, sans reflet.
+        float shiny = 0.0;
+        float metal = 0.0;
+        float reflectance = 0.0;
+        float rough = 1.0;
+        if (input.shading.z > 0.5)
+        {
+            float2 surfaceTexel = surfaces.Sample(reliefSampler, float3(input.uv, round(input.shading.z) - 1.0)).rg;
+            shiny = 1.0;
+            // 0,5 : 4 % de réflectance (plastique, peinture) ; au-delà : métal.
+            reflectance = 0.08 * min(surfaceTexel.r, 0.5);
+            metal = saturate(surfaceTexel.r * 2.0 - 1.0);
+            rough = clamp(1.0 - surfaceTexel.g, 0.12, 1.0);
+        }
+        float3 view = normalize(frame.eye.xyz - input.world);
+        float3 f0 = lerp(float3(reflectance, reflectance, reflectance), own, metal);
+        // Un métal n'a pas de couleur diffuse, seulement des reflets teintés.
+        float3 matte = own * (1.0 - metal);
+        float3 sun = frame.lightColor.rgb * diffuse;
+        float3 gloss = float3(0.0, 0.0, 0.0);
+        if (diffuse > 0.0)
+            gloss = sun * glossLobe<MODE>(normal, view, frame.lightDirection.xyz, rough);
+        lit = matte * (sun + ambient);
+        if (frame.lightGridSize.w > 0.5)
+        {
+            float3 lamps = mapLights<MODE>(input.world, normal, view, rough);
+            // Niveau simple : les lampes n'ont pas de reflet, un métal garde
+            // alors leur part diffuse pour ne pas rester noir à côté d'elles.
+            if (MODE == REFLECT_SIMPLE)
+                lit += own * lamps;
+            else
+            {
+                lit += matte * lamps;
+                gloss += lightGloss;
+            }
+        }
+        // Reflet du ciel et du sol : l'ambiance dans la direction réfléchie,
+        // d'autant plus étalée que la surface est rugueuse.
+        float3 mirrored = reflect(-view, normal);
+        float up = lerp(mirrored.y, normal.y, rough) * 0.5 + 0.5;
+        float around = frame.lightColor.w * lerp(0.4, 1.0, up) * occlusion;
+        lit += shiny * (f0 * gloss + ambientReflectance(f0, rough, saturate(dot(normal, view))) * around);
+    }
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;
     // les surfaces opaques l'ignorent.
     // Vitre : opacité de la table ; décalque découpé : opaque là où il
@@ -376,4 +477,28 @@ float4 fragmentMain(VertexOutput input) : SV_Target
     float alpha = input.opacity > 0.0 ? input.opacity : (input.cutoff > 0.0 ? texel.a : saturate(input.weight));
     // Alpha prémultiplié (mélange des couches superposées et des vitres).
     return float4(lit * alpha, alpha);
+}
+
+[shader("fragment")]
+float4 fragmentMain(VertexOutput input) : SV_Target
+{
+    return shade<REFLECT_OFF>(input);
+}
+
+[shader("fragment")]
+float4 fragmentSimple(VertexOutput input) : SV_Target
+{
+    return shade<REFLECT_SIMPLE>(input);
+}
+
+[shader("fragment")]
+float4 fragmentMedium(VertexOutput input) : SV_Target
+{
+    return shade<REFLECT_MEDIUM>(input);
+}
+
+[shader("fragment")]
+float4 fragmentBlinn(VertexOutput input) : SV_Target
+{
+    return shade<REFLECT_BLINN>(input);
 }

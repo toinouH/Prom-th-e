@@ -93,6 +93,42 @@ shadows = "off"
 relief = true
 
 [[path]]
+name = "bas-reflets"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.67
+antialiasing = true
+lighting = "low"
+shadows = "off"
+relief = false
+reflections = "simple"
+
+[[path]]
+name = "bas-reflets-moyens"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.67
+antialiasing = true
+lighting = "low"
+shadows = "off"
+relief = false
+reflections = "medium"
+
+[[path]]
+name = "bas-reflets-blinn"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+render_scale = 0.67
+antialiasing = true
+lighting = "low"
+shadows = "off"
+relief = false
+reflections = "blinn"
+
+[[path]]
 name = "moyen"
 points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
 speed = 14.0

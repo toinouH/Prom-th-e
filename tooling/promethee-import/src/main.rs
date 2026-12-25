@@ -274,6 +274,12 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
             report.relief_materials
         );
     }
+    if report.shiny_materials > 0 {
+        println!(
+            "  reflets : {} matériau(x) avec texture de surface (BC1)",
+            report.shiny_materials
+        );
+    }
     if report.placements == 0 {
         return Err("aucun placement exploitable dans la carte".to_owned());
     }
@@ -285,6 +291,21 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
         collision.depth()
     );
     Ok((glb, collision.to_bytes()))
+}
+
+/// Texture `relative` d'un matériau, si elle existe et a le format `format` :
+/// son chemin et ses octets.
+fn read_as(
+    base: &std::path::Path,
+    material: &str,
+    relative: Option<&str>,
+    format: client_assets::texture::Format,
+) -> Option<(String, Vec<u8>)> {
+    let path = locate(base, material, relative?)?;
+    let bytes = std::fs::read(base.join(&path)).ok()?;
+    client_assets::texture::TextureData::from_dds(&bytes)
+        .is_ok_and(|texture| texture.format == format)
+        .then_some((path, bytes))
 }
 
 /// Résout `relative`, écrit dans le fichier `from` (chemins relatifs à
@@ -560,19 +581,20 @@ fn read_materials<'a>(
                             .insert(material_path.clone(), (occlusion, uv_set));
                     }
                 }
-                // Normales : BC5 seulement, les autres formats du rôle sont
-                // des remplissages.
-                if let Some(relative) = material.normals()
-                    && let Some(normals) = locate(base, &material_path, relative)
+                // Normales (BC5) et surface (BC1 linéaire) : les autres
+                // formats de ces rôles sont des remplissages.
+                use client_assets::texture::Format;
+                if let Some((path, bytes)) =
+                    read_as(base, &material_path, material.normals(), Format::Bc5)
                 {
-                    let loaded = std::fs::read(base.join(&normals)).ok().filter(|bytes| {
-                        client_assets::texture::TextureData::from_dds(bytes)
-                            .is_ok_and(|t| t.format == client_assets::texture::Format::Bc5)
-                    });
-                    if let Some(bytes) = loaded {
-                        assets.textures.insert(normals.clone(), bytes);
-                        assets.normals.insert(material_path.clone(), normals);
-                    }
+                    assets.textures.insert(path.clone(), bytes);
+                    assets.normals.insert(material_path.clone(), path);
+                }
+                if let Some((path, bytes)) =
+                    read_as(base, &material_path, material.surface(), Format::Bc1)
+                {
+                    assets.textures.insert(path.clone(), bytes);
+                    assets.surfaces.insert(material_path.clone(), path);
                 }
                 assets.base_colors.insert(material_path, texture);
             }

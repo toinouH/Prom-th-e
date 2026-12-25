@@ -7,7 +7,7 @@
 # Réglages d'ensemble : "low" (petite puce graphique, comme l'Intel HD 4400),
 # "medium", "high", ou "custom" : render_scale, antialiasing, relief, lighting
 # et shadows ci-dessous, un par un. Les trois premiers remplacent ces cinq
-# réglages. L'option --quality passe avant.
+# réglages ; "low" coupe aussi reflections. L'option --quality passe avant.
 quality = "custom"
 
 # Résolution de rendu, en fraction de celle de la fenêtre (de 0.25 à 1.0).
@@ -37,6 +37,12 @@ ambient_occlusion = true
 # Relief des surfaces (rainures, vis, panneaux), si la carte importée en a.
 # Touche N.
 relief = true
+
+# Reflets des surfaces brillantes et métalliques, si la carte importée en a les
+# textures : "off", "simple" (soleil, ciel et sol) ou "medium" (+ les lumières
+# de la carte). "blinn" : comme "medium" avec une formule plus ancienne, pour
+# comparer. Touche B. En essai : coupés par défaut.
+reflections = "off"
 
 # Éclairage : "low" (soleil et ambiance), "medium" (+ les lumières
 # ponctuelles de la carte), "high" (+ les lumières projetées et leurs

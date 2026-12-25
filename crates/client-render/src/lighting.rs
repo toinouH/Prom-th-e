@@ -90,6 +90,42 @@ impl MapLight {
     }
 }
 
+/// Reflets des surfaces brillantes et métalliques (textures de surface). Le
+/// coût monte à chaque niveau ; à `Off`, les textures ne sont pas envoyées.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Reflections {
+    #[default]
+    Off,
+    /// Soleil, ciel et sol.
+    Simple,
+    /// + les lumières de la carte.
+    Medium,
+    /// `Medium` avec la formule de Blinn-Phong au lieu de GGX : pour comparer
+    /// leur coût et leur aspect.
+    Blinn,
+}
+
+impl Reflections {
+    /// Niveau suivant, en boucle (sans la variante de comparaison).
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Simple,
+            Self::Simple => Self::Medium,
+            Self::Medium | Self::Blinn => Self::Off,
+        }
+    }
+
+    /// Point d'entrée de `model.slang`.
+    pub(crate) fn entry_point(self) -> &'static str {
+        match self {
+            Self::Off => "fragmentMain",
+            Self::Simple => "fragmentSimple",
+            Self::Medium => "fragmentMedium",
+            Self::Blinn => "fragmentBlinn",
+        }
+    }
+}
+
 /// Niveau d'éclairage, comme dans les options du jeu. Les niveaux du jeu ne
 /// sont pas documentés : ceux-ci sont propres à Prométhée.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -211,6 +247,7 @@ pub struct Lighting {
     pub occlusion: bool,
     /// Relief des surfaces (textures de normales).
     pub relief: bool,
+    pub reflections: Reflections,
     pub level: LightingLevel,
     /// Facteur appliqué à couleur × intensité des lumières de la carte
     /// (unités du jeu inconnues). Choisi à l'œil.
@@ -226,6 +263,7 @@ impl Default for Lighting {
         Self {
             occlusion: true,
             relief: true,
+            reflections: Reflections::Off,
             level: LightingLevel::default(),
             light_scale: 1.0,
             sun: None,

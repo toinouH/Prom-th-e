@@ -519,6 +519,8 @@ pub struct MapReport {
     pub occluded_materials: usize,
     /// Matériaux avec une texture de normales.
     pub relief_materials: usize,
+    /// Matériaux avec une texture de surface (métal et brillance).
+    pub shiny_materials: usize,
 }
 
 /// Ce qu'une carte référence, lu depuis l'export. Les chemins sont relatifs
@@ -555,6 +557,8 @@ pub struct MapAssets {
     pub occlusion: std::collections::HashMap<String, (String, u32)>,
     /// Matériau → chemin de sa texture de normales (BC5).
     pub normals: std::collections::HashMap<String, String>,
+    /// Matériau → chemin de sa texture de surface (BC1 linéaire).
+    pub surfaces: std::collections::HashMap<String, String>,
     /// GUID d'une texture de projection de lumière → chemin de la texture.
     pub projections: std::collections::HashMap<u64, String>,
     /// Textures DDS, par chemin (vérifiées).
@@ -639,6 +643,13 @@ impl<'a> MaterialWriter<'a> {
         {
             // BC5 : X et Y seulement, le lecteur reconstruit Z.
             material["normalTexture"] = json!({ "index": normals });
+        }
+        if texture.is_some()
+            && let Some(path) = assets.surfaces.get(path)
+            && let Some(surface) = self.embed(b, assets, path)
+        {
+            // Disposition du jeu, différente de `metallicRoughnessTexture`.
+            material["extras"]["owSurfaceTexture"] = json!(surface);
         }
         if let Some(layer) = layer {
             // Seconde couche : là où l'alpha des sommets tend vers 0.
@@ -832,6 +843,11 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
         .iter()
         .filter(|m| m["normalTexture"].is_object())
         .count();
+    report.shiny_materials = writer
+        .materials
+        .iter()
+        .filter(|m| m["extras"]["owSurfaceTexture"].is_number())
+        .count();
     report.textures = writer.images.len();
 
     let roots: Vec<usize> = (0..nodes.len()).collect();
@@ -932,6 +948,7 @@ mod map_tests {
             .into(),
             occlusion: Default::default(),
             normals: Default::default(),
+            surfaces: Default::default(),
             projections: Default::default(),
             textures: [(
                 "Textures/red.dds".to_owned(),
@@ -954,6 +971,13 @@ mod map_tests {
         assets.textures.insert(
             "Textures/ao.dds".into(),
             solid_dds(Format::Rgba8, 8, [128, 0, 0]),
+        );
+        assets
+            .surfaces
+            .insert("Materials/red.owmat".into(), "Textures/s.dds".into());
+        assets.textures.insert(
+            "Textures/s.dds".into(),
+            solid_dds(Format::Rgba8, 8, [128, 40, 40]),
         );
         assets
             .normals
@@ -999,6 +1023,9 @@ mod map_tests {
         assert_eq!(scene.textures[occlusion].level(0)[0], 128);
         assert!(scene.materials[0].occlusion_uv1, "second jeu d'UV");
         assert_eq!(report.relief_materials, 1);
+        assert_eq!(report.shiny_materials, 1);
+        let surface = scene.materials[0].surface.expect("surface");
+        assert_eq!(scene.textures[surface].level(0)[..2], [128, 40]);
         let normals = scene.materials[0].normals.expect("normales");
         assert_eq!(scene.textures[normals].level(0)[..2], [200, 100]);
         let tangent = scene.meshes[0].vertices[0].tangent;

@@ -19,17 +19,18 @@ use bevy::mesh::VertexBufferLayout;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_resource::{
-    AddressMode, BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
-    BindingResource, BindingType, BlendState, Buffer, BufferBinding, BufferBindingType,
-    BufferDescriptor, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState,
-    ColorWrites, CompareFunction, DepthBiasState, DepthStencilState, Extent3d, Face, FilterMode,
-    FragmentState, IndexFormat, LoadOp, MultisampleState, Operations, Origin3d, PipelineCache,
-    PrimitiveState, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TexelCopyBufferLayout,
-    TexelCopyTextureInfo, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexAttribute, VertexFormat, VertexState, VertexStepMode,
+    AddressMode, BindGroup, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBinding,
+    BufferBindingType, BufferDescriptor, BufferInitDescriptor, BufferUsages,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
+    DepthStencilState, Extent3d, Face, FilterMode, FragmentState, IndexFormat, LoadOp,
+    MultisampleState, Operations, Origin3d, PipelineCache, PrimitiveState,
+    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, SpecializedRenderPipeline,
+    SpecializedRenderPipelines, StoreOp, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, VertexAttribute,
+    VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{Msaa, ViewTarget};
@@ -40,7 +41,7 @@ use client_assets::texture::TextureData;
 use client_shaders::{MODEL, SHADOW, Stage, model, shadow};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
 
-use crate::lighting::{self, Lighting, MapLight};
+use crate::lighting::{self, Lighting, MapLight, Reflections};
 use crate::resolution::{self, Reduced, Resolution};
 use crate::textures::{self, TextureArrays};
 
@@ -53,11 +54,9 @@ const _: () = assert!(
         && model::occlusions::BINDING == model::base_colors::BINDING
         && model::occlusion_sampler::BINDING == model::base_color_sampler::BINDING
 );
-// Ceux de relief aussi.
+// Relief et surface : un groupe, un échantillonneur.
 const _: () = assert!(
-    model::reliefs::GROUP == 3
-        && model::reliefs::BINDING == model::base_colors::BINDING
-        && model::relief_sampler::BINDING == model::base_color_sampler::BINDING
+    model::reliefs::GROUP == 3 && model::relief_sampler::GROUP == 3 && model::surfaces::GROUP == 3
 );
 const _: () = assert!(
     model::projections::GROUP == 0
@@ -117,6 +116,9 @@ pub struct PartMaterial {
     /// Relief : normales (X, Y vers le haut de la texture ; Z reconstruit).
     /// Demande des tangentes (`Vertex::tangent`). Ignoré sans `base_color`.
     pub normals: Option<Arc<TextureData>>,
+    /// Surface : rouge = réflectance puis métal, vert = brillance (voir
+    /// `model.slang`). `None` : mate. Ignorée sans `base_color`.
+    pub surface: Option<Arc<TextureData>>,
 }
 
 /// Un modèle placé dans la scène.
@@ -315,11 +317,12 @@ struct ModelPipeline {
     occlusions: Option<TextureArrays>,
     /// Textures d'occlusion de la carte.
     fixed_occlusions: HashMap<usize, Arc<TextureData>>,
-    /// Textures de normales (groupe 3) ; vides quand le relief est coupé.
-    reliefs: Option<TextureArrays>,
-    fixed_reliefs: HashMap<usize, Arc<TextureData>>,
-    /// Réglage du relief appliqué à `fixed_reliefs`.
-    relief: bool,
+    /// Textures de normales et de surface (groupe 3).
+    reliefs: Detail,
+    surfaces: Detail,
+    detail_layout: BindGroupLayoutDescriptor,
+    /// Groupe 3 de chaque paire (tableau de relief, tableau de surface).
+    detail_groups: HashMap<(usize, usize), BindGroup>,
     /// Textures de projection des lumières de la carte.
     projections: Option<Projections>,
     /// Lumières de la carte rangées par cases, pour le shader.
@@ -516,13 +519,80 @@ struct ShadowZone {
     mobile_stale: std::sync::atomic::AtomicBool,
 }
 
+/// Textures facultatives d'un réglage (relief, surface) : rangées en tableaux
+/// seulement quand il est actif.
+#[derive(Default)]
+struct Detail {
+    arrays: Option<TextureArrays>,
+    /// Textures de la carte.
+    fixed: HashMap<usize, Arc<TextureData>>,
+    on: bool,
+}
+
+/// Texture d'un réglage dans un matériau.
+type Pick = fn(&PartMaterial) -> Option<&Arc<TextureData>>;
+
+impl Detail {
+    /// Range de nouveau les textures si l'ensemble a changé. Vrai alors.
+    fn update(
+        &mut self,
+        (device, queue): (&RenderDevice, &RenderQueue),
+        (layout, sampler): (&BindGroupLayout, &Sampler),
+        scene: &ModelScene,
+        fixed_changed: bool,
+        on: bool,
+        (name, pick): (&str, Pick),
+    ) -> bool {
+        let gather = |instances: &[ModelInstance], used: &mut HashMap<usize, Arc<TextureData>>| {
+            for material in instances
+                .iter()
+                .flat_map(|i| &i.materials)
+                .flat_map(|m| &**m)
+            {
+                if let Some(texture) = pick(material) {
+                    used.entry(textures::key(texture))
+                        .or_insert_with(|| texture.clone());
+                }
+            }
+        };
+        if fixed_changed || self.on != on {
+            self.on = on;
+            self.fixed.clear();
+            if on {
+                gather(&scene.fixed, &mut self.fixed);
+            }
+        }
+        let mut used = self.fixed.clone();
+        if on {
+            gather(&scene.instances, &mut used);
+        }
+        let mut signature: Vec<usize> = used.keys().copied().collect();
+        signature.sort_unstable();
+        if self
+            .arrays
+            .as_ref()
+            .is_some_and(|arrays| arrays.covers(&signature))
+        {
+            return false;
+        }
+        let used = used.into_values().collect();
+        let arrays = TextureArrays::build(device, queue, layout, sampler, used);
+        if !signature.is_empty() {
+            info!("{name} : {}", arrays.summary);
+        }
+        self.arrays = Some(arrays);
+        true
+    }
+}
+
 /// Un appel de dessin : une partie d'un maillage, ses instances, et les
 /// tableaux où elles lisent leurs textures de couleur et d'occlusion.
 struct Batch {
     overlay: bool,
     array: usize,
     occlusion: usize,
-    relief: usize,
+    /// Tableaux de relief et de surface.
+    detail: (usize, usize),
     mesh: usize,
     part: usize,
     instances: std::ops::Range<u32>,
@@ -539,8 +609,8 @@ struct GpuMesh {
 
 /// Taille d'une instance : une matrice 4×4 de `f32`, la couleur (rgb) et la
 /// couche de texture (a), les options (découpe, opacité, seconde couche,
-/// sortie), puis l'éclairage (couche d'occlusion, son jeu d'UV, couche de relief,
-/// 1 réservé).
+/// sortie), puis l'éclairage (couche d'occlusion, son jeu d'UV, couches de
+/// relief et de surface).
 const INSTANCE_SIZE: u64 = 112;
 /// Flottants par instance.
 const INSTANCE_FLOATS: usize = INSTANCE_SIZE as usize / 4;
@@ -555,6 +625,7 @@ struct ModelKey {
     samples: u32,
     /// Pipeline des couches superposées.
     overlay: bool,
+    reflections: Reflections,
 }
 
 /// Pipeline et profondeur propres à une vue.
@@ -564,8 +635,8 @@ struct ModelView {
     overlay: CachedRenderPipelineId,
     key: ModelKey,
     depth: TextureView,
-    /// Taille et échantillons de la cible de Bevy, et réglage appliqué.
-    full: (Extent3d, u32, Resolution),
+    /// Taille et échantillons de la cible de Bevy, et réglages appliqués.
+    full: (Extent3d, u32, Resolution, Reflections),
     /// Rendu plus petit que la cible, à agrandir.
     reduced: Option<Reduced>,
 }
@@ -667,6 +738,29 @@ fn init_model_pipeline(
             },
         ],
     );
+    let detail_texture = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let detail_layout = BindGroupLayoutDescriptor::new(
+        "model_details",
+        &[
+            detail_texture(model::reliefs::BINDING),
+            BindGroupLayoutEntry {
+                binding: model::relief_sampler::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                count: None,
+            },
+            detail_texture(model::surfaces::BINDING),
+        ],
+    );
     let uniform = device.create_buffer(&BufferDescriptor {
         label: Some("model_frame"),
         size: model::FrameParams::SIZE as u64,
@@ -690,9 +784,10 @@ fn init_model_pipeline(
         textures: None,
         occlusions: None,
         fixed_occlusions: HashMap::new(),
-        reliefs: None,
-        fixed_reliefs: HashMap::new(),
-        relief: false,
+        reliefs: Detail::default(),
+        surfaces: Detail::default(),
+        detail_layout,
+        detail_groups: HashMap::new(),
         projections: None,
         light_grid: None,
         shadow: shadow_target(&device, None, false),
@@ -745,7 +840,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
             .entry_point(Stage::Vertex)
             .expect("model.slang : point d'entrée vertex");
         let fragment = MODEL
-            .entry_point(Stage::Fragment)
+            .named(key.reflections.entry_point())
             .expect("model.slang : point d'entrée fragment");
         let attribute = |location: u32, offset: u64, format| VertexAttribute {
             format,
@@ -754,13 +849,12 @@ impl SpecializedRenderPipeline for ModelPipeline {
         };
         RenderPipelineDescriptor {
             label: Some("model".into()),
-            // Groupes 2 (occlusion) et 3 (relief) : même forme que le groupe
-            // 1 (couleur).
+            // Groupe 2 (occlusion) : même forme que le groupe 1 (couleur).
             layout: vec![
                 self.layout.clone(),
                 self.textures_layout.clone(),
                 self.textures_layout.clone(),
-                self.textures_layout.clone(),
+                self.detail_layout.clone(),
             ],
             vertex: VertexState {
                 shader: self.shader.clone(),
@@ -1136,10 +1230,10 @@ struct Entry {
     radius: f32,
 }
 
-/// Clé d'un lot : (passe, tableaux de couleur, d'occlusion et de relief,
-/// maillage, partie). Passes : 0 opaque, 1 couches superposées, décalques
+/// Clé d'un lot : (passe, tableaux de couleur et d'occlusion, de relief et de
+/// surface, maillage, partie). Passes : 0 opaque, 1 couches superposées, décalques
 /// et additifs, 2 translucides.
-type GroupKey = (u8, usize, usize, usize, usize, usize);
+type GroupKey = (u8, usize, usize, (usize, usize), usize, usize);
 
 /// Instances rangées par lot.
 #[derive(Default)]
@@ -1230,7 +1324,7 @@ impl Frustum {
 /// Range des instances par lot (voir [`Groups`]).
 fn group(
     instances: &[ModelInstance],
-    [arrays, occlusions, reliefs]: [&TextureArrays; 3],
+    [arrays, occlusions, reliefs, surfaces]: [&TextureArrays; 4],
     opacity: Option<f32>,
     groups: &mut Groups,
 ) {
@@ -1260,13 +1354,21 @@ fn group(
                 .map_or(occlusions.white, |texture| occlusions.slot(texture));
             record[24] = occlusion.layer as f32;
             record[25] = f32::from(material.is_some_and(|m| m.occlusion_uv1));
-            // Relief : couche + 1, ou 0 sans texture (rien n'est lu).
-            let relief = material
-                .filter(|m| m.base_color.is_some())
-                .and_then(|m| m.normals.as_ref())
-                .map(|texture| reliefs.slot(texture))
-                .filter(|slot| *slot != reliefs.white);
-            record[26] = relief.map_or(0.0, |slot| slot.layer as f32 + 1.0);
+            // Relief et surface : couche + 1, ou 0 sans texture (rien n'est lu).
+            let detail = |pick: Pick, arrays: &TextureArrays| {
+                material
+                    .filter(|m| m.base_color.is_some())
+                    .and_then(pick)
+                    .map(|texture| arrays.slot(texture))
+                    .filter(|slot| *slot != arrays.white)
+                    .map_or((0.0, arrays.white.array), |slot| {
+                        (slot.layer as f32 + 1.0, slot.array)
+                    })
+            };
+            let (relief_layer, relief_array) = detail(|m| m.normals.as_ref(), reliefs);
+            let (surface_layer, surface_array) = detail(|m| m.surface.as_ref(), surfaces);
+            record[26] = relief_layer;
+            record[27] = surface_layer;
             record[20] = if material.is_some_and(|m| m.cutout) {
                 CUTOFF
             } else {
@@ -1312,7 +1414,7 @@ fn group(
                 pass,
                 slot.array,
                 occlusion.array,
-                relief.unwrap_or(reliefs.white).array,
+                (relief_array, surface_array),
                 mesh_key(&instance.mesh),
                 part,
             );
@@ -1414,47 +1516,27 @@ fn upload_scene(
             }
         }
     };
-    let relieved = |instances: &mut dyn Iterator<Item = &ModelInstance>,
-                    used: &mut HashMap<usize, Arc<TextureData>>| {
-        for instance in instances {
-            for material in instance.materials.iter().flat_map(|m| m.iter()) {
-                if let Some(texture) = &material.normals {
-                    used.entry(textures::key(texture))
-                        .or_insert_with(|| texture.clone());
-                }
-            }
-        }
-    };
-    if fixed_changed || pipeline.relief != lighting.relief {
-        pipeline.relief = lighting.relief;
-        pipeline.fixed_reliefs.clear();
-        if lighting.relief {
-            relieved(&mut scene.fixed.iter(), &mut pipeline.fixed_reliefs);
-        }
-    }
-    let mut used_reliefs = pipeline.fixed_reliefs.clone();
-    if lighting.relief {
-        relieved(&mut scene.instances.iter(), &mut used_reliefs);
-    }
-    let mut relief_signature: Vec<usize> = used_reliefs.keys().copied().collect();
-    relief_signature.sort_unstable();
-    if pipeline
-        .reliefs
-        .as_ref()
-        .is_none_or(|arrays| !arrays.covers(&relief_signature))
-    {
-        let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
-        let arrays = TextureArrays::build(
-            device,
-            queue,
-            &layout,
-            &pipeline.sampler,
-            used_reliefs.into_values().collect(),
-        );
-        if !relief_signature.is_empty() {
-            info!("relief : {}", arrays.summary);
-        }
-        pipeline.reliefs = Some(arrays);
+    let layout = pipeline_cache.get_bind_group_layout(&pipeline.textures_layout);
+    let gpu = (device, queue);
+    let shared = (&layout, &pipeline.sampler);
+    let relief_changed = pipeline.reliefs.update(
+        gpu,
+        shared,
+        scene,
+        fixed_changed,
+        lighting.relief,
+        ("relief", |m| m.normals.as_ref()),
+    );
+    let surface_changed = pipeline.surfaces.update(
+        gpu,
+        shared,
+        scene,
+        fixed_changed,
+        lighting.reflections != Reflections::Off,
+        ("reflets", |m| m.surface.as_ref()),
+    );
+    if relief_changed || surface_changed {
+        pipeline.detail_groups.clear();
         pipeline.texture_generation += 1;
     }
     if fixed_changed {
@@ -1515,8 +1597,17 @@ fn upload_scene(
     }
     let arrays = pipeline.textures.as_ref().expect("tableaux de textures");
     let occlusions = pipeline.occlusions.as_ref().expect("tableaux d'occlusion");
-    let reliefs = pipeline.reliefs.as_ref().expect("tableaux de relief");
-    let arrays = [arrays, occlusions, reliefs];
+    let reliefs = pipeline
+        .reliefs
+        .arrays
+        .as_ref()
+        .expect("tableaux de relief");
+    let surfaces = pipeline
+        .surfaces
+        .arrays
+        .as_ref()
+        .expect("tableaux de surface");
+    let arrays = [arrays, occlusions, reliefs, surfaces];
 
     // Lots de la carte, rangés de nouveau seulement si nécessaire.
     if pipeline.fixed.as_ref().is_none_or(|cache| {
@@ -1570,12 +1661,12 @@ fn upload_scene(
                 next += 1;
             }
             if next > start {
-                let (pass, array, occlusion, relief, mesh, part) = key;
+                let (pass, array, occlusion, detail, mesh, part) = key;
                 batches.push(Batch {
                     overlay: pass > 0,
                     array,
                     occlusion,
-                    relief,
+                    detail,
                     mesh,
                     part,
                     instances: start..next,
@@ -1606,6 +1697,36 @@ fn upload_scene(
     });
     for (key, entry) in translucent {
         push(*key, &mut std::iter::once(entry), &mut bytes);
+    }
+    // Groupe 3 de chaque paire de tableaux rencontrée, créé une fois.
+    if let (Some(reliefs), Some(surfaces)) = (&pipeline.reliefs.arrays, &pipeline.surfaces.arrays) {
+        let layout = pipeline_cache.get_bind_group_layout(&pipeline.detail_layout);
+        for batch in &batches {
+            let (relief, surface) = batch.detail;
+            pipeline
+                .detail_groups
+                .entry(batch.detail)
+                .or_insert_with(|| {
+                    device.create_bind_group(
+                        "model_details",
+                        &layout,
+                        &[
+                            BindGroupEntry {
+                                binding: model::reliefs::BINDING,
+                                resource: BindingResource::TextureView(&reliefs.views[relief]),
+                            },
+                            BindGroupEntry {
+                                binding: model::relief_sampler::BINDING,
+                                resource: BindingResource::Sampler(&pipeline.sampler),
+                            },
+                            BindGroupEntry {
+                                binding: model::surfaces::BINDING,
+                                resource: BindingResource::TextureView(&surfaces.views[surface]),
+                            },
+                        ],
+                    )
+                });
+        }
     }
     pipeline.batches = batches;
 
@@ -1734,6 +1855,7 @@ fn prepare_model(
     ),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
+    let lighting = lighting.map(|l| *l).unwrap_or_default();
     if let Some((_, target, _, _)) = views.iter().next() {
         let size = target.main_texture().size();
         pipeline.aspect = size.width as f32 / size.height.max(1) as f32;
@@ -1748,7 +1870,7 @@ fn prepare_model(
         &camera,
         aspect,
         opacity.0,
-        &lighting.map(|l| *l).unwrap_or_default(),
+        &lighting,
     );
     if log.0 {
         let now = std::time::Instant::now();
@@ -1848,7 +1970,13 @@ fn prepare_model(
     }
 
     for (entity, target, msaa, current) in &views {
-        let full = (target.main_texture().size(), msaa.samples(), *resolution);
+        let reflections = lighting.reflections;
+        let full = (
+            target.main_texture().size(),
+            msaa.samples(),
+            *resolution,
+            reflections,
+        );
         let format = target.main_texture_format();
         if current.is_some_and(|view| view.key.format == format && view.full == full) {
             continue;
@@ -1871,6 +1999,7 @@ fn prepare_model(
             format,
             samples,
             overlay: false,
+            reflections,
         };
         let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
         let overlay = pipelines.specialize(
@@ -1919,12 +2048,11 @@ fn draw_model(
     mut ctx: RenderContext,
 ) {
     let (target, model_view) = view.into_inner();
-    let (Some(instances), Some(bind_group), Some(arrays), Some(occlusions), Some(reliefs)) = (
+    let (Some(instances), Some(bind_group), Some(arrays), Some(occlusions)) = (
         &pipeline.instances,
         &pipeline.bind_group,
         &pipeline.textures,
         &pipeline.occlusions,
-        &pipeline.reliefs,
     ) else {
         return;
     };
@@ -2086,7 +2214,7 @@ fn draw_model(
         });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-    let (mut bound_array, mut bound_occlusion, mut bound_relief) = (None, None, None);
+    let (mut bound_array, mut bound_occlusion, mut bound_detail) = (None, None, None);
     let (mut bound_mesh, mut overlays) = (None, false);
     for batch in &pipeline.batches {
         if batch.overlay && !overlays {
@@ -2105,7 +2233,7 @@ fn draw_model(
         let Some(occlusion) = occlusions.bind_groups.get(batch.occlusion) else {
             continue;
         };
-        let Some(relief) = reliefs.bind_groups.get(batch.relief) else {
+        let Some(detail) = pipeline.detail_groups.get(&batch.detail) else {
             continue;
         };
         if bound_array != Some(batch.array) {
@@ -2116,9 +2244,9 @@ fn draw_model(
             pass.set_bind_group(model::occlusions::GROUP, occlusion, &[]);
             bound_occlusion = Some(batch.occlusion);
         }
-        if bound_relief != Some(batch.relief) {
-            pass.set_bind_group(model::reliefs::GROUP, relief, &[]);
-            bound_relief = Some(batch.relief);
+        if bound_detail != Some(batch.detail) {
+            pass.set_bind_group(model::reliefs::GROUP, detail, &[]);
+            bound_detail = Some(batch.detail);
         }
         if bound_mesh != Some(batch.mesh) {
             pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));

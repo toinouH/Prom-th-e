@@ -18,6 +18,7 @@
 //! shadows = "off"           # facultatif
 //! ambient_occlusion = true  # facultatif
 //! relief = true             # facultatif
+//! reflections = "medium"    # facultatif
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 //! render_scale = 0.75       # facultatif
 //! antialiasing = false      # facultatif
@@ -50,7 +51,7 @@ use client_render::resolution::MIN_SCALE;
 use client_render::{Lighting, ModelCamera, Resolution, Sun};
 use serde::Deserialize;
 
-use crate::config::{LightingSetting, ShadowSetting};
+use crate::config::{LightingSetting, ReflectionSetting, ShadowSetting};
 use crate::sandbox::Input;
 use crate::sim::Game;
 
@@ -104,6 +105,7 @@ struct Settings {
     shadows: Option<ShadowSetting>,
     ambient_occlusion: Option<bool>,
     relief: Option<bool>,
+    reflections: Option<ReflectionSetting>,
     sun: Option<[f32; 2]>,
     render_scale: Option<f32>,
     antialiasing: Option<bool>,
@@ -123,6 +125,9 @@ impl Settings {
         }
         if let Some(relief) = self.relief {
             wanted.relief = relief;
+        }
+        if let Some(reflections) = self.reflections {
+            wanted.reflections = reflections.into();
         }
         if let Some(occlusion) = self.ambient_occlusion {
             wanted.occlusion = occlusion;

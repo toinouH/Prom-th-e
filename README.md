@@ -63,6 +63,7 @@ lighting = "high"         # facultatif, comme dans [graphics]
 shadows = "off"           # facultatif
 ambient_occlusion = true  # facultatif
 relief = true             # facultatif
+reflections = "medium"    # facultatif
 sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 render_scale = 0.75       # facultatif
 antialiasing = false      # facultatif

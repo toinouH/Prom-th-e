@@ -31,6 +31,11 @@ pub const OCCLUSION_ROLES: [u32; 2] = [0xC6D1_7199, 0xE032_34D0];
 /// Z reconstruit) : shaders principaux, puis shader 0x22.
 pub const NORMAL_ROLES: [u32; 2] = [0x1696_15AA, 0x2185_68E4];
 
+/// Rôles des textures de surface (BC1 linéaire, nom inconnu) : shaders
+/// principaux, puis shader 0x22. Rouge : réflectance jusqu'à 0,5, puis métal ;
+/// vert : brillance. Voir FORMATS.md pour ce qui le montre.
+pub const SURFACE_ROLES: [u32; 2] = [0x20AF_06CE, 0xB96F_B351];
+
 /// Jeu d'UV que lit une texture d'occlusion : le second pour « baseao »
 /// (repli sur le premier s'il manque), le premier pour « ao ».
 ///
@@ -358,7 +363,17 @@ impl Material {
     /// Texture de normales : premier rôle de [`NORMAL_ROLES`] présent. Le
     /// format n'est pas vérifié ici.
     pub fn normals(&self) -> Option<&str> {
-        NORMAL_ROLES.iter().find_map(|wanted| {
+        self.first_of(&NORMAL_ROLES)
+    }
+
+    /// Texture de surface : premier rôle de [`SURFACE_ROLES`] présent. Le
+    /// format n'est pas vérifié ici.
+    pub fn surface(&self) -> Option<&str> {
+        self.first_of(&SURFACE_ROLES)
+    }
+
+    fn first_of(&self, roles: &[u32]) -> Option<&str> {
+        roles.iter().find_map(|wanted| {
             self.textures
                 .iter()
                 .find(|(_, role)| role == wanted)
@@ -536,13 +551,15 @@ mod tests {
             &[
                 ("../Textures/normal.dds", 0x1696_15AA),
                 ("../Textures/color.dds", ROLE_BASE_COLOR),
+                ("../Textures/surface.dds", 0x20AF_06CE),
             ],
         );
         let Owmat::Material(material) = read(&data).unwrap() else {
             panic!("matériau attendu");
         };
         assert_eq!(material.shader, 0x21);
-        assert_eq!(material.textures.len(), 2);
+        assert_eq!(material.textures.len(), 3);
+        assert_eq!(material.surface(), Some("../Textures/surface.dds"));
         assert_eq!(
             material.base_color(&ColorRoles::builtin()),
             Some("../Textures/color.dds")

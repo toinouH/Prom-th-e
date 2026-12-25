@@ -153,6 +153,8 @@ pub struct Graphics {
     pub ambient_occlusion: bool,
     /// Relief des surfaces (textures de normales).
     pub relief: bool,
+    /// Reflets des surfaces brillantes et métalliques.
+    pub reflections: ReflectionSetting,
     /// Niveau d'éclairage.
     pub lighting: LightingSetting,
     /// Qualité des ombres du soleil.
@@ -175,6 +177,7 @@ impl Default for Graphics {
             backend: "auto".to_owned(),
             ambient_occlusion: true,
             relief: true,
+            reflections: ReflectionSetting::Off,
             lighting: LightingSetting::Medium,
             shadows: ShadowSetting::Medium,
             light_scale: 1.0,
@@ -232,6 +235,29 @@ pub enum ShadowSetting {
     High,
 }
 
+/// `reflections` : reflets (voir [`client_render::Reflections`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReflectionSetting {
+    #[default]
+    Off,
+    Simple,
+    Medium,
+    /// `medium` avec la formule de Blinn-Phong, pour comparer.
+    Blinn,
+}
+
+impl From<ReflectionSetting> for client_render::Reflections {
+    fn from(setting: ReflectionSetting) -> Self {
+        match setting {
+            ReflectionSetting::Off => Self::Off,
+            ReflectionSetting::Simple => Self::Simple,
+            ReflectionSetting::Medium => Self::Medium,
+            ReflectionSetting::Blinn => Self::Blinn,
+        }
+    }
+}
+
 impl From<LightingSetting> for client_render::LightingLevel {
     fn from(setting: LightingSetting) -> Self {
         match setting {
@@ -268,6 +294,9 @@ impl Graphics {
             QualitySetting::High => (1.0, true, LightingSetting::High, ShadowSetting::High),
         };
         self.relief = self.quality != QualitySetting::Low;
+        if self.quality == QualitySetting::Low {
+            self.reflections = ReflectionSetting::Off;
+        }
         self.render_scale = scale;
         self.antialiasing = antialiasing;
         self.lighting = lighting;
@@ -288,6 +317,7 @@ impl Graphics {
         client_render::Lighting {
             occlusion: self.ambient_occlusion,
             relief: self.relief,
+            reflections: self.reflections.into(),
             level: self.lighting.into(),
             light_scale: if self.light_scale.is_finite() {
                 self.light_scale.clamp(0.0, 100.0)
@@ -389,13 +419,14 @@ mod tests {
     #[test]
     fn quality_replaces_costly_settings_only() {
         let mut graphics = Config::parse(
-            "[graphics]\nquality = \"low\"\nshadows = \"high\"\nlight_scale = 2.0\nmax_fps = 30\n",
+            "[graphics]\nquality = \"low\"\nshadows = \"high\"\nreflections = \"medium\"\nlight_scale = 2.0\nmax_fps = 30\n",
         )
         .unwrap()
         .graphics;
         graphics.apply_quality();
         assert_eq!(graphics.shadows, ShadowSetting::Off);
         assert!(!graphics.relief);
+        assert_eq!(graphics.reflections, ReflectionSetting::Off);
         assert!(graphics.render_scale < 1.0 && graphics.antialiasing);
         assert_eq!((graphics.light_scale, graphics.max_fps), (2.0, 30));
 

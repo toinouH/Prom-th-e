@@ -297,6 +297,7 @@ impl MapScene {
                     occlusion: material.occlusion.and_then(|t| textures.get(t)).cloned(),
                     occlusion_uv1: material.occlusion_uv1,
                     normals: material.normals.and_then(|t| textures.get(t)).cloned(),
+                    surface: material.surface.and_then(|t| textures.get(t)).cloned(),
                 },
                 None => PartMaterial {
                     color: [0.8; 3],
@@ -310,6 +311,7 @@ impl MapScene {
                     occlusion: None,
                     occlusion_uv1: false,
                     normals: None,
+                    surface: None,
                 },
             };
         // Matériaux à deux couches : les deux couleurs rendues compatibles
@@ -463,6 +465,7 @@ impl HeroModel {
                     occlusion: None,
                     occlusion_uv1: false,
                     normals: None,
+                    surface: None,
                 })
                 .collect()
         });
@@ -931,6 +934,7 @@ mod pick_tests {
                 occlusion: None,
                 occlusion_uv1: false,
                 normals: None,
+                surface: None,
             }],
             instances: vec![
                 (0, Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0))),

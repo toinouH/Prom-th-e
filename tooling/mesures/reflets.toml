@@ -1,0 +1,176 @@
+# Mêmes vues et même trajet à chaque niveau de reflets ; "blinn" compare la
+# formule de Blinn-Phong à celle de "medium" (GGX).
+out = "captures/reflets"
+map = "practice-range"
+
+[[view]]
+name = "pilier-off"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+reflections = "off"
+
+[[view]]
+name = "pilier-simple"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+reflections = "simple"
+
+[[view]]
+name = "pilier-medium"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+reflections = "medium"
+
+[[view]]
+name = "pilier-blinn"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+reflections = "blinn"
+
+[[view]]
+name = "mur-off"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+reflections = "off"
+
+[[view]]
+name = "mur-simple"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+reflections = "simple"
+
+[[view]]
+name = "mur-medium"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+reflections = "medium"
+
+[[view]]
+name = "mur-blinn"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+reflections = "blinn"
+
+[[view]]
+name = "pad-off"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+reflections = "off"
+
+[[view]]
+name = "pad-simple"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+reflections = "simple"
+
+[[view]]
+name = "pad-medium"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+reflections = "medium"
+
+[[view]]
+name = "pad-blinn"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+reflections = "blinn"
+
+[[view]]
+name = "plot-off"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+reflections = "off"
+
+[[view]]
+name = "plot-simple"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+reflections = "simple"
+
+[[view]]
+name = "plot-medium"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+reflections = "medium"
+
+[[view]]
+name = "plot-blinn"
+eye = [77.0, -0.1, 12.6]
+target = [81.0, -1.9, 15.0]
+reflections = "blinn"
+
+[[view]]
+name = "ouest-off"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+reflections = "off"
+
+[[view]]
+name = "ouest-simple"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+reflections = "simple"
+
+[[view]]
+name = "ouest-medium"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+reflections = "medium"
+
+[[view]]
+name = "ouest-blinn"
+eye = [45, 6, 20]
+target = [25, 0, 12]
+reflections = "blinn"
+
+[[view]]
+name = "trepied-off"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]
+reflections = "off"
+
+[[view]]
+name = "trepied-simple"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]
+reflections = "simple"
+
+[[view]]
+name = "trepied-medium"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]
+reflections = "medium"
+
+[[view]]
+name = "trepied-blinn"
+eye = [70.0, 6.0, 22.0]
+target = [62.0, 0.0, 34.0]
+reflections = "blinn"
+
+[[path]]
+name = "off"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+reflections = "off"
+
+[[path]]
+name = "simple"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+reflections = "simple"
+
+[[path]]
+name = "medium"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+reflections = "medium"
+
+[[path]]
+name = "blinn"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+reflections = "blinn"

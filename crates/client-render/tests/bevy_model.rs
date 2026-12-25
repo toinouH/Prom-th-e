@@ -24,7 +24,7 @@ use client_assets::model::{MeshPart, ModelMesh, Vertex, load_glb};
 use client_assets::texture::{Format, TextureData, testing::solid_dds};
 use client_render::{
     Lighting, LightingLevel, MapLight, ModelCamera, ModelInstance, ModelScene, PartMaterial,
-    PrometheeRenderPlugin, Resolution, ShadowQuality, Sun,
+    PrometheeRenderPlugin, Reflections, Resolution, ShadowQuality, Sun,
 };
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
@@ -360,6 +360,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
                     occlusion: None,
                     occlusion_uv1: false,
                     normals: None,
+                    surface: None,
                 }])),
             })
             .collect(),
@@ -426,6 +427,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }]))
     };
     let solid = Arc::new(textured_quad());
@@ -497,6 +499,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }]))
     };
     let quad = Arc::new(textured_quad());
@@ -576,6 +579,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }])),
     };
     // Les deux autres textures sont dans la scène (même tableau) mais
@@ -638,6 +642,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -701,6 +706,7 @@ fn bevy_pass_blends_glass_and_adds_glows() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }]))
     };
     let at = |x: f32, z: f32, scale: f32| {
@@ -786,6 +792,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
                 occlusion: None,
                 occlusion_uv1: false,
                 normals: None,
+                surface: None,
             }])),
         }],
         ..ModelScene::default()
@@ -848,6 +855,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }])),
     };
     let scene = ModelScene {
@@ -931,6 +939,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }])),
     };
     let scene = ModelScene {
@@ -1005,6 +1014,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
             occlusion: None,
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }])),
     };
     let scene = ModelScene {
@@ -1070,6 +1080,7 @@ fn floor(
             }),
             occlusion_uv1: false,
             normals: None,
+            surface: None,
         }])),
     }
 }
@@ -1282,6 +1293,74 @@ fn bevy_pass_tilts_surfaces_with_normal_textures() {
             }
         }
     }
+}
+
+/// Reflets : une surface lisse renvoie le soleil vers l'œil placé dans l'axe
+/// du reflet, une mate non ; coupés, les deux sont pareilles. Le reflet d'une
+/// lampe n'apparaît qu'au niveau moyen, avec les deux formules.
+#[test]
+fn bevy_pass_reflects_the_sun_and_the_lamps() {
+    let mesh = Arc::new(textured_quad());
+    let shiny = |x: f32, rgb: Option<[u8; 3]>| {
+        let mut instance = floor(&mesh, Vec3::new(x, 0.0, 0.0), 2.5, 0.05, None);
+        let mut material = instance.materials.as_ref().unwrap()[0].clone();
+        material.surface = rgb
+            .map(|rgb| Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8, 8, rgb)).unwrap()));
+        instance.materials = Some(Arc::from([material]));
+        instance
+    };
+    let shot = |reflections: Reflections, elevation: f32, lamp: bool| {
+        let light = MapLight {
+            // Sur le trajet du reflet entre le carré de gauche et l'œil.
+            position: Vec3::new(-1.97, 2.5, 0.0),
+            rotation: Quat::IDENTITY,
+            radiance: [3.0; 3],
+            cone: None,
+            projected: false,
+            projection: None,
+        };
+        let scene = ModelScene {
+            // Plastique : lisse à gauche, rugueux à droite.
+            instances: vec![
+                shiny(-1.5, Some([128, 150, 0])),
+                shiny(1.5, Some([128, 0, 0])),
+            ],
+            lights: Arc::new(if lamp { vec![light] } else { Vec::new() }),
+            ..ModelScene::default()
+        };
+        let lighting = Lighting {
+            reflections,
+            sun: Some(Sun {
+                azimuth: 0.0,
+                elevation,
+            }),
+            ..Lighting::default()
+        };
+        let dump = format!("reflets-{reflections:?}-{elevation}-{lamp}");
+        let none = WgpuFeatures::empty();
+        let pixels = render_with(scene, camera_above(8.0), &dump, none, lighting)?;
+        let at = |x: f32| luminance(pixel(&pixels, column(x, 8.0), SIZE / 2));
+        Some((at(-1.5), at(1.5)))
+    };
+    // Soleil au zénith, comme l'œil : reflet vers la caméra.
+    let Some((left, right)) = shot(Reflections::Off, 87.0, false) else {
+        return;
+    };
+    assert_eq!(left, right, "coupés : la brillance ne change rien");
+    let none = shot(Reflections::Off, -90.0, true).unwrap();
+    for level in [Reflections::Simple, Reflections::Medium, Reflections::Blinn] {
+        let (left, right) = shot(level, 87.0, false).unwrap();
+        assert!(left > right + 15, "soleil, {level:?} : {left} / {right}");
+        // Soleil sous l'horizon : seule la lampe éclaire.
+        let (with, _) = shot(level, -90.0, true).unwrap();
+        let (without, _) = shot(level, -90.0, false).unwrap();
+        eprintln!("{level:?} : lampe {with}, sans {without}, coupés {none:?}");
+    }
+    let simple = shot(Reflections::Simple, -90.0, true).unwrap().0;
+    let medium = shot(Reflections::Medium, -90.0, true).unwrap().0;
+    let blinn = shot(Reflections::Blinn, -90.0, true).unwrap().0;
+    assert!(medium > simple + 10, "lampe : {simple} / {medium}");
+    assert!(blinn > simple + 10, "lampe, Blinn : {simple} / {blinn}");
 }
 
 /// Lumière de la carte : rouge, au-dessus de la gauche d'un grand sol ;

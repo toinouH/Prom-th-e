@@ -19,7 +19,7 @@ use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntry, BindGroupLayout, BindingResource, Extent3d, FilterMode,
     MipmapFilterMode, Origin3d, Sampler, SamplerDescriptor, TexelCopyBufferLayout,
     TexelCopyTextureInfo, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat,
-    TextureUsages, TextureViewDescriptor, TextureViewDimension, WgpuFeatures,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, WgpuFeatures,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use client_assets::texture::{Format, TextureData};
@@ -47,6 +47,8 @@ pub(crate) struct TextureArrays {
     /// Couche blanche, pour les parties sans texture.
     pub white: Slot,
     pub bind_groups: Vec<BindGroup>,
+    /// Vue de chaque tableau, pour les groupes qui en lient plusieurs.
+    pub views: Vec<TextureView>,
     /// Pour le journal : tableaux, couches, octets, décompression.
     pub summary: String,
 }
@@ -130,6 +132,7 @@ impl TextureArrays {
 
         let mut slots = HashMap::new();
         let mut bind_groups = Vec::new();
+        let mut views = Vec::new();
         let mut bytes = 0usize;
         for ((format, width, height, mips), members) in categories {
             for chunk in members.chunks(max_layers) {
@@ -211,6 +214,7 @@ impl TextureArrays {
                         },
                     ],
                 ));
+                views.push(view);
             }
         }
         let white_slot = slots[&key(&white)];
@@ -238,6 +242,7 @@ impl TextureArrays {
             slots,
             white: white_slot,
             bind_groups,
+            views,
             summary,
         }
     }
