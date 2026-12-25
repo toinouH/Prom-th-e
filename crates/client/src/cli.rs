@@ -45,8 +45,8 @@ des réglages, ZQSD / WASD pour se déplacer, espace pour sauter, souris pour re
 Réglages en jeu (écrits dans le journal) : F1 inspecte la visée, F2 / F3 avancée
 des décalques, F4 / F5 opacité des vitres, F6 occlusion ambiante, F7 niveau
 d'éclairage, F8 / F9 intensité des lumières de la carte, F10 ombres, F11 résolution
-de rendu, F12 lissage des bords, N relief des surfaces, B reflets,
-[ et ] tournent le soleil (Maj : hauteur).";
+de rendu, F12 lissage des bords, N relief des surfaces, B reflets, G ombre
+des toits, [ et ] tournent le soleil (Maj : hauteur).";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {

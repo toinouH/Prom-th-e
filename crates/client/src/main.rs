@@ -18,6 +18,8 @@ mod frame_limit;
 mod menu;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
+#[cfg(not(target_arch = "wasm32"))]
+mod probes;
 mod sandbox;
 mod settings;
 mod sim;
@@ -212,6 +214,8 @@ fn main() {
             app.insert_resource(viewer::PreviewHero(hero));
         }
         app.add_plugins(sandbox::SandboxPlugin);
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_plugins(probes::ProbesPlugin);
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(plan) = captures {

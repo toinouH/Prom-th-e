@@ -24,7 +24,7 @@ use client_assets::model::{MeshPart, ModelMesh, Vertex, load_glb};
 use client_assets::texture::{Format, TextureData, testing::solid_dds};
 use client_render::{
     Lighting, LightingLevel, MapLight, ModelCamera, ModelInstance, ModelScene, PartMaterial,
-    PrometheeRenderPlugin, Reflections, Resolution, ShadowQuality, Sun,
+    PrometheeRenderPlugin, Reflections, Resolution, ShadowQuality, SkyGrid, SkyProbes, Sun,
 };
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
@@ -151,6 +151,7 @@ fn render_switching(
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(lighting)
     .insert_resource(resolution)
+    .insert_resource(half_open_sky())
     .insert_resource(captured.clone())
     .add_systems(Startup, setup);
     let mut wanted = Some((scene, camera));
@@ -1172,6 +1173,68 @@ fn bevy_pass_darkens_the_ambient_with_occlusion() {
         luminance(left).abs_diff(luminance(right)) <= 6,
         "occlusion désactivée : {left:?} / {right:?}"
     );
+}
+
+/// Sondes de ciel de tous les rendus de ce fichier : ciel caché à gauche
+/// (x < 0), dégagé à droite. Sans effet si `Lighting::sky` est faux.
+fn half_open_sky() -> SkyProbes {
+    let size = UVec3::new(10, 6, 10);
+    let values = (0..size.element_product()).map(|i| match i % size.x {
+        0..5 => Vec4::ZERO,
+        _ => Vec4::new(0.0, 0.5, 0.0, 1.0),
+    });
+    // Décalage de carte non nul : à compenser par le shader.
+    let origin = Vec3::new(-9.0, -8.0, -9.0);
+    SkyProbes {
+        grid: Some(Arc::new(SkyGrid::new(origin, 2.0, size, values))),
+        offset: 3.0,
+    }
+}
+
+/// Sondes de ciel : l'ambiance baisse là où le ciel est caché, et ne change
+/// pas là où il est dégagé ; de même pour les reflets du ciel.
+#[test]
+fn bevy_pass_darkens_the_ambient_without_sky() {
+    let mesh = Arc::new(textured_quad());
+    for reflections in [Reflections::Off, Reflections::Medium] {
+        let shot = |sky: bool| {
+            let quad = |x: f32| {
+                let mut instance = floor(&mesh, Vec3::new(x, 0.0, 0.0), 2.5, 0.3, None);
+                let mut material = instance.materials.as_ref().unwrap()[0].clone();
+                material.surface = Some(Arc::new(
+                    TextureData::from_dds(&solid_dds(Format::Rgba8, 8, [255, 200, 0])).unwrap(),
+                ));
+                instance.materials = Some(Arc::from([material]));
+                instance
+            };
+            let scene = ModelScene {
+                instances: vec![quad(-2.2), quad(2.2)],
+                ..ModelScene::default()
+            };
+            let lighting = Lighting {
+                sky,
+                reflections,
+                ..Lighting::default()
+            };
+            let dump = format!("ciel-{sky}-{reflections:?}");
+            let none = WgpuFeatures::empty();
+            render_with(scene, camera_above(10.0), &dump, none, lighting)
+        };
+        let Some(with) = shot(true) else {
+            return;
+        };
+        let without = shot(false).expect("adaptateur");
+        let row = SIZE / 2;
+        let at = |image: &[[u8; 4]], x| luminance(pixel(image, column(x, 10.0), row));
+        let (left, right) = (at(&with, -2.2), at(&with, 2.2));
+        let (left_before, right_before) = (at(&without, -2.2), at(&without, 2.2));
+        eprintln!("{reflections:?} : {left_before} → {left} / {right_before} → {right}");
+        assert!(left + 20 < left_before, "{left_before} → {left}");
+        assert!(
+            right.abs_diff(right_before) <= 6,
+            "{right_before} → {right}"
+        );
+    }
 }
 
 /// Jeu d'UV de l'occlusion : une texture à moitié noire, lue dans sa moitié

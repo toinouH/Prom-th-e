@@ -18,6 +18,7 @@
 //! shadows = "off"           # facultatif
 //! ambient_occlusion = true  # facultatif
 //! relief = true             # facultatif
+//! sky_ambient = true        # facultatif
 //! reflections = "medium"    # facultatif
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 //! render_scale = 0.75       # facultatif
@@ -109,6 +110,7 @@ struct Settings {
     shadows: Option<ShadowSetting>,
     ambient_occlusion: Option<bool>,
     relief: Option<bool>,
+    sky_ambient: Option<bool>,
     reflections: Option<ReflectionSetting>,
     sun: Option<[f32; 2]>,
     render_scale: Option<f32>,
@@ -129,6 +131,9 @@ impl Settings {
         }
         if let Some(relief) = self.relief {
             wanted.relief = relief;
+        }
+        if let Some(sky) = self.sky_ambient {
+            wanted.sky = sky;
         }
         if let Some(reflections) = self.reflections {
             wanted.reflections = reflections.into();

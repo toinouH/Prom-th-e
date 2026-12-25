@@ -154,6 +154,8 @@ pub struct Graphics {
     pub ambient_occlusion: bool,
     /// Relief des surfaces (textures de normales).
     pub relief: bool,
+    /// Ambiance selon la part de ciel visible.
+    pub sky_ambient: bool,
     /// Reflets des surfaces brillantes et métalliques.
     pub reflections: ReflectionSetting,
     /// Niveau d'éclairage.
@@ -178,6 +180,7 @@ impl Default for Graphics {
             backend: "auto".to_owned(),
             ambient_occlusion: true,
             relief: true,
+            sky_ambient: false,
             reflections: ReflectionSetting::Off,
             lighting: LightingSetting::Medium,
             shadows: ShadowSetting::Medium,
@@ -318,6 +321,7 @@ impl Graphics {
         client_render::Lighting {
             occlusion: self.ambient_occlusion,
             relief: self.relief,
+            sky: self.sky_ambient,
             reflections: self.reflections.into(),
             level: self.lighting.into(),
             light_scale: if self.light_scale.is_finite() {

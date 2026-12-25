@@ -44,6 +44,11 @@ struct FrameParams
     // Nombre de cases (xyz) ; w = premier texel des cases dans `lightData`
     // (0 : pas de lumière).
     float4 lightGridSize;
+    // Sondes de ciel : première sonde (xyz), 1 / écart entre deux (w).
+    float4 skyGrid;
+    // Nombre de sondes (xyz) ; w = part de l'ambiance gardée sans ciel
+    // visible (1 : sondes ignorées).
+    float4 skyGridSize;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FrameParams> frame;
@@ -62,6 +67,10 @@ struct FrameParams
 // - par case, 1 texel : premier texel de sa liste, nombre de lumières ;
 // - les listes : 4 numéros de lumière par texel.
 [[vk::binding(5, 0)]] Texture2D<float4> lightData;
+
+// Sondes de ciel (voir `sky.rs`) : direction moyenne (xyz) et part (w) des
+// rayons libres vers le ciel.
+[[vk::binding(6, 0)]] Texture3D<float4> skyProbes;
 
 // Tableau de textures de couleur du lot (groupe 1).
 [[vk::binding(0, 1)]] Texture2DArray<float4> baseColors;
@@ -367,6 +376,27 @@ float3 mapLights<let MODE : int>(float3 world, float3 normal, float3 view, float
     return lightSum;
 }
 
+// Sonde de ciel au point `world`, un peu écartée de la surface pour ne pas
+// lire celles qui sont derrière. Hors de la grille : ciel dégagé.
+float4 skyOpen(float3 world, float3 surface)
+{
+    float4 clear = float4(0.0, 0.5, 0.0, 1.0);
+    if (frame.skyGridSize.w > 0.999)
+        return clear;
+    float3 place = (world - frame.skyGrid.xyz) * frame.skyGrid.w + surface * 0.5;
+    float3 margin = min(place, frame.skyGridSize.xyz - 1.0 - place);
+    float inside = saturate(min(margin.x, min(margin.y, margin.z)));
+    float4 probe = skyProbes.SampleLevel(projectionSampler, (place + 0.5) / frame.skyGridSize.xyz, 0.0);
+    return lerp(clear, float4(probe.xyz * 2.0 - 1.0, probe.w), inside);
+}
+
+// Part de l'ambiance reçue dans la direction `toward`.
+float skyShare(float4 open, float3 toward)
+{
+    float seen = saturate((open.w + dot(toward, open.xyz)) / (1.0 + 0.5 * toward.y));
+    return lerp(frame.skyGridSize.w, 1.0, seen);
+}
+
 // Normale creusée par la texture de relief : X le long de la tangente, Y le
 // long de la bitangente (haut de la texture), Z reconstruit.
 float3 reliefNormal(VertexOutput input, float3 surface)
@@ -396,7 +426,8 @@ float4 shade<let MODE : int>(VertexOutput input)
     float sky = normal.y * 0.5 + 0.5;
     float occlusion = occlusions.Sample(occlusionSampler, float3(input.occlusionUv, round(input.shading.x))).r;
     occlusion = lerp(1.0, occlusion, frame.settings.x);
-    float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky) * occlusion;
+    float4 open = skyOpen(input.world, surface);
+    float ambient = frame.lightColor.w * lerp(0.4, 1.0, sky) * occlusion * skyShare(open, normal);
     float4 texel = baseColors.Sample(baseColorSampler, float3(input.uv, round(input.layer)));
     // Décalques : mêlés à la surface par l'alpha de leur texture, comme
     // dans le jeu. Au loin, un trait plus fin qu'un pixel pâlit au lieu de
@@ -463,6 +494,7 @@ float4 shade<let MODE : int>(VertexOutput input)
         float3 mirrored = reflect(-view, normal);
         float up = lerp(mirrored.y, normal.y, rough) * 0.5 + 0.5;
         float around = frame.lightColor.w * lerp(0.4, 1.0, up) * occlusion;
+        around *= skyShare(open, normalize(lerp(mirrored, normal, rough * 0.99)));
         lit += shiny * (f0 * gloss + ambientReflectance(f0, rough, saturate(dot(normal, view))) * around);
     }
     // L'alpha ne sert qu'aux couches superposées (pipeline avec mélange) ;

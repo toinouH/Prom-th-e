@@ -23,6 +23,7 @@ pub enum Row {
     Relief,
     Reflections,
     Occlusion,
+    SkyAmbient,
     MaxFps,
     Vsync,
     Backend,
@@ -69,6 +70,7 @@ impl Row {
                 Self::Relief,
                 Self::Reflections,
                 Self::Occlusion,
+                Self::SkyAmbient,
             ],
         ),
         ("Affichage", &[Self::MaxFps, Self::Vsync, Self::Backend]),
@@ -88,6 +90,7 @@ impl Row {
             Self::Relief => "Relief des surfaces",
             Self::Reflections => "Reflets",
             Self::Occlusion => "Occlusion ambiante",
+            Self::SkyAmbient => "Ombre des toits (essai)",
             Self::MaxFps => "Images par seconde",
             Self::Vsync => "Synchronisation verticale",
             Self::Backend => "Moteur (au redémarrage)",
@@ -107,7 +110,11 @@ impl Row {
             Self::Reflections => &["Non", "Simples", "Moyens"],
             Self::MaxFps => &["30", "60", "120", "240", "Sans limite"],
             Self::Backend => BACKENDS.1,
-            Self::Antialiasing | Self::Relief | Self::Occlusion | Self::Vsync => &ON_OFF,
+            Self::Antialiasing
+            | Self::Relief
+            | Self::Occlusion
+            | Self::SkyAmbient
+            | Self::Vsync => &ON_OFF,
             Self::LightScale | Self::SunAzimuth | Self::SunElevation => &[],
         }
     }
@@ -145,6 +152,7 @@ impl Row {
                 ReflectionSetting::Blinn => None,
             },
             Self::Occlusion => Some(usize::from(g.ambient_occlusion)),
+            Self::SkyAmbient => Some(usize::from(g.sky_ambient)),
             Self::MaxFps => LIMITS.iter().position(|l| *l == g.max_fps),
             Self::Vsync => Some(usize::from(g.vsync)),
             Self::Backend => {
@@ -199,6 +207,7 @@ impl Row {
                 ][index];
             }
             Self::Occlusion => g.ambient_occlusion = on,
+            Self::SkyAmbient => g.sky_ambient = on,
             Self::MaxFps => g.max_fps = LIMITS[index],
             Self::Vsync => g.vsync = on,
             Self::Backend => g.backend = BACKENDS.0[index].to_owned(),
@@ -273,7 +282,8 @@ impl Row {
 }
 
 /// Raccourcis de jeu : la touche passe au choix suivant.
-const SHORTCUTS: [(KeyCode, &str, Row); 7] = [
+const SHORTCUTS: [(KeyCode, &str, Row); 8] = [
+    (KeyCode::KeyG, "G", Row::SkyAmbient),
     (KeyCode::F6, "F6", Row::Occlusion),
     (KeyCode::F7, "F7", Row::Lighting),
     (KeyCode::F10, "F10", Row::Shadows),

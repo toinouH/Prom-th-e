@@ -43,6 +43,7 @@ use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
 
 use crate::lighting::{self, Lighting, MapLight, Reflections};
 use crate::resolution::{self, Reduced, Resolution};
+use crate::sky::{SkyGrid, SkyProbes};
 use crate::textures::{self, TextureArrays};
 
 const _: () = assert!(model::frame::GROUP == 0);
@@ -279,10 +280,12 @@ pub(crate) fn build(
         .init_resource::<TranslucentOpacity>()
         .init_resource::<Lighting>()
         .init_resource::<Resolution>()
+        .init_resource::<SkyProbes>()
         .add_systems(PostUpdate, resolution::apply_antialiasing)
         .add_plugins((
             ExtractResourcePlugin::<Lighting>::default(),
             ExtractResourcePlugin::<Resolution>::default(),
+            ExtractResourcePlugin::<SkyProbes>::default(),
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalLift>::default(),
@@ -344,6 +347,8 @@ struct ModelPipeline {
     projections: Option<Projections>,
     /// Lumières de la carte rangées par cases, pour le shader.
     light_grid: Option<GpuLightGrid>,
+    /// Sondes de ciel (ou une seule, ignorée, tant qu'il n'y en a pas).
+    sky: GpuSky,
     /// Carte d'ombre du soleil (ou une carte vide d'un texel sans ombre).
     shadow: ShadowTarget,
     /// Ombre de la carte gardée à part de celle des mobiles : demande de
@@ -400,6 +405,50 @@ struct GpuLightGrid {
     key: (usize, u32, lighting::LightingLevel),
     grid: lighting::LightGrid,
     view: TextureView,
+}
+
+/// Sondes de ciel dans leur texture 3D.
+struct GpuSky {
+    /// Grille rangée, gardée pour la reconnaître à l'image suivante.
+    grid: Option<Arc<SkyGrid>>,
+    view: TextureView,
+}
+
+impl GpuSky {
+    fn new(device: &RenderDevice, queue: &RenderQueue, grid: Option<Arc<SkyGrid>>) -> Self {
+        let size = grid.as_ref().map_or(UVec3::ONE, |g| g.size);
+        let size = Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: size.z,
+        };
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("model_sky"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D3,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if let Some(grid) = &grid {
+            queue.write_texture(
+                texture.as_image_copy(),
+                grid.texels.as_flattened(),
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size.width * 4),
+                    rows_per_image: Some(size.height),
+                },
+                size,
+            );
+        }
+        Self {
+            grid,
+            view: texture.create_view(&TextureViewDescriptor::default()),
+        }
+    }
 }
 
 /// Carte d'ombre : une couche par zone. Côté en texels (0 : pas d'ombre),
@@ -670,7 +719,7 @@ struct ModelView {
 
 fn init_model_pipeline(
     mut commands: Commands,
-    device: Res<RenderDevice>,
+    (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     shader: Res<ModelShader>,
     adapter: Res<bevy::render::renderer::RenderAdapterInfo>,
 ) {
@@ -727,6 +776,16 @@ fn init_model_pipeline(
                 binding: model::shadow_sampler::BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Sampler(SamplerBindingType::Comparison),
+                count: None,
+            },
+            BindGroupLayoutEntry {
+                binding: model::sky_probes::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D3,
+                    multisampled: false,
+                },
                 count: None,
             },
         ],
@@ -817,6 +876,7 @@ fn init_model_pipeline(
         upscale_pipelines: HashMap::new(),
         projections: None,
         light_grid: None,
+        sky: GpuSky::new(&device, &queue, None),
         shadow: shadow_target(&device, None, false),
         split_shadows: adapter.backend != wgpu::Backend::Gl,
         shadow_sampler: device.create_sampler(&SamplerDescriptor {
@@ -1805,7 +1865,7 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
-    (camera, opacity, log, pending, lighting, resolution, shader): (
+    (camera, opacity, log, pending, lighting, resolution, shader, sky): (
         Res<ModelCamera>,
         Res<TranslucentOpacity>,
         Res<RenderStatsLog>,
@@ -1813,6 +1873,7 @@ fn prepare_model(
         Option<Res<Lighting>>,
         Res<Resolution>,
         Res<ModelShader>,
+        Res<SkyProbes>,
     ),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
@@ -1822,6 +1883,14 @@ fn prepare_model(
         pipeline.aspect = size.width as f32 / size.height.max(1) as f32;
     }
     let aspect = pipeline.aspect;
+    let same = match (&pipeline.sky.grid, &sky.grid) {
+        (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+        (old, new) => old.is_none() && new.is_none(),
+    };
+    if !same {
+        pipeline.sky = GpuSky::new(&device, &queue, sky.grid.clone());
+        pipeline.frame_stale = true;
+    }
     upload_scene(
         &device,
         &queue,
@@ -1900,6 +1969,10 @@ fn prepare_model(
                     BindGroupEntry {
                         binding: model::shadow_sampler::BINDING,
                         resource: BindingResource::Sampler(&pipeline.shadow_sampler),
+                    },
+                    BindGroupEntry {
+                        binding: model::sky_probes::BINDING,
+                        resource: BindingResource::TextureView(&pipeline.sky.view),
                     },
                 ],
             ),
@@ -2018,10 +2091,11 @@ fn draw_model(
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<ModelPipeline>,
     camera: Res<ModelCamera>,
-    (lift, lighting, background): (
+    (lift, lighting, background, sky): (
         Option<Res<DecalLift>>,
         Option<Res<Lighting>>,
         Option<Res<ClearColor>>,
+        Res<SkyProbes>,
     ),
     queue: Res<RenderQueue>,
     mut ctx: RenderContext,
@@ -2159,9 +2233,17 @@ fn draw_model(
         &camera,
         view_projection,
         pipeline.light_grid.as_ref().map(|g| &g.grid),
+        pipeline
+            .sky
+            .grid
+            .as_deref()
+            .filter(|_| lighting.sky)
+            .map(|grid| (grid, sky.offset)),
         &lighting,
-        pipeline.shadow_matrices.filter(|_| shadowed),
-        pipeline.shadow.resolution,
+        pipeline
+            .shadow_matrices
+            .filter(|_| shadowed)
+            .map(|matrices| (matrices, pipeline.shadow.resolution)),
         lift.map_or(DecalLift::default().0, |l| l.0),
     );
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
@@ -2249,12 +2331,13 @@ fn frame_params(
     camera: &ModelCamera,
     view_projection: Mat4,
     grid: Option<&lighting::LightGrid>,
+    sky: Option<(&SkyGrid, f32)>,
     lighting: &Lighting,
-    shadow: Option<[Mat4; ZONES]>,
-    shadow_side: u32,
+    shadow: Option<([Mat4; ZONES], u32)>,
     decal_lift: f32,
 ) -> model::FrameParams {
     let columns = view_projection.to_cols_array_2d();
+    let shadow_side = shadow.map_or(1, |(_, side)| side.max(1)) as f32;
     // Sans soleil fixe : lumière liée à la caméra (visionneuse).
     let toward_light = match lighting.sun {
         Some(sun) => sun.direction(),
@@ -2275,24 +2358,30 @@ fn frame_params(
         eye: camera.eye.extend(decal_lift).to_array(),
         ..Default::default()
     };
-    if let Some(matrices) = shadow {
+    if let Some((matrices, _)) = shadow {
         for (zone, matrix) in matrices.iter().enumerate() {
             params.shadow_cols[zone * 4..zone * 4 + 4].copy_from_slice(&matrix.to_cols_array_2d());
         }
         // Un texel et demi de la zone, dans le monde.
         params.shadow_offsets =
-            lighting::SHADOW_EXTENTS.map(|extent| 1.5 * 2.0 * extent / shadow_side.max(1) as f32);
+            lighting::SHADOW_EXTENTS.map(|extent| 1.5 * 2.0 * extent / shadow_side);
     }
     if let Some(grid) = grid.filter(|g| g.first_cell > 0) {
         params.light_grid = grid.origin.extend(1.0 / grid.cell).to_array();
         let [x, y, z] = grid.size.map(|n| n as f32);
         params.light_grid_size = [x, y, z, grid.first_cell as f32];
     }
+    params.sky_grid_size[3] = 1.0;
+    if let Some((grid, offset)) = sky {
+        let origin = grid.origin + Vec3::Y * offset;
+        params.sky_grid = origin.extend(1.0 / grid.cell).to_array();
+        params.sky_grid_size = grid.size.as_vec3().extend(lighting::INDOOR).to_array();
+    }
     params.settings = [
         if lighting.occlusion { 1.0 } else { 0.0 },
         0.0,
         // Texel de la carte d'ombre, en coordonnées 0..1.
-        1.0 / shadow_side.max(1) as f32,
+        1.0 / shadow_side,
         0.0,
     ];
     params

@@ -40,6 +40,11 @@ ambient_occlusion = true
 # Touche N.
 relief = true
 
+# Ambiance selon le ciel visible : plus sombre sous un toit que dehors, au lieu
+# d'être la même partout. Calculée pour la carte au premier usage (quelques
+# secondes, en arrière-plan). Touche G. En essai : coupée par défaut.
+sky_ambient = false
+
 # Reflets des surfaces brillantes et métalliques, si la carte importée en a les
 # textures : "off", "simple" (soleil, ciel et sol) ou "medium" (+ les lumières
 # de la carte). "blinn" : comme "medium" avec une formule plus ancienne, pour

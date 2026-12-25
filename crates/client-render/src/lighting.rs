@@ -227,6 +227,8 @@ pub struct Lighting {
     pub occlusion: bool,
     /// Relief des surfaces (textures de normales).
     pub relief: bool,
+    /// Ambiance selon la part de ciel visible (voir [`crate::sky`]).
+    pub sky: bool,
     pub reflections: Reflections,
     pub level: LightingLevel,
     /// Facteur appliqué à couleur × intensité des lumières de la carte
@@ -243,6 +245,7 @@ impl Default for Lighting {
         Self {
             occlusion: true,
             relief: true,
+            sky: false,
             reflections: Reflections::Off,
             level: LightingLevel::default(),
             light_scale: 1.0,
@@ -256,6 +259,9 @@ impl Default for Lighting {
 /// l'œil (celles d'avant l'éclairage de la carte).
 pub const SUN_COLOR: [f32; 3] = [0.85, 0.82, 0.78];
 pub const AMBIENT: f32 = 0.35;
+/// Part de l'ambiance qui reste là où le ciel est entièrement caché : la
+/// lumière renvoyée par les murs, qu'on ne calcule pas. Choisie à l'œil.
+pub const INDOOR: f32 = 0.3;
 
 /// Lumières de la carte rangées par cases du monde : chaque case liste toutes
 /// les lumières dont la portée la touche. Un point est donc éclairé pareil où

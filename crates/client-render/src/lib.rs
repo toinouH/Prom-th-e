@@ -12,6 +12,7 @@ pub mod model;
 pub mod quality;
 pub mod recovery;
 pub mod resolution;
+pub mod sky;
 mod textures;
 pub mod triangle;
 
@@ -33,6 +34,7 @@ pub use model::{
 };
 pub use quality::{GpuCapabilities, QualityTier};
 pub use resolution::Resolution;
+pub use sky::{SkyGrid, SkyProbes};
 pub use triangle::TriangleTint;
 
 /// Niveau de qualité choisi par le joueur (avant plafonnement par le GPU).
