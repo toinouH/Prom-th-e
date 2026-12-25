@@ -459,7 +459,13 @@ fn with_graphics(text: &str, graphics: &Graphics) -> Result<String, String> {
             }
         }
     }
-    Ok(document.to_string())
+    let written = document.to_string().replace("\r\n", "\n");
+    // Fins de ligne de Windows : gardées si le fichier en a.
+    Ok(if text.contains("\r\n") {
+        written.replace('\n', "\r\n")
+    } else {
+        written
+    })
 }
 
 #[cfg(test)]
@@ -483,7 +489,7 @@ mod tests {
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.graphics, graphics);
         assert_eq!(config.preview, Preview::default());
-        assert!(text.contains("render_scale = 0.67\n"), "{text}");
+        assert!(text.contains("render_scale = 0.67"), "{text}");
         let comments = |t: &str| -> Vec<String> {
             t.lines()
                 .filter(|l| l.starts_with('#'))
@@ -491,9 +497,13 @@ mod tests {
                 .collect()
         };
         assert_eq!(comments(&text), comments(DEFAULT_TOML));
-        // Rien à changer : fichier identique, à l'octet près.
-        let same = with_graphics(DEFAULT_TOML, &Graphics::default()).unwrap();
-        assert_eq!(same, DEFAULT_TOML);
+        // Rien à changer : fichier identique, à l'octet près, quelles que
+        // soient ses fins de ligne.
+        let unix = DEFAULT_TOML.replace("\r\n", "\n");
+        for original in [unix.replace('\n', "\r\n"), unix] {
+            let same = with_graphics(&original, &Graphics::default()).unwrap();
+            assert_eq!(same, original);
+        }
         // Fichier réduit par le joueur, avec un commentaire en fin de ligne.
         let short = "[graphics]\nmax_fps = 60 # mon écran\n\n[server]\nname = \"Moi\"\n";
         let text = with_graphics(short, &graphics).unwrap();
