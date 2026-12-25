@@ -8,12 +8,17 @@
 //! Le panneau n'existe que menu ouvert : fermé, il ne coûte rien.
 
 use bevy::app::AppExit;
+use bevy::image::TextureAtlasPlugin;
 use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin};
 use bevy::input_focus::{InputFocus, InputFocusVisible};
 use bevy::picking::PickingSettings;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::sprite_render::{SpriteAssetEvents, extract_sprite_events};
 use bevy::text::FontSize;
+use bevy::ui::UiSystems;
+use bevy::ui_render::RenderUiSystems;
 use bevy::ui_widgets::{
     Activate, Button, ScrollArea, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
     TrackClick, ValueChange,
@@ -47,6 +52,44 @@ pub struct Menu {
     pub open: bool,
     /// Un réglage a changé dans le menu depuis le dernier enregistrement.
     unsaved: bool,
+    /// Images pendant lesquelles l'interface de Bevy tourne encore.
+    awake: u8,
+}
+
+/// Images laissées à Bevy après la fermeture pour oublier le panneau.
+const LAST_FRAMES: u8 = 4;
+
+/// Allège l'interface de Bevy, qui coûterait sinon du temps de processeur à
+/// chaque image, menu fermé compris.
+fn lighten(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        (
+            UiSystems::Prepare,
+            UiSystems::Propagate,
+            UiSystems::Content,
+            UiSystems::Layout,
+            UiSystems::PostLayout,
+            UiSystems::Stack,
+        )
+            .run_if(|menu: Res<Menu>| menu.awake > 0),
+    );
+    if !app.is_plugin_added::<TextureAtlasPlugin>() {
+        app.add_plugins(TextureAtlasPlugin);
+    }
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render
+            // Sans vue d'interface, sa passe ne s'exécute pas non plus.
+            .configure_sets(
+                ExtractSchedule,
+                RenderUiSystems::ExtractCameraViews
+                    .run_if(|menu: Extract<Res<Menu>>| menu.awake > 0),
+            )
+            // `main` retire le moteur de sprites ; l'interface n'en lit que
+            // la liste des images changées (les lettres du texte).
+            .init_resource::<SpriteAssetEvents>()
+            .add_systems(ExtractSchedule, extract_sprite_events);
+    }
 }
 
 /// Polices embarquées : celle de Bevy n'a pas les accents.
@@ -92,6 +135,7 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<TabNavigationPlugin>() {
             app.add_plugins(TabNavigationPlugin);
         }
+        lighten(app);
         app.insert_resource(fonts)
             .init_resource::<Menu>()
             .add_observer(on_activate)
@@ -175,12 +219,17 @@ fn change(menu: &mut Menu, graphics: &mut ResMut<Graphics>, edit: impl FnOnce(&m
 /// Crée ou retire le panneau, à l'échelle de la fenêtre.
 fn show(
     mut commands: Commands,
-    (menu, fonts, graphics): (Res<Menu>, Res<Fonts>, Res<Graphics>),
+    (mut menu, fonts, graphics): (ResMut<Menu>, Res<Fonts>, Res<Graphics>),
     panels: Query<Entity, With<Panel>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     (mut scale, mut picking): (ResMut<UiScale>, ResMut<PickingSettings>),
     (mut focus, mut focus_visible): (ResMut<InputFocus>, ResMut<InputFocusVisible>),
 ) {
+    menu.awake = if menu.open {
+        LAST_FRAMES
+    } else {
+        menu.awake.saturating_sub(1)
+    };
     // Menu fermé, rien à survoler ni à cliquer : la recherche de ce qui est
     // sous la souris s'arrête.
     if picking.is_enabled != menu.open {
@@ -586,6 +635,10 @@ mod tests {
         escape(&mut app);
         assert_eq!(panels(&mut app), 0);
         assert!(app.world().resource::<Input>().captured);
+        for _ in 0..LAST_FRAMES {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Menu>().awake, 0);
     }
 
     #[test]
