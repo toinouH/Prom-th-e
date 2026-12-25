@@ -64,7 +64,7 @@ impl Resolution {
         (size != full).then_some(size)
     }
 
-    fn samples(&self) -> u32 {
+    pub(crate) fn samples(&self) -> u32 {
         if self.antialiasing { 4 } else { 1 }
     }
 }
@@ -84,24 +84,86 @@ pub(crate) fn apply_antialiasing(resolution: Res<Resolution>, mut cameras: Query
 
 /// Cible réduite d'une vue, et de quoi l'agrandir.
 pub(crate) struct Reduced {
-    pub size: Extent3d,
-    pub samples: u32,
     color: TextureView,
     multisampled: Option<TextureView>,
     bind_group: BindGroup,
-    pipeline: CachedRenderPipelineId,
+    pub pipeline: CachedRenderPipelineId,
+}
+
+/// Disposition des liaisons de `upscale.slang`.
+fn layout() -> BindGroupLayoutDescriptor {
+    let entry = |binding, ty| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    };
+    BindGroupLayoutDescriptor::new(
+        "upscale",
+        &[
+            entry(
+                upscale::small_image::BINDING,
+                BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(
+                upscale::small_sampler::BINDING,
+                BindingType::Sampler(SamplerBindingType::Filtering),
+            ),
+        ],
+    )
+}
+
+/// Pipeline d'agrandissement vers une cible de Bevy. À demander une fois par
+/// (format, échantillons) : chaque appel en compile un.
+pub(crate) fn upscale_pipeline(
+    cache: &PipelineCache,
+    shader: Handle<Shader>,
+    format: TextureFormat,
+    target_samples: u32,
+) -> CachedRenderPipelineId {
+    let entry_point = |stage| {
+        let entry = UPSCALE.entry_point(stage).expect("upscale.slang");
+        Some(entry.name.into())
+    };
+    cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("upscale".into()),
+        layout: vec![layout()],
+        vertex: VertexState {
+            shader: shader.clone(),
+            entry_point: entry_point(Stage::Vertex),
+            ..default()
+        },
+        fragment: Some(FragmentState {
+            shader,
+            entry_point: entry_point(Stage::Fragment),
+            targets: vec![Some(ColorTargetState {
+                format,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+            ..default()
+        }),
+        multisample: MultisampleState {
+            count: target_samples,
+            ..default()
+        },
+        ..default()
+    })
 }
 
 impl Reduced {
-    /// `target_samples` : échantillons de la cible de Bevy.
+    /// `pipeline` : voir [`upscale_pipeline`].
     pub fn new(
         device: &RenderDevice,
         cache: &PipelineCache,
-        shader: Handle<Shader>,
+        pipeline: CachedRenderPipelineId,
         resolution: &Resolution,
         size: Extent3d,
         format: TextureFormat,
-        target_samples: u32,
     ) -> Self {
         let samples = resolution.samples();
         let texture = |label, sample_count, usage| {
@@ -126,29 +188,6 @@ impl Reduced {
         );
         let multisampled =
             (samples > 1).then(|| texture("reduced_multisampled", samples, attachment));
-        let entry = |binding, ty| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty,
-            count: None,
-        };
-        let layout = BindGroupLayoutDescriptor::new(
-            "upscale",
-            &[
-                entry(
-                    upscale::small_image::BINDING,
-                    BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                entry(
-                    upscale::small_sampler::BINDING,
-                    BindingType::Sampler(SamplerBindingType::Filtering),
-                ),
-            ],
-        );
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("upscale"),
             mag_filter: FilterMode::Linear,
@@ -157,7 +196,7 @@ impl Reduced {
         });
         let bind_group = device.create_bind_group(
             "upscale",
-            &cache.get_bind_group_layout(&layout),
+            &cache.get_bind_group_layout(&layout()),
             &[
                 BindGroupEntry {
                     binding: upscale::small_image::BINDING,
@@ -169,47 +208,12 @@ impl Reduced {
                 },
             ],
         );
-        let entry_point = |stage| {
-            let entry = UPSCALE.entry_point(stage).expect("upscale.slang");
-            Some(entry.name.into())
-        };
-        let pipeline = cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some("upscale".into()),
-            layout: vec![layout],
-            vertex: VertexState {
-                shader: shader.clone(),
-                entry_point: entry_point(Stage::Vertex),
-                ..default()
-            },
-            fragment: Some(FragmentState {
-                shader,
-                entry_point: entry_point(Stage::Fragment),
-                targets: vec![Some(ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            multisample: MultisampleState {
-                count: target_samples,
-                ..default()
-            },
-            ..default()
-        });
         Self {
-            size,
-            samples,
             color,
             multisampled,
             bind_group,
             pipeline,
         }
-    }
-
-    /// Vrai quand l'agrandissement peut être dessiné.
-    pub fn ready(&self, cache: &PipelineCache) -> bool {
-        cache.get_render_pipeline(self.pipeline).is_some()
     }
 
     /// Où dessiner le jeu, vidé à la couleur de fond.

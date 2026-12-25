@@ -28,7 +28,7 @@ use client_shaders::{MODEL, SHADOW, TRIANGLE, UPSCALE};
 pub use backend::GraphicsBackend;
 pub use lighting::{Lighting, LightingLevel, MapLight, Reflections, ShadowQuality, Sun};
 pub use model::{
-    DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, RenderStatsLog,
+    DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, RenderPending, RenderStatsLog,
     TranslucentOpacity,
 };
 pub use quality::{GpuCapabilities, QualityTier};

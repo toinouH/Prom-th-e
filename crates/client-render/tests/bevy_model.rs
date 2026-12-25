@@ -28,7 +28,7 @@ use client_render::{
 };
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
-const WARMUP_FRAMES: u32 = 5;
+const WARMUP_FRAMES: u32 = 8;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
 const CAPTURE_POLL: Duration = Duration::from_millis(10);
 
@@ -97,6 +97,20 @@ fn render_at(
     disabled: WgpuFeatures,
     lighting: Lighting,
 ) -> Option<Vec<[u8; 4]>> {
+    let settings = (lighting, resolution);
+    render_switching(settings, None, before, scene, camera, dump, disabled)
+}
+
+/// Comme [`render_at`], en passant aux réglages `later` en cours de route.
+fn render_switching(
+    (lighting, resolution): (Lighting, Resolution),
+    mut later: Option<(Lighting, Resolution)>,
+    before: Option<(ModelScene, ModelCamera)>,
+    scene: ModelScene,
+    camera: ModelCamera,
+    dump: &str,
+    disabled: WgpuFeatures,
+) -> Option<Vec<[u8; 4]>> {
     // Un rendu à la fois dans ce processus : llvmpipe (Mesa 26) plante
     // parfois quand plusieurs applications Bevy rendent en même temps.
     static RENDER_LOCK: Mutex<()> = Mutex::new(());
@@ -155,6 +169,11 @@ fn render_at(
             started.elapsed() < CAPTURE_TIMEOUT,
             "aucune capture après {CAPTURE_TIMEOUT:?} ({frame} frames)"
         );
+        if frame == WARMUP_FRAMES / 2
+            && let Some((lighting, resolution)) = later.take()
+        {
+            app.insert_resource(lighting).insert_resource(resolution);
+        }
         if frame == WARMUP_FRAMES / 2
             && let Some((scene, camera)) = wanted.take()
         {
@@ -1292,6 +1311,58 @@ fn bevy_pass_tilts_surfaces_with_normal_textures() {
                 assert!(left.abs_diff(right) <= 6, "coupé : {left} / {right}");
             }
         }
+    }
+}
+
+/// Changer de réglage en cours de jeu donne la même image que de démarrer
+/// avec, y compris quand le rendu est agrandi.
+#[test]
+fn bevy_pass_switches_settings_while_running() {
+    let mesh = Arc::new(textured_quad());
+    let scene = || {
+        let mut instance = floor(&mesh, Vec3::ZERO, 4.0, 0.05, None);
+        let mut material = instance.materials.as_ref().unwrap()[0].clone();
+        material.surface = Some(Arc::new(
+            TextureData::from_dds(&solid_dds(Format::Rgba8, 8, [128, 150, 0])).unwrap(),
+        ));
+        instance.materials = Some(Arc::from([material]));
+        ModelScene {
+            instances: vec![instance],
+            ..ModelScene::default()
+        }
+    };
+    let settings = |reflections, scale| {
+        let lighting = Lighting {
+            reflections,
+            sun: Some(Sun {
+                azimuth: 0.0,
+                elevation: 87.0,
+            }),
+            ..Lighting::default()
+        };
+        let resolution = Resolution {
+            scale,
+            antialiasing: true,
+        };
+        (lighting, resolution)
+    };
+    let shot = |first, later, dump: &str| {
+        let none = WgpuFeatures::empty();
+        render_switching(first, later, None, scene(), camera_above(8.0), dump, none)
+    };
+    let off = settings(Reflections::Off, 0.5);
+    for (name, wanted) in [
+        ("reflets", settings(Reflections::Medium, 0.5)),
+        ("echelle", settings(Reflections::Medium, 1.0)),
+        ("autre-echelle", settings(Reflections::Simple, 0.75)),
+    ] {
+        let Some(direct) = shot(wanted, None, &format!("direct-{name}")) else {
+            return;
+        };
+        let before = shot(off, None, "avant").unwrap();
+        assert_ne!(direct, before, "{name} : le réglage ne change rien");
+        let switched = shot(off, Some(wanted), &format!("change-{name}")).unwrap();
+        assert_eq!(direct, switched, "{name}");
     }
 }
 

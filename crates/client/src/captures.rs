@@ -48,7 +48,7 @@ use bevy::render::renderer::RenderAdapter;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use client_net::game::PlayerState;
 use client_render::resolution::MIN_SCALE;
-use client_render::{Lighting, ModelCamera, Resolution, Sun};
+use client_render::{Lighting, ModelCamera, RenderPending, Resolution, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ReflectionSetting, ShadowSetting};
@@ -357,6 +357,7 @@ fn advance(
     mut progress: ResMut<Progress>,
     mut camera: ResMut<ModelCamera>,
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
+    pending: Res<RenderPending>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
@@ -370,6 +371,11 @@ fn advance(
     lighting.set_if_neq(wanted.0);
     resolution.set_if_neq(wanted.1);
     if progress.requested {
+        return;
+    }
+    // Shader en compilation : l'image montrerait encore l'ancien réglage.
+    if pending.get() {
+        progress.wait = progress.wait.max(SETTLE);
         return;
     }
     if progress.wait > 0 {
@@ -442,7 +448,7 @@ fn travel(
     mut progress: ResMut<Progress>,
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
     (game, input): (Option<ResMut<Game>>, Option<ResMut<Input>>),
-    adapter: Option<Res<RenderAdapter>>,
+    (adapter, pending): (Option<Res<RenderAdapter>>, Res<RenderPending>),
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
@@ -475,7 +481,9 @@ fn travel(
     input.yaw = yaw;
     input.pitch = 0.0;
     let Some(run) = &mut progress.run else {
-        if progress.wait > 0 {
+        if pending.get() {
+            progress.wait = progress.wait.max(SETTLE);
+        } else if progress.wait > 0 {
             progress.wait -= 1;
         } else {
             progress.run = Some(Run {

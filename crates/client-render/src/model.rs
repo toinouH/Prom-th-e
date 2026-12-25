@@ -222,6 +222,22 @@ impl ModelCamera {
 #[extract_app(RenderApp)]
 pub struct RenderStatsLog(pub bool);
 
+/// Vrai tant que le rendu attend un shader en compilation : l'image montre
+/// encore l'ancien réglage, ou rien au démarrage. Lu par les captures.
+#[derive(Resource, Clone, Debug, Default, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct RenderPending(Arc<std::sync::atomic::AtomicBool>);
+
+impl RenderPending {
+    pub fn get(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn set(&self, pending: bool) {
+        self.0.store(pending, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Opacité des surfaces translucides imposée en jeu (F4 / F5), à la place
 /// de celle de leur matériau ; `None` : celle du matériau.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, ExtractResource)]
@@ -258,6 +274,7 @@ pub(crate) fn build(
     app.init_resource::<ModelScene>()
         .init_resource::<ModelCamera>()
         .init_resource::<RenderStatsLog>()
+        .init_resource::<RenderPending>()
         .init_resource::<DecalLift>()
         .init_resource::<TranslucentOpacity>()
         .init_resource::<Lighting>()
@@ -271,6 +288,7 @@ pub(crate) fn build(
             ExtractResourcePlugin::<DecalLift>::default(),
             ExtractResourcePlugin::<TranslucentOpacity>::default(),
             ExtractResourcePlugin::<RenderStatsLog>::default(),
+            ExtractResourcePlugin::<RenderPending>::default(),
         ));
 
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -323,6 +341,8 @@ struct ModelPipeline {
     detail_layout: BindGroupLayoutDescriptor,
     /// Groupe 3 de chaque paire (tableau de relief, tableau de surface).
     detail_groups: HashMap<(usize, usize), BindGroup>,
+    /// Agrandissement, par format et échantillons de la cible.
+    upscale_pipelines: HashMap<(TextureFormat, u32), CachedRenderPipelineId>,
     /// Textures de projection des lumières de la carte.
     projections: Option<Projections>,
     /// Lumières de la carte rangées par cases, pour le shader.
@@ -788,6 +808,7 @@ fn init_model_pipeline(
         surfaces: Detail::default(),
         detail_layout,
         detail_groups: HashMap::new(),
+        upscale_pipelines: HashMap::new(),
         projections: None,
         light_grid: None,
         shadow: shadow_target(&device, None, false),
@@ -1845,10 +1866,11 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
-    (camera, opacity, log, lighting, resolution, shader): (
+    (camera, opacity, log, pending, lighting, resolution, shader): (
         Res<ModelCamera>,
         Res<TranslucentOpacity>,
         Res<RenderStatsLog>,
+        Res<RenderPending>,
         Option<Res<Lighting>>,
         Res<Resolution>,
         Res<ModelShader>,
@@ -1969,6 +1991,8 @@ fn prepare_model(
         pipeline.shadow_pipeline = Some(pipeline_cache.queue_render_pipeline(descriptor));
     }
 
+    let ready = |id| pipeline_cache.get_render_pipeline(id).is_some();
+    let mut waiting = false;
     for (entity, target, msaa, current) in &views {
         let reflections = lighting.reflections;
         let full = (
@@ -1978,23 +2002,14 @@ fn prepare_model(
             reflections,
         );
         let format = target.main_texture_format();
-        if current.is_some_and(|view| view.key.format == format && view.full == full) {
+        if let Some(view) = current.filter(|v| v.key.format == format && v.full == full) {
+            waiting |= !ready(view.pipeline)
+                || !ready(view.overlay)
+                || view.reduced.as_ref().is_some_and(|r| !ready(r.pipeline));
             continue;
         }
-        let reduced = resolution.scaled(full.0).map(|size| {
-            Reduced::new(
-                &device,
-                &pipeline_cache,
-                shader.upscale.clone(),
-                &resolution,
-                size,
-                format,
-                full.1,
-            )
-        });
-        let (size, samples) = reduced
-            .as_ref()
-            .map_or((full.0, full.1), |r| (r.size, r.samples));
+        let scaled = resolution.scaled(full.0);
+        let (size, samples) = scaled.map_or((full.0, full.1), |size| (size, resolution.samples()));
         let key = ModelKey {
             format,
             samples,
@@ -2010,6 +2025,30 @@ fn prepare_model(
                 ..key
             },
         );
+        // Autre réglage pour la même cible : l'ancien rendu reste à l'écran
+        // tant que les shaders du nouveau se compilent, au lieu d'une image
+        // sans décor.
+        let upscale = scaled.map(|_| {
+            *pipeline
+                .upscale_pipelines
+                .entry((format, full.1))
+                .or_insert_with(|| {
+                    let shader = shader.upscale.clone();
+                    resolution::upscale_pipeline(&pipeline_cache, shader, format, full.1)
+                })
+        });
+        let all_ready = ready(id) && ready(overlay) && upscale.is_none_or(ready);
+        waiting |= !all_ready;
+        if !all_ready
+            && current.is_some_and(|view| {
+                view.key.format == format && (view.full.0, view.full.1) == (full.0, full.1)
+            })
+        {
+            continue;
+        }
+        let reduced = scaled.zip(upscale).map(|(size, upscale)| {
+            Reduced::new(&device, &pipeline_cache, upscale, &resolution, size, format)
+        });
         let depth = device
             .create_texture(&TextureDescriptor {
                 label: Some("model_depth"),
@@ -2031,6 +2070,7 @@ fn prepare_model(
             reduced,
         });
     }
+    pending.set(waiting);
 }
 
 #[expect(clippy::type_complexity, reason = "système de dessin Bevy")]
@@ -2066,9 +2106,6 @@ fn draw_model(
         return; // pipelines encore en compilation
     };
     let reduced = model_view.reduced.as_ref();
-    if reduced.is_some_and(|r| !r.ready(&pipeline_cache)) {
-        return;
-    }
 
     let (size, ..) = model_view.full;
     let view_projection = camera.view_projection(size.width as f32 / size.height.max(1) as f32);
