@@ -79,4 +79,15 @@ Reflets, avec les autres réglages par défaut (`reflets.toml`, même taille) : 
 
 Le niveau `low` en découle : 67 % avec lissage (à l'œil, 50 % est flou, et sans lissage les bords gênent même à 100 %), ni ombres ni lumières de la carte, mais l'occlusion ambiante, presque gratuite.
 
+Lampes de la carte (`lampes.toml`, RTX 4060 Ti, DX12, 1080p), avant et après leur tri par portée, sens et cône, en images par seconde (deux passages alternés) :
+
+| Réglage | avant | après |
+|---|---|---|
+| lumières moyennes | 417 | 438 |
+| élevées, reflets | 329 | 385 |
+| ultra | 196 | 233 |
+| ultra, reflets | 165 | 194 |
+
+`ultra` double la portée des lampes pour adoucir leur fin : c'est le réglage le plus cher. Les ombres des lampes ne changent pas la vitesse de façon mesurable.
+
 Aucun de ces essais ne prédit les images par seconde d'une vraie machine.

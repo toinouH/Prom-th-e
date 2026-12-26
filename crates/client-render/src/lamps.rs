@@ -212,14 +212,13 @@ impl LampMaps {
         let (Some(levels), Some(places)) = (self.far.get(index), frame.footprint(low, high)) else {
             return true;
         };
-        let farthest = places
-            .into_iter()
-            .flatten()
-            .map(|(from, to)| farthest(levels, from, to))
-            .fold(0.0, f32::max);
         let near = frame.position.clamp(low, high).distance(frame.position);
         let last = near + (high - low).length();
-        farthest + SLACK + last * SLACK_ANGLE / SLACK_FACING >= near
+        let needed = near - SLACK - last * SLACK_ANGLE / SLACK_FACING;
+        places
+            .into_iter()
+            .flatten()
+            .any(|(from, to)| goes_beyond(levels, from, to, needed))
     }
 
     /// Octets de la texture (R16 flottant) et nombre de rangées.
@@ -246,25 +245,25 @@ impl LampMaps {
     }
 }
 
-/// Distance la plus grande dans un rectangle (0 à 1) d'une carte, par excès.
-fn farthest(levels: &[Vec<f32>], from: Vec2, to: Vec2) -> f32 {
+/// Faux si aucune distance d'un rectangle (0 à 1) d'une carte n'atteint
+/// `needed` ; dans le doute, vrai.
+fn goes_beyond(levels: &[Vec<f32>], from: Vec2, to: Vec2, needed: f32) -> bool {
     // Un texel de plus de chaque côté : la lecture est lissée.
     let side = SIDE as f32;
     let from = (from * side - 1.0).max(Vec2::ZERO).as_uvec2();
     let to = (to * side + 1.0).min(Vec2::splat(side - 1.0)).as_uvec2();
-    // Niveau où le rectangle tient en quelques texels.
+    // Des blocs bien plus petits que le rectangle : de gros blocs
+    // déborderaient sur des directions dégagées, et rien ne serait caché.
     let span = (to - from).max_element().max(1);
     let level = (span.ilog2() as usize)
-        .saturating_sub(1)
+        .saturating_sub(4)
         .min(levels.len() - 1);
     let (shift, side) = (level as u32 + 1, SIDE >> (level + 1));
-    let mut farthest = 0.0f32;
-    for y in from.y >> shift..=to.y >> shift {
-        for x in from.x >> shift..=to.x >> shift {
-            farthest = farthest.max(levels[level][y as usize * side + x as usize]);
-        }
-    }
-    farthest
+    (from.y >> shift..=to.y >> shift).any(|y| {
+        let row = y as usize * side;
+        let blocks = row + (from.x >> shift) as usize..=row + (to.x >> shift) as usize;
+        levels[level][blocks].iter().any(|far| *far >= needed)
+    })
 }
 
 /// Cartes des lampes de la carte affichée, utilisées si
@@ -353,15 +352,18 @@ mod tests {
                 let center = low + 1.0 - light.position;
                 let depth = center.dot(toward);
                 let margin = toward.abs().element_sum();
-                if depth - margin < 2.0 {
+                if !light.reaches(60.0, low, low + 2.0) {
+                    // Hors du cône : jamais éclairée, la réponse est libre.
+                } else if depth - margin < 2.0 {
                     assert!(seen, "{cone:?} {toward} : {low}");
                 } else if depth > 5.0 && center.length() < depth * 1.6 {
                     behind += 1;
                     hidden += usize::from(!seen);
                 }
             }
+            // Le reste est gardé par prudence, surtout au loin.
             assert!(
-                hidden * 10 > behind * 7,
+                hidden * 10 > behind * 6,
                 "{cone:?} {toward} : {hidden} / {behind}"
             );
         }

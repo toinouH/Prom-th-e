@@ -87,7 +87,7 @@ impl MapLight {
     /// Vrai si la lumière peut toucher la case `low`..`high`, à `range` au
     /// plus et dans son cône. Jamais faux à tort : la case est arrondie à la
     /// sphère qui la contient.
-    fn reaches(&self, range: f32, low: Vec3, high: Vec3) -> bool {
+    pub(crate) fn reaches(&self, range: f32, low: Vec3, high: Vec3) -> bool {
         let nearest = self.position.clamp(low, high);
         if nearest.distance_squared(self.position) > range * range {
             return false;
