@@ -2,7 +2,7 @@
 
 Spécification rédigée pour Prométhée à partir du code d'écriture de DataTool ([OWLib](https://github.com/overtools/OWLib), licence MIT, commit `546efa1`, fichier `TankLib/ExportFormats/OverwatchModel.cs`) et de ses notes `owm-formats/`. Quand les deux divergent, **c'est le code d'écriture qui fait foi** : les écarts sont signalés ci-dessous. Aucune ligne de l'add-on Blender io_scene_owm (GPL) n'a été utilisée.
 
-État : `.owmdl` 2.0 pris en charge. `.owmat`, `.owentity`, `.owanimclip` et `.owmap` à venir.
+État : `.owmdl` 2.0 pris en charge. `.owanimclip` 2.0 lu, pas encore converti (section dédiée en fin de fichier).
 
 ## Conventions communes
 
@@ -172,3 +172,20 @@ L'en-tête d'un `.owmdl` donne le chemin de son premier model look, relatif au d
 - Peau : les **4 influences les plus fortes** par sommet, renormalisées (limite de Bevy et de la plupart des moteurs). Le nombre de sommets touchés par cette réduction est signalé.
 - Matériaux : un matériau provisoire par identifiant (`material_<hex>`), en attendant la lecture des `.owmat`.
 - Couleurs de sommets et points d'attache : lus et vérifiés, pas encore exportés (signalés).
+
+## OWANIMCLIP 2.0 (animation)
+
+D'après `TankLib/ExportFormats/OverwatchAnimationClip.cs` (OWLib, MIT, commit `7832b6e`).
+
+| Champ | Type | Notes |
+| --- | --- | --- |
+| version majeure, mineure | `u16`, `u16` | `2`, `0` |
+| nombre d'os | `i32` | |
+| images par seconde | `f32` | |
+| nombre d'images | `i32` | durée × images par seconde + 1 |
+
+Puis, pour chaque os : nom (`string`, `bone_XXXX` comme dans le `.owmdl`), nombre de pistes (`i32`), et par piste : type (`u32` : 0 position, 1 rotation, 2 échelle), nombre de clés (`i32`), nombre de composantes (`i32` : 3, ou 4 pour une rotation), puis les clés : image (`i32`) et valeurs (`f32`, quaternion en `x, y, z, w`).
+
+- Une piste vide n'est pas écrite. Les clés ne sont pas forcément dans l'ordre.
+- Les fichiers sont rangés par `Animations/<priorité>/<groupe>/<index>.owanimclip` : aucun nom ne dit ce que montre l'animation.
+- `promethee-import --clips <dossier> [modèle.owmdl]` décrit toutes celles d'un dossier.

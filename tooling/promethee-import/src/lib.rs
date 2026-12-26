@@ -6,6 +6,7 @@
 //! joueur a lui-même exportés : il ne contient ni code CASC, ni
 //! déchiffrement, ni clés. Formats décrits dans `FORMATS.md`.
 
+pub mod owanimclip;
 pub mod owentity;
 pub mod owmap;
 pub mod owmat;

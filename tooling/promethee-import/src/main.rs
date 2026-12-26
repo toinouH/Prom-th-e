@@ -5,6 +5,7 @@
 //! promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>
 //! promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>
 //! promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>
+//! promethee-import --clips <dossier> [modèle.owmdl]
 //! ```
 //!
 //! Une carte (`.owmap`) est lue avec les modèles qu'elle place : DataTool les
@@ -13,15 +14,17 @@
 //!
 //! La première forme passe le glTF produit à `promethee-pack` et écrit le
 //! paquet dans `<dossier resources>/<heroes|maps>/<nom>/`. La seconde écrit
-//! seulement le `.glb`, pour l'inspecter dans un visualiseur.
+//! seulement le `.glb`, pour l'inspecter dans un visualiseur. La dernière
+//! décrit les animations `.owanimclip` d'un dossier (durée, os, boucle), et les
+//! os que le modèle connaît.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use promethee_import::{owmap, owmdl, to_gltf};
+use promethee_import::{owanimclip, owmap, owmdl, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
-const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\noption :\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
+const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\noption :\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
 
 /// Table des rôles de couleur (`--roles`, sinon celle livrée).
 static ROLES: std::sync::OnceLock<promethee_import::owmat::ColorRoles> = std::sync::OnceLock::new();
@@ -88,6 +91,65 @@ fn parse_args() -> Result<(Output, PathBuf), String> {
         _ => return Err("donner soit --glb, soit --kind, --name et --out".to_owned()),
     };
     Ok((output, input))
+}
+
+/// Décrit les animations d'un dossier et de ses sous-dossiers.
+fn list_clips(folder: &std::path::Path, model: Option<&std::path::Path>) -> Result<(), String> {
+    let known: Option<std::collections::HashSet<String>> = model
+        .map(|path| {
+            let data = std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
+            let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", path.display()))?;
+            Ok::<_, String>(model.bones.into_iter().map(|bone| bone.name).collect())
+        })
+        .transpose()?;
+    let mut folders = vec![folder.to_owned()];
+    let mut files = Vec::new();
+    while let Some(folder) = folders.pop() {
+        let entries =
+            std::fs::read_dir(&folder).map_err(|e| format!("{} : {e}", folder.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "owanimclip") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut unreadable = 0;
+    for path in &files {
+        let shown = path.strip_prefix(folder).unwrap_or(path).display();
+        let clip = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|data| owanimclip::read(&data).map_err(|e| e.to_string()));
+        match clip {
+            Ok(clip) => {
+                let of_model = known.as_ref().map_or(String::new(), |known| {
+                    let count = clip
+                        .bones
+                        .iter()
+                        .filter(|b| known.contains(&b.name))
+                        .count();
+                    format!(", {count} connus du modèle")
+                });
+                println!(
+                    "{shown} : {:.2} s, {} images à {} i/s, {} os{of_model}, écart de boucle {:.1}°",
+                    clip.duration(),
+                    clip.frames,
+                    clip.fps,
+                    clip.bones.len(),
+                    clip.loop_gap()
+                );
+            }
+            Err(error) => {
+                unreadable += 1;
+                println!("{shown} : illisible, {error}");
+            }
+        }
+    }
+    println!("{} animation(s), {unreadable} illisible(s)", files.len());
+    Ok(())
 }
 
 fn is_map(path: &std::path::Path) -> bool {
@@ -697,6 +759,19 @@ fn write_output(output: Output, glb: Vec<u8>, collision: Option<Vec<u8>>) -> Res
 }
 
 fn main() -> ExitCode {
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if let [flag, folder, model @ ..] = args.as_slice()
+        && flag.as_os_str() == "--clips"
+        && model.len() <= 1
+    {
+        return match list_clips(folder, model.first().map(PathBuf::as_path)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("promethee-import : {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (output, input) = match parse_args() {
         Ok(parsed) => parsed,
         Err(message) => {
