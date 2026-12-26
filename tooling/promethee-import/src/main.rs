@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use promethee_import::{owanimclip, owmap, owmdl, to_gltf};
+use promethee_import::{motion, owanimclip, owmap, owmdl, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
 const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\noption :\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
@@ -95,13 +95,13 @@ fn parse_args() -> Result<(Output, PathBuf), String> {
 
 /// Décrit les animations d'un dossier et de ses sous-dossiers.
 fn list_clips(folder: &std::path::Path, model: Option<&std::path::Path>) -> Result<(), String> {
-    let known: Option<std::collections::HashSet<String>> = model
+    let model = model
         .map(|path| {
             let data = std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
-            let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", path.display()))?;
-            Ok::<_, String>(model.bones.into_iter().map(|bone| bone.name).collect())
+            owmdl::read(&data).map_err(|e| format!("{} : {e}", path.display()))
         })
         .transpose()?;
+    let marks = model.as_ref().and_then(motion::Landmarks::find);
     let mut folders = vec![folder.to_owned()];
     let mut files = Vec::new();
     while let Some(folder) = folders.pop() {
@@ -123,30 +123,45 @@ fn list_clips(folder: &std::path::Path, model: Option<&std::path::Path>) -> Resu
         let clip = std::fs::read(path)
             .map_err(|e| e.to_string())
             .and_then(|data| owanimclip::read(&data).map_err(|e| e.to_string()));
-        match clip {
-            Ok(clip) => {
-                let of_model = known.as_ref().map_or(String::new(), |known| {
-                    let count = clip
-                        .bones
-                        .iter()
-                        .filter(|b| known.contains(&b.name))
-                        .count();
-                    format!(", {count} connus du modèle")
-                });
-                println!(
-                    "{shown} : {:.2} s, {} images à {} i/s, {} os{of_model}, écart de boucle {:.1}°",
-                    clip.duration(),
-                    clip.frames,
-                    clip.fps,
-                    clip.bones.len(),
-                    clip.loop_gap()
-                );
-            }
+        let clip = match clip {
+            Ok(clip) => clip,
             Err(error) => {
                 unreadable += 1;
                 println!("{shown} : illisible, {error}");
+                continue;
             }
+        };
+        println!(
+            "{shown} : {:.2} s, {} images à {} i/s, {} os, écart de boucle {:.1}°",
+            clip.duration(),
+            clip.frames,
+            clip.fps,
+            clip.bones.len(),
+            clip.loop_gap()
+        );
+        let Some(model) = &model else { continue };
+        let known =
+            |bone: &&owanimclip::BoneTracks| model.bones.iter().any(|b| b.name == bone.name);
+        print!(
+            "    {} os connus du modèle",
+            clip.bones.iter().filter(known).count()
+        );
+        if let Some(marks) = &marks {
+            let m = motion::Motion::of(model, &clip, marks);
+            print!(
+                ", vitesse {:.1} {:.1}, trajet {:.1}, bassin {:.2}, tête {:.2}, pieds {:.2}, mains {:.2} {:.2}, geste {:.2}",
+                m.velocity.x,
+                m.velocity.z,
+                m.travel,
+                m.pelvis,
+                m.head,
+                m.ground,
+                m.hands[0],
+                m.hands[1],
+                m.gesture
+            );
         }
+        println!();
     }
     println!("{} animation(s), {unreadable} illisible(s)", files.len());
     Ok(())
