@@ -23,9 +23,9 @@ use glam::camera::rh::{proj::directx::orthographic, view::look_at_mat4};
 /// `model.slang`).
 pub const DATA_WIDTH: usize = 1024;
 /// Côté minimal d'une case de la grille des lumières, en mètres.
-const MIN_CELL: f32 = 4.0;
+const MIN_CELL: f32 = 2.0;
 /// Cases par axe, au plus (la case grandit avec la carte).
-const MAX_CELLS: f32 = 48.0;
+const MAX_CELLS: f32 = 96.0;
 
 /// Seuil sous lequel une lumière ne compte plus : sa portée est la distance
 /// où couleur × intensité / distance² tombe à cette valeur. Choisi à l'œil.
@@ -79,6 +79,26 @@ impl MapLight {
         self.rotation * Vec3::Y
     }
 
+    /// Vrai si la lumière peut toucher la case `low`..`high`, à `range` au
+    /// plus et dans son cône. Jamais faux à tort : la case est arrondie à la
+    /// sphère qui la contient.
+    fn reaches(&self, range: f32, low: Vec3, high: Vec3) -> bool {
+        let nearest = self.position.clamp(low, high);
+        if nearest.distance_squared(self.position) > range * range {
+            return false;
+        }
+        let Some(half) = self.cone else {
+            return true;
+        };
+        let (sin, cos) = clamp_cone(half).sin_cos();
+        let toward = (low + high) * 0.5 - self.position;
+        let radius = (high - low).length() * 0.5;
+        let along = toward.dot(self.forward());
+        let aside = (toward.length_squared() - along * along).max(0.0).sqrt();
+        // Distance signée du centre au bord du cône.
+        aside * cos - along * sin <= radius
+    }
+
     /// Portée (m) pour une échelle donnée : là où la lumière tombe sous
     /// `threshold` ([`LightingLevel::threshold`]).
     pub fn range(&self, scale: f32, threshold: f32) -> f32 {
@@ -88,6 +108,11 @@ impl MapLight {
             .sqrt()
             .clamp(MIN_RANGE, MAX_RANGE)
     }
+}
+
+/// Demi-angle accepté pour un cône (sa tangente et son cosinus servent).
+fn clamp_cone(half: f32) -> f32 {
+    half.clamp(1e-3, 1.5)
 }
 
 /// Reflets des surfaces brillantes et métalliques (textures de surface). Le
@@ -310,7 +335,7 @@ impl LightGrid {
             let [r, g, b] = light.radiance.map(|c| c * scale);
             let (forward, up) = match light.cone {
                 Some(half) => {
-                    let half = half.clamp(1e-3, 1.5);
+                    let half = clamp_cone(half);
                     (
                         light.forward().extend(1.0 / half.tan()),
                         light.up().extend(half.cos()),
@@ -333,25 +358,30 @@ impl LightGrid {
         let first_cell = texels.len();
         let cells = size[0] * size[1] * size[2];
         texels.resize(first_cell + cells, [0.0; 4]);
+        // Chaque lumière ne visite que les cases de sa boîte.
+        let mut lists: Vec<Vec<u16>> = vec![Vec::new(); cells];
+        for (slot, (_, light, range)) in kept.iter().enumerate() {
+            let limit = |p: Vec3| ((p - low) / cell).floor().max(Vec3::ZERO).to_array();
+            let (from, to) = (
+                limit(light.position - *range),
+                limit(light.position + *range),
+            );
+            let [x, y, z] = [0, 1, 2].map(|a| from[a] as usize..=(to[a] as usize).min(size[a] - 1));
+            for z in z {
+                for y in y.clone() {
+                    for x in x.clone() {
+                        let corner = low + Vec3::new(x as f32, y as f32, z as f32) * cell;
+                        if light.reaches(*range, corner, corner + cell) {
+                            lists[x + size[0] * (y + size[1] * z)].push(slot as u16);
+                        }
+                    }
+                }
+            }
+        }
         // Cases voisines aux mêmes lumières : une seule liste.
-        let mut known: HashMap<Vec<usize>, usize> = HashMap::new();
+        let mut known: HashMap<Vec<u16>, usize> = HashMap::new();
         let mut busiest = 0;
-        for index in 0..cells {
-            let place = [
-                index % size[0],
-                index / size[0] % size[1],
-                index / size[0] / size[1],
-            ];
-            let corner = low + Vec3::from_array(place.map(|n| n as f32)) * cell;
-            let list: Vec<usize> = kept
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, light, range))| {
-                    let nearest = light.position.clamp(corner, corner + cell);
-                    nearest.distance_squared(light.position) <= range * range
-                })
-                .map(|(slot, _)| slot)
-                .collect();
+        for (index, list) in lists.into_iter().enumerate() {
             if list.is_empty() {
                 continue;
             }
@@ -362,7 +392,7 @@ impl LightGrid {
                 for four in list.chunks(4) {
                     let mut texel = [0.0; 4];
                     for (value, slot) in texel.iter_mut().zip(four) {
-                        *value = *slot as f32;
+                        *value = f32::from(*slot);
                     }
                     texels.push(texel);
                 }
@@ -479,6 +509,30 @@ mod tests {
                     assert!(listed.contains(&i), "lumière {i} absente à {point}");
                 }
             }
+        }
+    }
+
+    /// Un cône n'est rangé que dans les cases qu'il peut éclairer, mais dans
+    /// toutes celles-là.
+    #[test]
+    fn grid_follows_the_cone() {
+        for half in [0.05, 0.6, 1.4] {
+            let mut spot = light(0.0, 8.0);
+            spot.cone = Some(half);
+            spot.rotation = Quat::from_euler(EulerRot::XYZ, 0.7, 0.4, 0.0);
+            let grid = LightGrid::build(std::slice::from_ref(&spot), &[], &Lighting::default());
+            let range = spot.range(1.0, LIGHT_THRESHOLD);
+            let mut skipped = 0;
+            for i in 0..20_000 {
+                let r = |k: usize| ((i * k) % 1009) as f32 / 504.5 - 1.0;
+                let point = Vec3::new(r(17), r(131), r(577)) * range;
+                let lit =
+                    point.length() < range && point.normalize().dot(spot.forward()) > half.cos();
+                let listed = !grid.at(point).is_empty();
+                assert!(listed || !lit, "{point} éclairé mais absent");
+                skipped += usize::from(!listed);
+            }
+            assert!(skipped > 5_000, "{half} : {skipped}");
         }
     }
 

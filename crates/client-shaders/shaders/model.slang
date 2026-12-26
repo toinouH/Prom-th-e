@@ -345,33 +345,38 @@ float3 mapLights<let MODE : int>(float3 world, float3 normal, float3 view, float
         float number = rank == 0 ? four.x : (rank == 1 ? four.y : (rank == 2 ? four.z : four.w));
         int light = int(number) * 4;
         float4 position = lightTexel(light);
-        float4 colorLayer = lightTexel(light + 1);
-        float4 forward = lightTexel(light + 2);
-        float4 up = lightTexel(light + 3);
         float3 toLight = position.xyz - world;
         float distance2 = max(dot(toLight, toLight), 1e-4);
+        float3 direction = toLight * rsqrt(distance2);
         // Fin progressive à la portée : pas de bord net.
         float fade = saturate(1.0 - distance2 * position.w);
-        float attenuation = fade * fade / max(distance2, 0.01);
-        float3 direction = toLight * rsqrt(distance2);
-        float facing = max(dot(normal, direction), 0.0);
-        float3 received = colorLayer.rgb * (facing * attenuation);
-        // Lumière à cône : bord adouci sur le dernier cinquième, et texture
-        // projetée dans le cône.
-        float along = dot(-direction, forward.xyz);
-        float cone = forward.w > 0.0 ? smoothstep(up.w, lerp(up.w, 1.0, 0.2), along) : 1.0;
-        float3 projected = float3(1.0, 1.0, 1.0);
-        if (forward.w > 0.0 && colorLayer.w > 0.5 && along > 0.0)
+        float facing = dot(normal, direction);
+        // Hors de portée ou derrière la surface, la lumière n'apporte rien :
+        // le reste n'est ni lu ni calculé. C'est le cas le plus courant.
+        if (fade > 0.0 && facing > 0.0)
         {
-            float3 right = cross(forward.xyz, up.xyz);
-            float3 local = -direction / along;
-            float2 uv = float2(dot(local, right), -dot(local, up.xyz)) * forward.w * 0.5 + 0.5;
-            projected = projections.SampleLevel(projectionSampler, float3(uv, colorLayer.w - 1.0), 0.0).rgb;
+            float4 forward = lightTexel(light + 2);
+            float4 up = lightTexel(light + 3);
+            // Lumière à cône : bord adouci sur le dernier cinquième, et
+            // texture projetée dans le cône.
+            float along = dot(-direction, forward.xyz);
+            float cone = forward.w > 0.0 ? smoothstep(up.w, lerp(up.w, 1.0, 0.2), along) : 1.0;
+            if (cone > 0.0)
+            {
+                float4 colorLayer = lightTexel(light + 1);
+                float3 arrived = colorLayer.rgb * (facing * cone * fade * fade / max(distance2, 0.01));
+                if (forward.w > 0.0 && colorLayer.w > 0.5 && along > 0.0)
+                {
+                    float3 right = cross(forward.xyz, up.xyz);
+                    float3 local = -direction / along;
+                    float2 uv = float2(dot(local, right), -dot(local, up.xyz)) * forward.w * 0.5 + 0.5;
+                    arrived *= projections.SampleLevel(projectionSampler, float3(uv, colorLayer.w - 1.0), 0.0).rgb;
+                }
+                lightSum += arrived;
+                if (MODE >= REFLECT_MEDIUM)
+                    lightGloss += arrived * glossLobe<MODE>(normal, view, direction, rough);
+            }
         }
-        float3 arrived = received * cone * projected;
-        lightSum += arrived;
-        if (MODE >= REFLECT_MEDIUM)
-            lightGloss += arrived * glossLobe<MODE>(normal, view, direction, rough);
     }
     return lightSum;
 }

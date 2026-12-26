@@ -16,6 +16,7 @@ target/release/promethee --captures tooling/mesures/cout.toml --backend gl
 | `pixels.toml` | images par seconde selon la résolution, le lissage et chaque effet |
 | `relief.toml` | mêmes vues et même trajet, avec et sans relief des surfaces |
 | `reflets.toml` | mêmes vues et même trajet à chaque niveau de reflets, et avec Blinn-Phong |
+| `lampes.toml` | coût des lampes de la carte en 1080p, réglages au maximum |
 | `sondes.toml` | mêmes vues et même trajet, ambiance uniforme puis selon le ciel visible |
 | `ombres.toml` | images par seconde selon la qualité des ombres |
 | `marche.toml` | 36 vues le long d'un trajet, pour comparer deux versions ou deux backends |

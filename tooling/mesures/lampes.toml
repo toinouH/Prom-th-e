@@ -1,0 +1,99 @@
+# Coût des lampes de la carte, en 1080p et réglages au maximum. Les vues servent
+# à vérifier avec `comparer.py` que l'image ne change pas d'une version à l'autre.
+out = "captures/lampes"
+map = "practice-range"
+size = [1920, 1080]
+
+[[view]]
+name = "pilier"
+eye = [62.0, -0.5, -2.0]
+target = [72.0, -0.8, 5.0]
+lighting = "ultra"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
+
+[[view]]
+name = "mur"
+eye = [78.5, 0, -10]
+target = [82.6, 0.3, -12.6]
+lighting = "ultra"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
+
+[[view]]
+name = "ensemble"
+eye = [60, 8, 20]
+target = [84, -2, 14]
+lighting = "ultra"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
+
+[[view]]
+name = "plot"
+eye = [71.4, 2.42, 9.24]
+target = [81.0, -1.9, 15.0]
+lighting = "ultra"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
+
+[[view]]
+name = "pad"
+eye = [63.0, 3.0, -10.0]
+target = [71.0, -2.0, -15.0]
+lighting = "ultra"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
+
+[[path]]
+name = "moyenne-mat"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "medium"
+shadows = "high"
+reflections = "off"
+relief = true
+ambient_occlusion = true
+
+[[path]]
+name = "ultra-mat"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "ultra"
+shadows = "high"
+reflections = "off"
+relief = true
+ambient_occlusion = true
+
+[[path]]
+name = "ultra-reflets"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "ultra"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
+
+[[path]]
+name = "haute-reflets"
+points = [[62.0, -2.0, -6.0], [74.0, -2.0, -17.0], [62.0, -2.0, -2.0], [82.0, -2.0, 13.0]]
+speed = 14.0
+sweep = 60.0
+lighting = "high"
+shadows = "high"
+reflections = "medium"
+relief = true
+ambient_occlusion = true
