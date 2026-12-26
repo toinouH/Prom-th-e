@@ -568,6 +568,9 @@ struct Casters {
     base: u64,
     batches: Vec<(usize, usize, std::ops::Range<u32>)>,
     bytes: Vec<u8>,
+    /// Empreinte des poses : leur changement redessine l'ombre, sans renvoyer
+    /// les instances.
+    poses: Vec<u32>,
 }
 
 impl Casters {
@@ -586,7 +589,7 @@ impl Casters {
             });
             by_part.entry((mesh, part)).or_default().extend(casters);
         }
-        let (mut batches, mut bytes) = (Vec::new(), Vec::new());
+        let (mut batches, mut bytes, mut poses) = (Vec::new(), Vec::new(), Vec::new());
         let mut next = 0u32;
         for ((mesh, part), entries) in by_part {
             let start = next;
@@ -594,19 +597,21 @@ impl Casters {
                 for value in &entry.record[..16] {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
-                // Le reste de la fiche ne sert pas à l'ombre ; la pose y est
-                // notée pour redessiner l'ombre quand elle change.
-                bytes.extend_from_slice(&entry.pose.to_le_bytes());
-                bytes.resize(bytes.len() + (INSTANCE_FLOATS - 17) * 4, 0);
+                // Le reste de la fiche ne sert pas à l'ombre.
+                bytes.resize(bytes.len() + (INSTANCE_FLOATS - 16) * 4, 0);
+                if entry.pose != 0 {
+                    poses.push(entry.pose);
+                }
                 next += 1;
             }
             if next > start {
                 batches.push((mesh, part, start..next));
             }
         }
-        if batches == self.batches && bytes == self.bytes {
+        if batches == self.batches && bytes == self.bytes && poses == self.poses {
             return false;
         }
+        self.poses = poses;
         self.batches = batches;
         self.bytes = bytes;
         true

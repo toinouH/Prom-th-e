@@ -100,12 +100,13 @@ impl Rig {
         };
         let hips = shared([legs[0][0], legs[1][0]])?;
         let chest = shared([arms[0][0], arms[1][0]])?;
-        // Le buste tourne à la taille : premier os au-dessus du bassin.
+        // Le buste tourne à la taille : premier os au-dessus du bassin, qui
+        // ne porte pas les jambes.
         let hip_height = at(legs[0][0]).y;
         let spine = paths[chest]
             .iter()
             .copied()
-            .take_while(|index| *index != hips)
+            .take_while(|index| !paths[legs[0][0]].contains(index))
             .filter(|index| at(*index).y > hip_height + 0.02 * top)
             .last()
             .unwrap_or(chest);

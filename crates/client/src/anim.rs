@@ -76,6 +76,15 @@ impl Animator {
             let airborne = motion.airborne.unwrap_or(self.velocity.y.abs() > 2.5);
             self.air += (f32::from(u8::from(airborne)) - self.air) * ease(12.0);
             self.run += (f32::from(u8::from(motion.sprinting)) - self.run) * ease(10.0);
+            // À l'arrêt, une pose exactement fixe : rien à renvoyer au GPU.
+            if self.velocity.length() < 0.02 {
+                self.velocity = Vec3::ZERO;
+            }
+            for part in [&mut self.air, &mut self.run] {
+                if *part < 1e-3 {
+                    *part = 0.0;
+                }
+            }
             let flat = self.velocity.with_y(0.0) / size;
             let cycle = stride(flat.length(), flat.normalize_or(Vec3::Z));
             self.phase = (self.phase + flat.length() * dt / cycle).fract();
