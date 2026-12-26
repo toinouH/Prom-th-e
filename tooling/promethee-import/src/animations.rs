@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::owanimclip::{self, Clip};
+use crate::owentity;
 
 const DEFAULT: &str = include_str!("../data/animations.toml");
 
@@ -65,6 +66,51 @@ impl Table {
     }
 }
 
+/// Modèles qui accompagnent le corps d'un héros, d'après les entités
+/// exportées avec lui : son arme, et ses bras à la première personne.
+#[derive(Debug, Default, PartialEq)]
+pub struct Gear {
+    pub weapon: Option<PathBuf>,
+    pub arms: Option<PathBuf>,
+}
+
+/// Point d'attache de l'arme tenue en main.
+pub const WEAPON_POINT: &str = "hardpoint_000A";
+
+/// Cherche l'arme et les bras du héros dont `body` est le corps
+/// (`<export>/Models/<modèle>/<modèle>.owmdl`).
+pub fn gear(body: &Path) -> Gear {
+    let mut gear = Gear::default();
+    let Some(root) = body.ancestors().nth(3) else {
+        return gear;
+    };
+    let read = |name: &str| {
+        // Le nom vient d'un fichier : rester dans le dossier des entités.
+        if name.contains(['/', '\\']) || name.contains("..") {
+            return None;
+        }
+        let relative = format!("Entities/{name}/{name}.owentity");
+        let entity = owentity::read(&std::fs::read(root.join(&relative)).ok()?).ok()?;
+        let model = owentity::resolve(&relative, &entity).map(|(model, _)| root.join(model));
+        Some((entity, model))
+    };
+    for (view, first_person) in [("Gameplay3P", false), ("Gameplay1P", true)] {
+        let Some((entity, model)) = read(view) else {
+            continue;
+        };
+        if first_person {
+            gear.arms = model.filter(|path| path.is_file());
+        }
+        let held = entity
+            .children
+            .iter()
+            .find(|c| c.point.as_deref() == Some(WEAPON_POINT));
+        let weapon = held.and_then(|child| read(&child.name)?.1);
+        gear.weapon = gear.weapon.or(weapon.filter(|path| path.is_file()));
+    }
+    gear
+}
+
 /// Fichiers `.owanimclip` d'un dossier et de ses sous-dossiers, par numéro.
 pub fn files(folder: &Path) -> BTreeMap<String, PathBuf> {
     let mut folders = vec![folder.to_owned()];
@@ -91,7 +137,7 @@ mod tests {
     #[test]
     fn the_table_covers_every_direction() {
         let table = Table::builtin();
-        for entry in &table.model {
+        for entry in table.model.iter().filter(|e| e.clips.contains_key("run_0")) {
             for direction in 0..8 {
                 assert!(entry.clips.contains_key(&format!("run_{direction}")));
             }

@@ -118,10 +118,7 @@ pub fn to_glb_with(
     clips: &[(String, Clip)],
 ) -> (Vec<u8>, Report) {
     let mut b = Builder::default();
-    let mut report = Report {
-        hardpoints_skipped: model.hardpoints.len(),
-        ..Report::default()
-    };
+    let mut report = Report::default();
     let has_skin = !model.bones.is_empty();
 
     // Matériaux provisoires, un par identifiant, dans un ordre stable.
@@ -186,6 +183,27 @@ pub fn to_glb_with(
             nodes.push(node);
             if bone.parent.is_none() {
                 root_children.push(json!(bone_node(index)));
+            }
+        }
+        // Points d'attache : des nœuds portés par leur os.
+        let world = bone_world_matrices(model);
+        for point in &model.hardpoints {
+            let Some(bone) = model.bones.iter().position(|b| b.name == point.bone) else {
+                report.hardpoints_skipped += 1;
+                continue;
+            };
+            let place = Mat4::from_rotation_translation(point.rotation.normalize(), point.position);
+            let (_, turn, at) = (world[bone].inverse() * place).to_scale_rotation_translation();
+            let index = nodes.len();
+            nodes.push(json!({
+                "name": point.name,
+                "translation": at.to_array(),
+                "rotation": turn.normalize().to_array(),
+            }));
+            let holder = &mut nodes[bone_node(bone)];
+            match holder.get_mut("children").and_then(Value::as_array_mut) {
+                Some(children) => children.push(json!(index)),
+                None => holder["children"] = json!([index]),
             }
         }
         nodes[0]["children"] = json!(root_children);

@@ -22,6 +22,7 @@ use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{aim, trace};
 use promethee_sim::heroes::{Kit, Rockets, SOLDIER_76};
 
+use crate::gear::{self, Hands};
 use crate::menu::Fonts;
 use crate::sim::{Game, HeroModel, SimulationSet};
 
@@ -182,6 +183,12 @@ pub struct Combat {
     /// Dernier départ de balle du joueur (recul de l'arme).
     fired_at: Option<f64>,
     pub downed: u32,
+    /// Début du rechargement en cours.
+    reload_at: Option<f64>,
+    /// Bout du canon affiché, repère de la vue (+X : à gauche).
+    muzzle: Option<Vec3>,
+    /// Passage à la marche, de 0 à 1.
+    moving: f32,
     /// Passage à la course, de 0 à 1.
     run: f32,
     /// Dernière image où l'arme a été dessinée.
@@ -196,7 +203,31 @@ impl Combat {
             .map_or(0.0, |at| (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0))
     }
 
-    /// L'arme d'un personnage, posée en `place`.
+    /// Avancée du rechargement du joueur, de 0 à 1. Elle suit l'horloge de
+    /// l'affichage : la simulation, elle, avance par pas.
+    pub fn reload(&mut self, player: &LocalPlayer, now: f64) -> Option<f32> {
+        let length = player.kit.weapon.reload;
+        let left = player.weapon.map_or(0.0, |weapon| weapon.reload);
+        if left <= 0.0 || length <= 0.0 {
+            self.reload_at = None;
+            return None;
+        }
+        let simulated = now - f64::from(length - left);
+        let start = self
+            .reload_at
+            .filter(|start| (start - simulated).abs() < 0.1)
+            .unwrap_or(simulated);
+        self.reload_at = Some(start);
+        Some(((now - start) as f32 / length).clamp(0.0, 1.0))
+    }
+
+    /// Départ des balles affiché, pour un œil et un regard donnés.
+    fn muzzle(&self, eye: Vec3, look: Vec3) -> Vec3 {
+        self.muzzle
+            .map_or_else(|| muzzle(eye, look), |at| eye + view_rotation(look) * at)
+    }
+
+    /// Fusil en blocs d'un personnage sans modèle d'arme, posé en `place`.
     pub fn rifle(&mut self, place: Mat4) -> ModelInstance {
         self.models.get_or_insert_with(Models::new).rifle.at(place)
     }
@@ -219,7 +250,7 @@ impl Combat {
         );
         let (eye, look) = (Vec3::from(origin), Vec3::from(direction));
         self.fired_at = Some(now);
-        self.add(muzzle(eye, look), impact.point.into(), now);
+        self.add(self.muzzle(eye, look), impact.point.into(), now);
         if impact.target.is_none() {
             self.mark(impact.point.into(), impact.normal.into(), 1.0, now);
         }
@@ -233,7 +264,7 @@ impl Combat {
         self.fired_at = Some(now);
         self.rockets.push(Flying {
             shooter: None,
-            from: muzzle(origin.into(), direction.into()),
+            from: self.muzzle(origin.into(), direction.into()),
             to: end.point.into(),
             speed: rockets.speed,
             at: now,
@@ -306,11 +337,13 @@ impl Combat {
         &mut self,
         camera: &ModelCamera,
         player: &LocalPlayer,
+        hero: Option<&HeroModel>,
         first_person: bool,
         now: f64,
         out: &mut Vec<ModelInstance>,
     ) {
         let kick = self.kick(now);
+        let reload = self.reload(player, now);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
         self.blasts.retain(|(_, at)| now - at < BLAST);
@@ -387,25 +420,39 @@ impl Combat {
                 Mat4::from_scale_rotation_translation(Vec3::splat(radius), Quat::IDENTITY, *point);
             out.push(models.blast[step].at(place));
         }
-        let Some(weapon) = player.weapon.filter(|_| first_person) else {
+        self.muzzle = None;
+        if player.weapon.is_none() || !first_person {
             return;
-        };
+        }
         let look = (camera.target - camera.eye).normalize_or(Vec3::Z);
-        // Rechargement : l'arme s'abaisse puis revient.
-        let half = player.kit.weapon.reload * 0.5;
-        let lowered = if weapon.reload > 0.0 {
-            ((half - (weapon.reload - half).abs()) / 0.25).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
         // En course, l'arme se met en travers et se balance.
         let since = (now - self.drawn_at).clamp(0.0, 0.1) as f32;
         self.drawn_at = now;
         let goal = f32::from(u8::from(player.sprinting));
         self.run += (goal - self.run) * (1.0 - (-14.0 * since).exp());
+        let [x, _, z] = player.predicted.velocity;
+        let walking = player.predicted.grounded && x.hypot(z) > 1.0;
+        let goal = f32::from(u8::from(walking));
+        self.moving += (goal - self.moving) * (1.0 - (-10.0 * since).exp());
+        let view = view_rotation(look);
+        let hands = Hands {
+            moving: self.moving,
+            sprint: self.run,
+            kick,
+            reload,
+        };
+        let gear = hero.and_then(|hero| hero.arms.as_deref().zip(hero.weapon.as_deref()));
+        if let Some((shown, muzzle)) =
+            gear.and_then(|gear| gear::first_person(gear, camera, view, hands, now))
+        {
+            out.extend(shown);
+            self.muzzle = Some(muzzle);
+            return;
+        }
+        // Fusil en blocs. Rechargement : il s'abaisse puis revient.
+        let lowered = reload.map_or(0.0, |part| (part.min(1.0 - part) * 5.6).clamp(0.0, 1.0));
         let sway = (now * 11.0).sin() as f32 * 0.012 * self.run;
         let across = Quat::from_rotation_y(0.7 * self.run);
-        let view = view_rotation(look);
         let offset = Vec3::new(
             0.15 + sway,
             -0.15 - lowered * 0.25 - self.run * 0.05 + sway.abs(),
@@ -581,6 +628,8 @@ pub fn robot() -> HeroModel {
     HeroModel {
         mesh: Arc::new(mesh),
         materials: None,
+        weapon: None,
+        arms: None,
     }
 }
 

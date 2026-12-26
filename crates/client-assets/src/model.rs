@@ -21,7 +21,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::Gltf;
 
 use crate::rig::{self, Joint, Rig};
-use crate::skeleton::{Bone, Local, Skeleton, Tracks};
+use crate::skeleton::{Armature, Bone, Local, Points, Skeleton, Tracks};
 use crate::texture::{DDS_MIME, TextureData};
 
 /// Sommet tel qu'envoyé au GPU : 14 `f32` et 4 octets signés, 60 octets.
@@ -70,9 +70,17 @@ pub struct ModelMesh {
     /// Squelette d'un humanoïde ; [`Vertex::uv1`] porte alors les segments
     /// (ou os, avec un squelette complet) et poids de chaque sommet ([`rig::pack`]).
     pub rig: Option<Rig>,
+    /// Os et animations d'un modèle qui n'est pas un personnage entier (arme,
+    /// bras) ; [`Vertex::uv1`] porte alors les os.
+    pub armature: Option<Armature>,
 }
 
 impl ModelMesh {
+    /// Peut être affiché dans une pose : ses sommets désignent leurs os.
+    pub fn posable(&self) -> bool {
+        self.rig.is_some() || self.armature.is_some()
+    }
+
     /// Sommets en octets (petit-boutiste), dans l'ordre de [`Vertex`].
     pub fn vertex_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.vertices.len() * Vertex::SIZE);
@@ -120,6 +128,11 @@ pub enum ModelError {
 
 /// Nom du modèle dans un paquet (voir `promethee-pack`).
 pub const MODEL_FILE: &str = "model.glb";
+/// Arme d'un héros, et ses bras à la première personne (facultatifs).
+pub const WEAPON_FILE: &str = "weapon.glb";
+pub const ARMS_FILE: &str = "arms.glb";
+/// Début du nom des nœuds qui sont des points d'attache.
+const POINT: &str = "hardpoint_";
 
 /// Limite de sommets d'un modèle : au-delà, le fichier est refusé.
 pub const MAX_VERTICES: usize = 4_000_000;
@@ -137,6 +150,16 @@ pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, ModelError> {
 pub fn load_glb_textured(
     bytes: &[u8],
 ) -> Result<(ModelMesh, Vec<Option<TextureData>>), ModelError> {
+    load(bytes, true)
+}
+
+/// Comme [`load_glb_textured`], pour l'arme ou les bras d'un héros : ses os et
+/// ses animations sont gardés tels quels ([`ModelMesh::armature`]).
+pub fn load_glb_gear(bytes: &[u8]) -> Result<(ModelMesh, Vec<Option<TextureData>>), ModelError> {
+    load(bytes, false)
+}
+
+fn load(bytes: &[u8], person: bool) -> Result<(ModelMesh, Vec<Option<TextureData>>), ModelError> {
     let gltf = Gltf::from_slice(bytes)?;
     let blob = gltf.blob.as_deref();
     let document = &gltf.document;
@@ -163,19 +186,27 @@ pub fn load_glb_textured(
                 position: globals[*node].transform_point3(Vec3::ZERO),
             })
             .collect();
-        let (mut rig, segments) = Rig::find(&joints)?;
         // Au-delà, un sommet ne pourrait pas désigner son os.
-        let whole = (joints.len() <= rig::MAX_MATRICES)
-            .then(|| skeleton(document, blob, &globals, &nodes, &joints, &segments))
-            .flatten();
-        let matrices: Vec<u16> = match whole {
-            Some(skeleton) => {
-                rig.skeleton = Some(skeleton);
-                (0..).take(joints.len()).collect()
-            }
-            None => segments.into_iter().map(u16::from).collect(),
+        let small = joints.len() <= rig::MAX_MATRICES;
+        let whole = |segments: &[u8]| {
+            let bones = small.then_some(segments)?;
+            armature(document, blob, &globals, &nodes, &joints, bones)
         };
-        mesh.rig = Some(rig);
+        let every = (0..).take(joints.len()).collect();
+        let matrices: Vec<u16> = if person {
+            let (mut rig, segments) = Rig::find(&joints)?;
+            rig.skeleton = whole(&segments).filter(moves).and_then(Skeleton::new);
+            let full = rig.skeleton.is_some();
+            mesh.rig = Some(rig);
+            if full {
+                every
+            } else {
+                segments.into_iter().map(u16::from).collect()
+            }
+        } else {
+            mesh.armature = Some(whole(&vec![0; joints.len()])?);
+            every
+        };
         let segments: std::collections::HashMap<usize, u16> =
             nodes.into_iter().zip(matrices).collect();
         Some(segments)
@@ -899,16 +930,22 @@ fn push_primitive(
     Ok(())
 }
 
-/// Squelette complet et ses animations, si le fichier a au moins l'arrêt et
-/// la course dans les huit directions. `nodes` : le nœud de chaque os.
-fn skeleton(
+/// Un héros joue ses animations s'il a au moins l'arrêt et la course dans les
+/// huit directions.
+fn moves(armature: &Armature) -> bool {
+    let has = |name: &str| armature.clips.contains_key(name);
+    has("idle") && (0..8).all(|direction| has(&format!("run_{direction}")))
+}
+
+/// Os, animations et points d'attache. `nodes` : le nœud de chaque os.
+fn armature(
     document: &gltf::Document,
     blob: Option<&[u8]>,
     globals: &[Mat4],
     nodes: &[usize],
     joints: &[Joint],
     segments: &[u8],
-) -> Option<Skeleton> {
+) -> Option<Armature> {
     use gltf::animation::util::ReadOutputs;
     let of_node: std::collections::HashMap<usize, usize> = nodes
         .iter()
@@ -940,9 +977,17 @@ fn skeleton(
         }
         clips.insert(animation.name().unwrap_or_default().to_owned(), tracks);
     }
-    let runs = (0..8).all(|direction| clips.contains_key(&format!("run_{direction}")));
-    if !runs || !clips.contains_key("idle") {
-        return None;
+    let mut points = Points::new();
+    for (&node, &joint) in &of_node {
+        let Some(node) = document.nodes().nth(node) else {
+            continue;
+        };
+        for child in node.children() {
+            if let Some(name) = child.name().filter(|name| name.starts_with(POINT)) {
+                let place = Mat4::from_cols_array_2d(&child.transform().matrix());
+                points.insert(name.to_owned(), (joint, place));
+            }
+        }
     }
     let document_nodes: Vec<_> = document.nodes().collect();
     let bones = joints
@@ -959,7 +1004,7 @@ fn skeleton(
             }
         })
         .collect();
-    Skeleton::new(bones, clips)
+    Armature::new(bones, clips, points)
 }
 
 /// Note dans chaque sommet ses segments et leurs poids ; `of_joint` : le
@@ -1144,6 +1189,7 @@ mod tests {
     fn finds_the_ground_under_a_point() {
         let floor = |y: f32| ModelMesh {
             rig: None,
+            armature: None,
             vertices: [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
                 .map(|[x, z]| Vertex {
                     position: [x, y, z],

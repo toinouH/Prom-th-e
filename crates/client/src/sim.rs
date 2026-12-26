@@ -18,8 +18,9 @@ use std::sync::Arc;
 
 use bevy::math::{Mat4, Quat, Vec3};
 use bevy::prelude::*;
-use client_assets::library::Category;
+use client_assets::library::{Category, InstalledPackage};
 use client_assets::model::{self, ModelMesh};
+use client_assets::texture::TextureData;
 use client_game::{Change, GameWorld, shown_position};
 use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
 use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
@@ -27,6 +28,7 @@ use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
 use crate::ContentLibrary;
 use crate::anim::{Animator, Motion};
 use crate::combat::{self, Combat, fallen};
+use crate::gear::Gear;
 use crate::sandbox::{Input, View};
 use crate::viewer::{Orbit, PreviewHero};
 
@@ -447,34 +449,69 @@ impl MapScene {
 pub struct HeroModel {
     pub mesh: Arc<ModelMesh>,
     pub materials: Option<Arc<[PartMaterial]>>,
+    pub weapon: Option<Arc<Gear>>,
+    /// Bras à la première personne.
+    pub arms: Option<Arc<Gear>>,
+}
+
+/// Matériaux d'un modèle, d'après la texture de couleur de chaque partie ;
+/// `None` : aucune n'en a.
+pub fn materials(textures: Vec<Option<TextureData>>) -> Option<Arc<[PartMaterial]>> {
+    textures.iter().any(Option::is_some).then(|| {
+        textures
+            .into_iter()
+            .map(|texture| PartMaterial {
+                color: [1.0; 3],
+                base_color: texture.map(Arc::new),
+                cutout: false,
+                second_color: None,
+                hidden: false,
+                overlay: false,
+                translucent: None,
+                additive: false,
+                occlusion: None,
+                occlusion_uv1: false,
+                normals: None,
+                surface: None,
+            })
+            .collect()
+    })
 }
 
 impl HeroModel {
-    /// Lit le `model.glb` d'un paquet de héros.
-    pub fn from_glb(bytes: &[u8]) -> Result<Self, String> {
+    /// Lit un paquet de héros : son corps et, s'il les a, son arme et ses bras
+    /// à la première personne (illisibles, ils sont signalés et oubliés).
+    pub fn load(package: &InstalledPackage) -> Result<Self, String> {
+        let read = |file: &str| {
+            let path = package.file(file);
+            std::fs::read(&path).map_err(|error| format!("{} : {error}", path.display()))
+        };
+        let gear = |file: &str| {
+            if !package.manifest.entries.iter().any(|e| e.path == file) {
+                return None;
+            }
+            match read(file).and_then(|bytes| Gear::from_glb(&bytes)) {
+                Ok(gear) => Some(Arc::new(gear)),
+                Err(error) => {
+                    warn!("héros « {} », {file} : {error}", package.name);
+                    None
+                }
+            }
+        };
+        Ok(Self {
+            weapon: gear(model::WEAPON_FILE),
+            arms: gear(model::ARMS_FILE),
+            ..Self::from_glb(&read(model::MODEL_FILE)?)?
+        })
+    }
+
+    fn from_glb(bytes: &[u8]) -> Result<Self, String> {
         let (mesh, textures) = model::load_glb_textured(bytes).map_err(|e| e.to_string())?;
-        let materials = textures.iter().any(Option::is_some).then(|| {
-            textures
-                .into_iter()
-                .map(|texture| PartMaterial {
-                    color: [1.0; 3],
-                    base_color: texture.map(Arc::new),
-                    cutout: false,
-                    second_color: None,
-                    hidden: false,
-                    overlay: false,
-                    translucent: None,
-                    additive: false,
-                    occlusion: None,
-                    occlusion_uv1: false,
-                    normals: None,
-                    surface: None,
-                })
-                .collect()
-        });
         Ok(Self {
             mesh: Arc::new(mesh),
-            materials,
+            materials: materials(textures),
+            weapon: None,
+            arms: None,
         })
     }
 
@@ -484,6 +521,8 @@ impl HeroModel {
         Self {
             mesh: Arc::new(mesh),
             materials: None,
+            weapon: None,
+            arms: None,
         }
     }
 
@@ -651,8 +690,15 @@ fn build_scene(
         if let (Some(animators), Some(rig)) = (animators.as_mut(), &model.mesh.rig) {
             let animator = animators.0.entry(who).or_default();
             let posed = animator.update(rig, &motion, now);
-            if let (Some(weapon), Some(combat)) = (posed.weapon, combat) {
-                instances.push(combat.rifle(transform * weapon));
+            if let Some(held) = posed.weapon {
+                let place = transform * held;
+                match (&model.weapon, combat) {
+                    (Some(weapon), _) => {
+                        instances.push(weapon.weapon(place, "reload_body", motion.reload));
+                    }
+                    (None, Some(combat)) => instances.push(combat.rifle(place)),
+                    (None, None) => {}
+                }
             }
             instance.pose = Some(posed.pose);
         }
@@ -694,6 +740,7 @@ fn build_scene(
                     sprinting: local.sprinting,
                     armed: local.weapon.is_some(),
                     kick: combat.as_ref().map_or(0.0, |combat| combat.kick(now)),
+                    reload: combat.as_mut().and_then(|combat| combat.reload(local, now)),
                 };
                 let combat = combat.as_deref_mut();
                 place(None, &preview.0, transform, motion, combat, &mut instances);
@@ -739,7 +786,15 @@ fn build_scene(
         );
     }
     if let (Some(mut combat), Some(camera)) = (combat, camera) {
-        combat.instances(&camera, &game.local, first_person, now, &mut instances);
+        let hero = preview.as_ref().map(|preview| &preview.0);
+        combat.instances(
+            &camera,
+            &game.local,
+            hero,
+            first_person,
+            now,
+            &mut instances,
+        );
     }
     if let Some(animators) = &mut animators {
         let known = |who: &Option<EntityId>| who.is_none_or(|id| game.remotes.contains_key(&id));
@@ -809,17 +864,13 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
 
 fn load_hero(library: Option<&ContentLibrary>, name: &str) -> Option<HeroModel> {
     let package = library?.0.of(Category::Hero).find(|p| p.name == name)?;
-    let path = package.file(model::MODEL_FILE);
-    match std::fs::read(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| HeroModel::from_glb(&bytes))
-    {
+    match HeroModel::load(package) {
         Ok(model) => {
             info!("simulation : modèle du héros « {name} » chargé");
             Some(model)
         }
         Err(error) => {
-            warn!("simulation : {} illisible : {error}", path.display());
+            warn!("simulation : héros « {name} » illisible : {error}");
             None
         }
     }
@@ -923,6 +974,7 @@ mod pick_tests {
     fn quads(spec: &[(f32, f32)]) -> ModelMesh {
         let mut mesh = ModelMesh {
             rig: None,
+            armature: None,
             vertices: Vec::new(),
             indices: Vec::new(),
             parts: Vec::new(),
@@ -975,6 +1027,7 @@ mod pick_tests {
         let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let mesh = ModelMesh {
             rig: None,
+            armature: None,
             vertices: corners
                 .iter()
                 .map(|&[x, y]| Vertex {

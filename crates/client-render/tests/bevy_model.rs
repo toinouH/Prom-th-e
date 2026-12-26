@@ -313,6 +313,7 @@ fn textured_quad() -> ModelMesh {
     let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
     ModelMesh {
         rig: None,
+        armature: None,
         vertices: corners
             .iter()
             .map(|&[x, y]| Vertex {

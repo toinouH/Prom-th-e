@@ -5,8 +5,12 @@
 #
 # Noms lus par le client : idle (arrêt, arme en joue), run_0 à run_7
 # (directions tous les 45°, 0 : avant, 2 : gauche, 4 : arrière, 6 : droite),
-# sprint_0, sprint_1 et sprint_7, air (en l'air). Une animation absente est
-# remplacée par les mouvements calculés du client.
+# sprint_0, sprint_1 et sprint_7, air (en l'air), reload (rechargement ; seul
+# le buste la joue). Sans idle ni run_0 à run_7, le client calcule lui-même les
+# mouvements du corps.
+# Bras à la première personne : idle, run, sprint, reload.
+# Arme : idle, reload (vue à la première personne) et reload_body (avec le corps),
+# de même durée que le rechargement des bras et du corps.
 
 [[model]]
 # Soldat 76, corps (skin Overwatch Classic, 2.26.0.1).
@@ -25,3 +29,21 @@ sprint_0 = "000000001D04"
 sprint_1 = "00000000230A"
 sprint_7 = "000000002309"
 air = "00000000269C"
+reload = "00000000217F"
+
+[[model]]
+# Soldat 76, bras à la première personne (entité Gameplay1P).
+id = "000000001289"
+[model.clips]
+idle = "000000001BFA"
+run = "000000001C05"
+sprint = "000000001C27"
+reload = "000000001C00"
+
+[[model]]
+# Fusil de Soldat 76 (entité « Heavy Pulse Rifle »).
+id = "0000000013C6"
+[model.clips]
+idle = "000000001CEB"
+reload = "000000001D8C"
+reload_body = "000000002181"

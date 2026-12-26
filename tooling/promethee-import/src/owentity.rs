@@ -15,8 +15,8 @@
 //! ```
 //!
 //! Chaînes au format .NET (longueur en entier variable, puis UTF-8). Seuls
-//! le modèle et son model look servent : les enfants (accrochés à des points
-//! d'attache du squelette) et les effets ne sont pas encore pris en charge.
+//! le modèle, son model look et, pour un héros, les enfants accrochés à des
+//! points d'attache du squelette (son arme) servent ; pas les effets.
 
 use crate::reader::{ReadResult, Reader};
 
@@ -29,10 +29,19 @@ pub struct Entity {
     pub model: Option<String>,
     /// Nom du model look (sans le suffixe de type).
     pub look: Option<String>,
-    /// Enfants (non placés pour l'instant).
-    pub children: usize,
+    /// Entités accrochées à celle-ci (pas placées sur une carte).
+    pub children: Vec<Child>,
     /// Dossier de base des chemins, relatif au fichier de l'entité.
     pub base: String,
+}
+
+/// Entité accrochée à une autre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Child {
+    /// Nom de son fichier, sous `Entities/<nom>/`.
+    pub name: String,
+    /// Point d'attache du modèle (« hardpoint_000A »), sans « null ».
+    pub point: Option<String>,
 }
 
 fn named(text: String) -> Option<String> {
@@ -55,17 +64,19 @@ pub fn read(data: &[u8]) -> ReadResult<Entity> {
     for _ in 0..3 {
         r.u32()?;
     }
-    let children = r.count_i32("enfants")?;
-    if children > MAX_CHILDREN {
+    let count = r.count_i32("enfants")?;
+    if count > MAX_CHILDREN {
         return r.error("trop d'enfants");
     }
-    for _ in 0..children {
-        r.string()?;
+    let mut children = Vec::new();
+    for _ in 0..count {
+        let name = r.string()?;
         r.u64()?;
         r.u64()?;
         r.u32()?;
         r.u32()?;
-        r.string()?;
+        let point = named(r.string()?);
+        children.push(Child { name, point });
     }
     let look = named(r.string()?).map(|look| match look.split_once('.') {
         Some((stem, _)) => stem.to_owned(),
@@ -205,7 +216,7 @@ pub(crate) mod tests {
         let entity = read(&entity_bytes("000000000598.00C", "0000000004C9.01A", 1)).unwrap();
         assert_eq!(entity.model.as_deref(), Some("000000000598.00C"));
         assert_eq!(entity.look.as_deref(), Some("0000000004C9"));
-        assert_eq!(entity.children, 1);
+        assert_eq!(entity.children.len(), 1);
         let (model, look) = resolve(
             "Entities/00000000005F.003/00000000005F.003.owentity",
             &entity,

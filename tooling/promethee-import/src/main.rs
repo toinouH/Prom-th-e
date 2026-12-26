@@ -697,9 +697,34 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
             return Err("une carte .owmap s'importe avec --kind map".to_owned());
         }
         let (glb, collision) = import_map(&input)?;
-        return write_output(output, glb, Some(collision));
+        let kind = client_assets::AssetKind::Collision;
+        return write_output(output, glb, vec![(COLLISION_FILE, kind, collision)]);
     }
-    let data = std::fs::read(&input).map_err(|e| format!("{} : {e}", input.display()))?;
+    let glb = convert(&input)?;
+    // Un héros emporte son arme et ses bras à la première personne.
+    let mut extra = Vec::new();
+    if let Output::Package {
+        kind: PackageKind::Hero,
+        ..
+    } = &output
+    {
+        let gear = promethee_import::animations::gear(&input);
+        for (file, path) in [
+            (client_assets::model::WEAPON_FILE, gear.weapon),
+            (client_assets::model::ARMS_FILE, gear.arms),
+        ] {
+            match path {
+                Some(path) => extra.push((file, client_assets::AssetKind::Gltf, convert(&path)?)),
+                None => println!("{file} : pas trouvé dans les entités exportées"),
+            }
+        }
+    }
+    write_output(output, glb, extra)
+}
+
+/// Convertit un modèle, avec ses matériaux et ses animations, en glTF.
+fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
+    let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
     let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
     // Model look du modèle (`ModelLooks/<l>.owmat`, relatif au .owmdl) :
     // matériaux et textures de couleur, s'ils ont été exportés.
@@ -708,7 +733,7 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     let mut assets = to_gltf::MapAssets::default();
     let materials = read_materials(base, [look.as_str()], &mut assets);
     let entries = assets.looks.get(&look).cloned().unwrap_or_default();
-    let animations = promethee_import::animations::Table::builtin().load(&input);
+    let animations = promethee_import::animations::Table::builtin().load(input);
     let (glb, report) = to_gltf::to_glb_with(&model, &assets, &entries, &animations.clips);
 
     println!(
@@ -742,17 +767,22 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     }
     if report.hardpoints_skipped > 0 {
         println!(
-            "  {} point(s) d'attache pas encore exportés",
+            "  {} point(s) d'attache sans os connu",
             report.hardpoints_skipped
         );
     }
     if report.meshes_with_colors_skipped > 0 {
         println!("  seconde série de couleurs de sommets pas exportée");
     }
-    write_output(output, glb, None)
+    Ok(glb)
 }
 
-fn write_output(output: Output, glb: Vec<u8>, collision: Option<Vec<u8>>) -> Result<(), String> {
+/// Écrit le modèle et les fichiers qui l'accompagnent (nom, genre, contenu).
+fn write_output(
+    output: Output,
+    glb: Vec<u8>,
+    extra: Vec<(&str, client_assets::AssetKind, Vec<u8>)>,
+) -> Result<(), String> {
     match output {
         Output::Glb(path) => {
             std::fs::write(&path, glb).map_err(|e| format!("{} : {e}", path.display()))?;
@@ -760,15 +790,10 @@ fn write_output(output: Output, glb: Vec<u8>, collision: Option<Vec<u8>>) -> Res
         }
         Output::Package { kind, name, out } => {
             let mut package = pack_glb(kind, &name, glb).map_err(|e| e.to_string())?;
-            if let Some(collision) = collision {
-                // Côté « client » : le joueur en a besoin pour la prédiction.
+            for (file, kind, bytes) in extra {
+                // Côté « client » : même la collision, pour la prédiction.
                 package
-                    .add_file(
-                        COLLISION_FILE,
-                        client_assets::AssetKind::Collision,
-                        client_assets::Side::Client,
-                        collision,
-                    )
+                    .add_file(file, kind, client_assets::Side::Client, bytes)
                     .map_err(|e| e.to_string())?;
             }
             let dir = package.write(&out).map_err(|e| e.to_string())?;

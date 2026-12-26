@@ -17,6 +17,7 @@ mod combat;
 mod config;
 mod diagnostics;
 mod frame_limit;
+mod gear;
 #[cfg(not(target_arch = "wasm32"))]
 mod lamps;
 mod menu;
@@ -668,11 +669,7 @@ fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<s
         ));
         return None;
     };
-    let path = package.file(model::MODEL_FILE);
-    let loaded = std::fs::read(&path)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| sim::HeroModel::from_glb(&bytes));
-    match loaded {
+    match sim::HeroModel::load(package) {
         Ok(hero) => {
             notes.push(format!(
                 "héros affiché : {name} ({} sommets, {} triangles, {} partie(s) texturée(s) sur {})",
@@ -684,7 +681,7 @@ fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<s
             Some(hero)
         }
         Err(error) => {
-            notes.push(format!("{} illisible : {error}", path.display()));
+            notes.push(format!("héros « {name} » illisible : {error}"));
             None
         }
     }

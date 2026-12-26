@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Squelette complet d'un héros et ses animations, si son paquet en a.
+//! Squelette complet d'un héros, ou de son arme, et ses animations, si son
+//! paquet en a.
 //!
 //! Les pistes glTF sont échantillonnées une fois, au chargement
 //! ([`SAMPLE_RATE`]) : en jeu, une pose n'est plus qu'un mélange de tableaux.
@@ -61,14 +62,25 @@ impl Clip {
     }
 }
 
+/// Des os quelconques, leurs animations et leurs points d'attache.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Skeleton {
+pub struct Armature {
     pub bones: Vec<Bone>,
     pub clips: BTreeMap<String, Clip>,
+    /// Points d'attache : leur os, et leur place par rapport à lui.
+    pub points: Points,
     /// Os par profondeur croissante : un parent avant ses enfants.
     order: Vec<usize>,
     /// Repère du modèle → repère de l'os, en pose de référence.
     unposed: Vec<Mat4>,
+}
+
+pub type Points = BTreeMap<String, (usize, Mat4)>;
+
+/// Squelette d'un humanoïde.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skeleton {
+    armature: Armature,
     /// Os du buste, puis du haut du buste (qui porte les bras), et ceux
     /// qu'ils entraînent.
     pub torso: (usize, Vec<bool>),
@@ -85,25 +97,19 @@ pub struct Tracks {
     pub scales: Vec<(f32, Vec3)>,
 }
 
+impl std::ops::Deref for Skeleton {
+    type Target = Armature;
+
+    fn deref(&self) -> &Armature {
+        &self.armature
+    }
+}
+
 impl Skeleton {
-    /// `clips` : pour chaque animation, les pistes de chaque os (dans l'ordre
-    /// de `bones`). `None` si le squelette n'est pas celui d'un humanoïde.
-    pub fn new(bones: Vec<Bone>, clips: BTreeMap<String, Vec<Tracks>>) -> Option<Self> {
+    /// `None` si ce n'est pas le squelette d'un humanoïde.
+    pub fn new(armature: Armature) -> Option<Self> {
+        let (bones, order) = (&armature.bones, &armature.order);
         let count = bones.len();
-        let mut order = Vec::with_capacity(count);
-        let mut placed = vec![false; count];
-        while order.len() < count {
-            let before = order.len();
-            for (index, bone) in bones.iter().enumerate() {
-                if !placed[index] && bone.parent.is_none_or(|p| placed.get(p) == Some(&true)) {
-                    placed[index] = true;
-                    order.push(index);
-                }
-            }
-            if order.len() == before {
-                return None; // cycle
-            }
-        }
         // Premier os d'un segment : son parent est d'un autre segment.
         let segment = |index: usize| usize::from(bones[index].segment);
         let first = |wanted: usize| {
@@ -133,24 +139,73 @@ impl Skeleton {
         let pelvis = first(PELVIS + 9).and_then(|thigh| bones[thigh].parent)?;
         let (torso, chest) = ((torso, carried(torso)), (chest, carried(chest)));
         let mut skeleton = Self {
-            bones,
-            clips: BTreeMap::new(),
-            order,
-            unposed: Vec::new(),
+            armature,
             torso,
             chest,
             hands,
         };
-        let rest: Vec<Local> = skeleton.bones.iter().map(|bone| bone.rest).collect();
-        let globals = skeleton.globals(&rest);
-        skeleton.unposed = globals.iter().map(Mat4::inverse).collect();
-        for (name, tracks) in clips {
-            if let Some(clip) = skeleton.sample(&tracks) {
-                skeleton.clips.insert(name, clip);
-            }
-        }
         skeleton.lower_air(pelvis);
         Some(skeleton)
+    }
+
+    /// L'animation en l'air du jeu est décalée en hauteur (son origine n'est
+    /// pas aux pieds) : le bassin est ramené près de sa hauteur à l'arrêt.
+    fn lower_air(&mut self, pelvis: usize) {
+        let height = |clip: &Clip| self.globals(&clip.frames[0])[pelvis].w_axis.y;
+        let (Some(idle), Some(air)) = (self.clips.get("idle"), self.clips.get("air")) else {
+            return;
+        };
+        let shift = height(idle) - height(air);
+        let roots: Vec<usize> = (0..self.bones.len())
+            .filter(|index| self.bones[*index].parent.is_none())
+            .collect();
+        for frame in &mut self.armature.clips.get_mut("air").expect("présente").frames {
+            for root in &roots {
+                frame[*root].place.y += shift;
+            }
+        }
+    }
+}
+
+impl Armature {
+    /// `clips` : pour chaque animation, les pistes de chaque os (dans l'ordre
+    /// de `bones`). `None` si un os est son propre ancêtre.
+    pub fn new(
+        bones: Vec<Bone>,
+        clips: BTreeMap<String, Vec<Tracks>>,
+        points: Points,
+    ) -> Option<Self> {
+        let count = bones.len();
+        let mut order = Vec::with_capacity(count);
+        let mut placed = vec![false; count];
+        while order.len() < count {
+            let before = order.len();
+            for (index, bone) in bones.iter().enumerate() {
+                if !placed[index] && bone.parent.is_none_or(|p| placed.get(p) == Some(&true)) {
+                    placed[index] = true;
+                    order.push(index);
+                }
+            }
+            if order.len() == before {
+                return None; // cycle
+            }
+        }
+        let mut armature = Self {
+            bones,
+            clips: BTreeMap::new(),
+            points,
+            order,
+            unposed: Vec::new(),
+        };
+        let rest: Vec<Local> = armature.bones.iter().map(|bone| bone.rest).collect();
+        let globals = armature.globals(&rest);
+        armature.unposed = globals.iter().map(Mat4::inverse).collect();
+        for (name, tracks) in clips {
+            if let Some(clip) = armature.sample(&tracks) {
+                armature.clips.insert(name, clip);
+            }
+        }
+        Some(armature)
     }
 
     fn sample(&self, tracks: &[Tracks]) -> Option<Clip> {
@@ -183,24 +238,6 @@ impl Skeleton {
         })
     }
 
-    /// L'animation en l'air du jeu est décalée en hauteur (son origine n'est
-    /// pas aux pieds) : le bassin est ramené près de sa hauteur à l'arrêt.
-    fn lower_air(&mut self, pelvis: usize) {
-        let height = |clip: &Clip| self.globals(&clip.frames[0])[pelvis].w_axis.y;
-        let (Some(idle), Some(air)) = (self.clips.get("idle"), self.clips.get("air")) else {
-            return;
-        };
-        let shift = height(idle) - height(air);
-        let roots: Vec<usize> = (0..self.bones.len())
-            .filter(|index| self.bones[*index].parent.is_none())
-            .collect();
-        for frame in &mut self.clips.get_mut("air").expect("présente").frames {
-            for root in &roots {
-                frame[*root].place.y += shift;
-            }
-        }
-    }
-
     /// Place de chaque os dans le repère du modèle.
     pub fn globals(&self, pose: &[Local]) -> Vec<Mat4> {
         let mut globals = vec![Mat4::IDENTITY; self.bones.len()];
@@ -210,6 +247,12 @@ impl Skeleton {
             globals[index] = parent * pose[index].matrix();
         }
         globals
+    }
+
+    /// Place d'un point d'attache, d'après celles des os ([`Self::globals`]).
+    pub fn point(&self, globals: &[Mat4], name: &str) -> Option<Mat4> {
+        let (bone, offset) = self.points.get(name)?;
+        Some(globals[*bone] * *offset)
     }
 
     /// Déplacement de chaque os depuis la pose de référence : ce que le GPU
@@ -260,7 +303,8 @@ mod tests {
             }
             bones.push(bone(Some(1), 9 + side, Vec3::X * x));
         }
-        Skeleton::new(bones, clips).expect("squelette")
+        let armature = Armature::new(bones, clips, Points::new()).expect("sans cycle");
+        Skeleton::new(armature).expect("humanoïde")
     }
 
     #[test]

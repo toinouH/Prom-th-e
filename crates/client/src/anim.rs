@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use client_assets::rig::{ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
-use client_assets::skeleton::{self, Clip, Local};
+use client_assets::skeleton::{self, Armature, Clip, Local};
 use client_render::Pose;
 use promethee_sim::MOVE_SPEED;
 
@@ -38,6 +38,8 @@ pub struct Motion {
     pub armed: bool,
     /// Recul de l'arme, de 0 à 1.
     pub kick: f32,
+    /// Avancée du rechargement, de 0 à 1.
+    pub reload: Option<f32>,
 }
 
 /// Sans rien de neuf, la pose est refaite à cet intervalle, en secondes (elle
@@ -168,7 +170,11 @@ impl Animator {
             add(RUNS[direction], self.phase, weight * (1.0 - sprint));
             add(SPRINTS[direction], self.phase, weight * sprint);
         }
-        let mut globals = full.globals(&blend(full, &shares));
+        let mut pose = blend(full, &shares);
+        if let Some(part) = motion.reload {
+            reload(full, &mut pose, part);
+        }
+        let mut globals = full.globals(&pose);
 
         // Visée : le buste, puis le haut du buste, se penchent comme le regard.
         let pitch = motion.pitch * (1.0 - self.run);
@@ -184,7 +190,8 @@ impl Animator {
                 }
             }
         }
-        let weapon = motion.armed.then(|| {
+        let held = || full.point(&globals, WEAPON_POINT);
+        let between_hands = || {
             let [left, right] = full.hands.map(|[elbow, wrist]| {
                 let [elbow, wrist] = [elbow, wrist].map(|bone| globals[bone].w_axis.truncate());
                 wrist + (wrist - elbow).normalize_or_zero() * PALM
@@ -193,7 +200,8 @@ impl Animator {
             let aim = Quat::from_rotation_x(-motion.pitch);
             let turn = aim.slerp(turn_between(Vec3::Z, left - right), self.run);
             Mat4::from_rotation_translation(turn, right - turn * GRIP)
-        });
+        };
+        let weapon = motion.armed.then(|| held().unwrap_or_else(between_hands));
         Posed {
             pose: full.moves(&globals).into(),
             weapon,
@@ -323,8 +331,42 @@ const SPRINT: f32 = 1.5;
 /// Du poignet à la paume, en mètres.
 const PALM: f32 = 0.09;
 
+/// Point d'attache de l'arme tenue en main.
+pub const WEAPON_POINT: &str = "hardpoint_000A";
+
+/// Part d'une action (rechargement) dans la pose, selon son avancée : elle
+/// arrive et repart sans à-coup.
+pub fn presence(part: f32) -> f32 {
+    smooth(part.min(1.0 - part) / 0.08)
+}
+
+/// Le buste recharge ; les jambes continuent.
+fn reload(full: &skeleton::Skeleton, pose: &mut [Local], part: f32) {
+    let Some(clip) = full.clips.get("reload") else {
+        return;
+    };
+    let weight = presence(part);
+    let action = blend(full, &[(clip, part, 1.0)]);
+    // Le bassin tourne avec la course : le buste garde pourtant
+    // l'orientation qu'il a dans l'animation, donc l'arme aussi.
+    let (torso, carried) = &full.torso;
+    let turn = |matrix: Mat4| matrix.to_scale_rotation_translation().1;
+    let parent = full.bones[*torso].parent;
+    let base = full.bones[*torso].base;
+    let holder = turn(parent.map_or(base, |parent| full.globals(pose)[parent]));
+    let wanted = holder.inverse() * turn(full.globals(&action)[*torso]);
+    for (index, (local, action)) in pose.iter_mut().zip(&action).enumerate() {
+        if carried[index] {
+            let to = if index == *torso { wanted } else { action.turn };
+            local.turn = local.turn.slerp(to, weight);
+            local.place = local.place.lerp(action.place, weight);
+            local.scale = local.scale.lerp(action.scale, weight);
+        }
+    }
+}
+
 /// Mêle des animations : chacune à son avancée (0 à 1), avec son poids.
-fn blend(full: &skeleton::Skeleton, shares: &[(&Clip, f32, f32)]) -> Vec<Local> {
+pub fn blend(full: &Armature, shares: &[(&Clip, f32, f32)]) -> Vec<Local> {
     let total: f32 = shares.iter().map(|(_, _, weight)| weight).sum();
     if total <= 0.0 {
         return full.bones.iter().map(|bone| bone.rest).collect();
@@ -390,7 +432,7 @@ fn step(phase: f32, speed: f32, stride: f32) -> (f32, f32, f32) {
     (reach * (smooth(part) - 0.5), lift, tip)
 }
 
-fn smooth(t: f32) -> f32 {
+pub fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -602,7 +644,7 @@ mod tests {
     /// Squelette complet du robot : un os par segment, et des animations
     /// simples où seul le bassin bouge.
     fn animated() -> Rig {
-        use client_assets::skeleton::{Bone, Skeleton, Tracks};
+        use client_assets::skeleton::{Bone, Points, Skeleton, Tracks};
         let mut rig = rig();
         let parents = [
             None,
@@ -647,7 +689,13 @@ mod tests {
             .collect();
         clips.insert("idle".into(), clip(1.0, 1.0));
         clips.insert("sprint_0".into(), clip(20.0, 0.5));
-        rig.skeleton = Skeleton::new(bones, clips);
+        // Rechargement : le buste se tourne d'un quart.
+        let mut tracks = vec![Tracks::default(); bones.len()];
+        tracks[TORSO].turns = vec![(0.0, Quat::from_rotation_y(PI / 2.0)); 2];
+        tracks[TORSO].turns[1].0 = 1.0;
+        clips.insert("reload".into(), tracks);
+        let points = Points::from([(WEAPON_POINT.into(), (ARM + 5, Mat4::IDENTITY))]);
+        rig.skeleton = Armature::new(bones, clips, points).and_then(Skeleton::new);
         rig
     }
 
@@ -700,5 +748,33 @@ mod tests {
         assert!(posed.pose[LEG].transform_vector3(Vec3::Z).y.abs() < 1e-4);
         let barrel = posed.weapon.unwrap().transform_vector3(Vec3::Z);
         assert!((barrel.y - 0.6f32.sin()).abs() < 1e-3);
+    }
+
+    /// Rechargement : le buste seul le joue, et l'arme reste dans la main.
+    #[test]
+    fn reloading_moves_the_upper_body_and_the_weapon() {
+        let rig = animated();
+        let pose = |reload| {
+            let motion = Motion {
+                armed: true,
+                reload,
+                ..default()
+            };
+            Animator::default().update(&rig, &motion, 0.0)
+        };
+        let (still, half) = (pose(None), pose(Some(0.5)));
+        let ahead = |posed: &Posed, segment: usize| posed.pose[segment].transform_vector3(Vec3::Z);
+        assert!(ahead(&still, HEAD).z > 0.99);
+        assert!(ahead(&half, HEAD).x > 0.99, "{}", ahead(&half, HEAD));
+        assert!(ahead(&half, LEG).z > 0.99);
+        for posed in [&still, &half] {
+            let hand = joint(&rig, &posed.pose, ARM + 5);
+            let weapon = posed.weapon.unwrap().w_axis.truncate();
+            assert!(weapon.distance(hand) < 1e-4);
+        }
+        // Au début et à la fin : la pose d'avant.
+        for part in [0.0, 1.0] {
+            assert!(ahead(&pose(Some(part)), HEAD).z > 0.99);
+        }
     }
 }

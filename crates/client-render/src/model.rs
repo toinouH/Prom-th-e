@@ -1566,7 +1566,7 @@ fn group(
         if let Some(pose) = instance
             .pose
             .as_ref()
-            .filter(|_| instance.mesh.rig.is_some())
+            .filter(|_| instance.mesh.posable())
             .filter(|pose| pose.len() * POSE_TEXELS <= groups.pose_limit)
             .filter(|_| groups.poses.len() < groups.pose_limit)
         {
