@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use client_assets::rig::{ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
 use client_assets::skeleton::{self, Armature, Clip, Local};
 use client_render::Pose;
-use promethee_sim::MOVE_SPEED;
+use promethee_sim::{CROUCH_SPEED, MOVE_SPEED};
 
 /// Taille pour laquelle les distances de ce fichier sont écrites, en mètres
 /// (longueur de jambe) : elles suivent celle du personnage.
@@ -33,6 +33,8 @@ pub struct Motion {
     pub pitch: f32,
     /// En l'air ; `None` : à deviner d'après la vitesse verticale.
     pub airborne: Option<bool>,
+    /// Accroupi, de 0 à 1.
+    pub crouch: f32,
     pub sprinting: bool,
     /// Tient une arme à deux mains.
     pub armed: bool,
@@ -115,7 +117,7 @@ impl Animator {
             }
             let flat = self.velocity.with_y(0.0) / size;
             let cycle = match &rig.skeleton {
-                Some(full) => self.cycle(full),
+                Some(full) => self.cycle(full, motion.crouch),
                 None => stride(flat.length(), flat.normalize_or(Vec3::Z)) * size,
             };
             self.phase = (self.phase + flat.length() * size * dt / cycle).fract();
@@ -128,13 +130,14 @@ impl Animator {
 
     /// Distance parcourue pendant un cycle des animations de course, en
     /// mètres : elles sont faites pour la vitesse de base et celle du sprint.
-    fn cycle(&self, full: &skeleton::Skeleton) -> f32 {
+    fn cycle(&self, full: &skeleton::Skeleton, crouch: f32) -> f32 {
         let length = |name, speed: f32| {
             let clip = full.clips.get(name);
             clip.map_or(speed * 0.6, |clip| clip.duration() * speed)
         };
         let run = length("run_0", MOVE_SPEED);
-        run + (length("sprint_0", MOVE_SPEED * SPRINT) - run) * self.run
+        let upright = run + (length("sprint_0", MOVE_SPEED * SPRINT) - run) * self.run;
+        upright + (length("crouch_0", CROUCH_SPEED) - upright) * crouch
     }
 
     /// Pose tirée des animations du héros.
@@ -154,8 +157,38 @@ impl Animator {
             let length = full.clips.get(name).map_or(1.0, |clip| clip.duration());
             (now / f64::from(length)).fract() as f32
         };
-        add("idle", still("idle"), ground * (1.0 - moving));
-        add("air", still("air"), self.air);
+        // Accroupi, si le héros a les animations pour ça.
+        let low = if full.clips.contains_key("crouch_idle") {
+            motion.crouch
+        } else {
+            0.0
+        };
+        let stand = ground * (1.0 - low);
+        add("idle", still("idle"), stand * (1.0 - moving));
+        add(
+            "crouch_idle",
+            still("crouch_idle"),
+            ground * low * (1.0 - moving),
+        );
+        // En l'air : penché en avant s'il courait, sinon les jambes traînent à
+        // l'opposé du mouvement.
+        let known = |name: &str| full.clips.contains_key(name);
+        let hop = if known("sprint_air") { self.run } else { 0.0 };
+        add("sprint_air", still("sprint_air"), self.air * hop);
+        let drift = flat / MOVE_SPEED;
+        let sides = [
+            ("air_0", drift.z),
+            ("air_2", drift.x),
+            ("air_4", -drift.z),
+            ("air_6", -drift.x),
+        ]
+        .map(|(name, part)| (name, if known(name) { part.max(0.0) } else { 0.0 }));
+        let total: f32 = sides.iter().map(|(_, part)| part).sum();
+        let rest = self.air * (1.0 - hop);
+        for (name, part) in sides {
+            add(name, still(name), rest * part / total.max(1.0));
+        }
+        add("air", still("air"), rest * (1.0 - total.min(1.0)));
         // Entre les deux directions voisines, tous les 45° ; 2 : à gauche.
         let turn = flat.x.atan2(flat.z).rem_euclid(TAU) / (PI / 4.0);
         let (from, part) = (turn.floor() as usize % 8, turn.fract());
@@ -167,10 +200,18 @@ impl Animator {
             } else {
                 0.0
             };
+            add(CROUCHED[direction], self.phase, weight * low);
+            let weight = weight * (1.0 - low);
             add(RUNS[direction], self.phase, weight * (1.0 - sprint));
             add(SPRINTS[direction], self.phase, weight * sprint);
         }
         let mut pose = blend(full, &shares);
+        // Les marches accroupies du jeu ne tiennent pas l'arme : le buste vient
+        // de l'arrêt accroupi.
+        if let Some(clip) = full.clips.get("crouch_idle") {
+            let action = blend(full, &[(clip, still("crouch_idle"), 1.0)]);
+            overlay(full, &mut pose, &action, low * moving * ground);
+        }
         if let Some(part) = motion.reload {
             reload(full, &mut pose, part);
         }
@@ -217,7 +258,7 @@ impl Animator {
         let beat = (self.phase * TAU * 2.0).cos();
 
         let mut skeleton = Skeleton::new(rig);
-        let bob = -0.05 * moving + 0.025 * beat * moving - 0.06 * self.air;
+        let bob = -0.05 * moving + 0.025 * beat * moving - 0.06 * self.air - 0.4 * motion.crouch;
         let twist = (self.phase * TAU).cos() * 0.12 * moving * heading.z;
         skeleton.turn(PELVIS, Vec3::Y * bob * size, Quat::from_rotation_y(-twist));
 
@@ -325,6 +366,9 @@ impl Animator {
 const RUNS: [&str; 8] = [
     "run_0", "run_1", "run_2", "run_3", "run_4", "run_5", "run_6", "run_7",
 ];
+const CROUCHED: [&str; 8] = [
+    "crouch_0", "crouch_1", "crouch_2", "crouch_3", "crouch_4", "crouch_5", "crouch_6", "crouch_7",
+];
 const SPRINTS: [&str; 8] = ["sprint_0", "sprint_1", "", "", "", "", "", "sprint_7"];
 /// Vitesse du sprint par rapport à la course.
 const SPRINT: f32 = 1.5;
@@ -345,8 +389,16 @@ fn reload(full: &skeleton::Skeleton, pose: &mut [Local], part: f32) {
     let Some(clip) = full.clips.get("reload") else {
         return;
     };
-    let weight = presence(part);
     let action = blend(full, &[(clip, part, 1.0)]);
+    overlay(full, pose, &action, presence(part));
+}
+
+/// Met le buste de `action` sur `pose`, avec ce poids ; les jambes ne
+/// changent pas.
+fn overlay(full: &skeleton::Skeleton, pose: &mut [Local], action: &[Local], weight: f32) {
+    if weight < 1e-3 {
+        return;
+    }
     // Le bassin tourne avec la course : le buste garde pourtant
     // l'orientation qu'il a dans l'animation, donc l'arme aussi.
     let (torso, carried) = &full.torso;
@@ -354,8 +406,8 @@ fn reload(full: &skeleton::Skeleton, pose: &mut [Local], part: f32) {
     let parent = full.bones[*torso].parent;
     let base = full.bones[*torso].base;
     let holder = turn(parent.map_or(base, |parent| full.globals(pose)[parent]));
-    let wanted = holder.inverse() * turn(full.globals(&action)[*torso]);
-    for (index, (local, action)) in pose.iter_mut().zip(&action).enumerate() {
+    let wanted = holder.inverse() * turn(full.globals(action)[*torso]);
+    for (index, (local, action)) in pose.iter_mut().zip(action).enumerate() {
         if carried[index] {
             let to = if index == *torso { wanted } else { action.turn };
             local.turn = local.turn.slerp(to, weight);
@@ -689,6 +741,9 @@ mod tests {
             .collect();
         clips.insert("idle".into(), clip(1.0, 1.0));
         clips.insert("sprint_0".into(), clip(20.0, 0.5));
+        clips.insert("sprint_air".into(), clip(30.0, 0.5));
+        clips.insert("crouch_idle".into(), clip(40.0, 0.5));
+        clips.insert("crouch_0".into(), clip(50.0, 0.5));
         // Rechargement : le buste se tourne d'un quart.
         let mut tracks = vec![Tracks::default(); bones.len()];
         tracks[TORSO].turns = vec![(0.0, Quat::from_rotation_y(PI / 2.0)); 2];
@@ -702,6 +757,15 @@ mod tests {
     /// Hauteur du bassin après une seconde à cette vitesse : elle dit quelles
     /// animations sont jouées.
     fn played(velocity: Vec3, sprinting: bool) -> f32 {
+        let motion = Motion {
+            airborne: Some(false),
+            sprinting,
+            ..default()
+        };
+        settled(velocity, motion)
+    }
+
+    fn settled(velocity: Vec3, motion: Motion) -> f32 {
         let rig = animated();
         let mut animator = Animator::default();
         let mut height = 0.0;
@@ -709,9 +773,7 @@ mod tests {
             let now = f64::from(index) * DT;
             let motion = Motion {
                 position: velocity * now as f32,
-                airborne: Some(false),
-                sprinting,
-                ..default()
+                ..motion
             };
             let posed = animator.update(&rig, &motion, now);
             height = joint(&rig, &posed.pose, PELVIS).y;
@@ -776,5 +838,25 @@ mod tests {
         for part in [0.0, 1.0] {
             assert!(ahead(&pose(Some(part)), HEAD).z > 0.99);
         }
+    }
+
+    /// Un saut pendant un sprint garde le buste penché, et l'accroupi a ses
+    /// propres animations.
+    #[test]
+    fn sprint_jumps_and_crouching_have_their_own_clips() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.05, "{a} au lieu de {b}");
+        let hop = Motion {
+            airborne: Some(true),
+            sprinting: true,
+            ..default()
+        };
+        near(settled(Vec3::Z * 8.25, hop), 30.0);
+        let low = Motion {
+            airborne: Some(false),
+            crouch: 1.0,
+            ..default()
+        };
+        near(settled(Vec3::ZERO, low), 40.0);
+        near(settled(Vec3::Z * CROUCH_SPEED, low), 50.0);
     }
 }

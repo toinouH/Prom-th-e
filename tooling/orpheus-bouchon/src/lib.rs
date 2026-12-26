@@ -253,6 +253,7 @@ pub fn bots(config: &Config, frame: u32) -> Vec<client_net::orpheus::world::Synt
                     position: [BOT_RADIUS * angle.cos(), height, BOT_RADIUS * angle.sin()],
                     // Direction de marche (-sin, 0, cos) = rotation de +Z de `-angle` autour de Y.
                     yaw: (-angle.sin()).atan2(angle.cos()),
+                    crouch: 0.0,
                 },
             }
         })

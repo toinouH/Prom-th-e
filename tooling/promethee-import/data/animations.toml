@@ -5,7 +5,9 @@
 #
 # Noms lus par le client : idle (arrêt, arme en joue), run_0 à run_7
 # (directions tous les 45°, 0 : avant, 2 : gauche, 4 : arrière, 6 : droite),
-# sprint_0, sprint_1 et sprint_7, air (en l'air), reload (rechargement ; seul
+# sprint_0, sprint_1 et sprint_7, crouch_idle et crouch_0 à crouch_7 (accroupi ;
+# seules les jambes jouent les marches), air (en l'air, sur place), air_0, air_2,
+# air_4 et air_6 (en l'air, par direction), sprint_air (saut en sprint), reload (rechargement ; seul
 # le buste la joue). Sans idle ni run_0 à run_7, le client calcule lui-même les
 # mouvements du corps.
 # Bras à la première personne : idle, run, sprint, reload.
@@ -29,6 +31,20 @@ sprint_0 = "000000001D04"
 sprint_1 = "00000000230A"
 sprint_7 = "000000002309"
 air = "00000000269C"
+air_0 = "00000000269F"
+air_2 = "00000000269D"
+air_4 = "00000000269E"
+air_6 = "00000000269B"
+sprint_air = "000000011274"
+crouch_idle = "000000012B29"
+crouch_0 = "00000000099A"
+crouch_1 = "00000000099C"
+crouch_2 = "0000000009A0"
+crouch_3 = "00000000099F"
+crouch_4 = "00000000099D"
+crouch_5 = "00000000099E"
+crouch_6 = "000000000999"
+crouch_7 = "00000000099B"
 reload = "00000000217F"
 
 [[model]]

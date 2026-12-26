@@ -16,7 +16,7 @@ use client_net::game::{Command, EntityId, PlayerState};
 use glam::Vec3;
 use promethee_sim::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
 use promethee_sim::heroes::{Kit, TRAINING};
-use promethee_sim::{DESCEND, JUMP, MOVE_SPEED, SPRINT, step_at};
+use promethee_sim::{CROUCH, DESCEND, JUMP, MOVE_SPEED, SPRINT, step_at};
 
 /// Commandes gardées pour rejouer après une correction.
 pub const MAX_REPLAY: usize = 128;
@@ -37,6 +37,8 @@ pub struct PlayerInput {
     pub fire: bool,
     pub reload: bool,
     pub sprint: bool,
+    /// S'accroupir, tant que la touche est tenue.
+    pub crouch: bool,
     pub rockets: bool,
     /// Instant du serveur affiché ([`Command::seen`]).
     pub seen: u32,
@@ -128,6 +130,7 @@ impl LocalPlayer {
                 (input.fire, FIRE),
                 (input.reload, RELOAD),
                 (input.sprint, SPRINT),
+                (input.crouch, CROUCH),
                 (input.rockets, ROCKETS),
             ]
             .into_iter()
@@ -159,7 +162,11 @@ impl LocalPlayer {
             }
             _ => self.walk(&self.predicted, &command, dt),
         };
-        self.sprinting = self.weapon.is_some() && !self.flying && self.kit.sprinting(&command);
+        // Coincé sous un plafond bas, il reste accroupi et ne court pas.
+        self.sprinting = self.weapon.is_some()
+            && !self.flying
+            && self.predicted.crouch < 0.5
+            && self.kit.sprinting(&command);
         let fired = self
             .weapon
             .as_mut()
@@ -225,9 +232,11 @@ impl LocalPlayer {
             }
             self.weapon = Some(weapon);
         }
-        if predicted
-            .is_some_and(|(p, _)| p.distance(server) <= TOLERANCE && p.grounded == server.grounded)
-        {
+        if predicted.is_some_and(|(p, _)| {
+            p.distance(server) <= TOLERANCE
+                && p.grounded == server.grounded
+                && (p.crouch - server.crouch).abs() < 0.02
+        }) {
             return false;
         }
         let before = Vec3::from(self.predicted.position);
@@ -250,6 +259,12 @@ impl LocalPlayer {
         self.corrections += 1;
         true
     }
+}
+
+/// Accroupi (0 à 1), tel qu'affiché : entre les deux derniers pas.
+pub fn shown_crouch(player: &LocalPlayer, overstep: f32) -> f32 {
+    let (from, to) = (player.previous.crouch, player.predicted.crouch);
+    from + (to - from) * overstep.clamp(0.0, 1.0)
 }
 
 /// Position affichée du joueur local : entre les deux derniers pas, plus

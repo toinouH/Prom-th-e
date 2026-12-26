@@ -187,6 +187,7 @@ mod tests {
         EntityState {
             position: [x, 0.0, 0.0],
             yaw: 0.0,
+            crouch: 0.0,
         }
     }
 

@@ -2,7 +2,7 @@
 //! Bac à sable : le joueur pilote son héros.
 //!
 //! - **Entrées** : ZQSD (WASD en QWERTY : touches physiques), espace pour
-//!   sauter, souris pour regarder une fois le curseur capturé (clic gauche ;
+//!   sauter, Ctrl gauche pour s'accroupir, souris pour regarder une fois le curseur capturé (clic gauche ;
 //!   Échap le libère et ouvre le menu), molette pour la distance de la caméra.
 //! - **Prédiction et réconciliation** : `client_game::LocalPlayer`, nourri
 //!   ici à chaque pas de simulation ; les commandes partent au serveur.
@@ -15,12 +15,12 @@ use bevy::math::Vec3;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use client_game::local::SMOOTHING;
-use client_game::{Flight, PlayerInput, shown_position};
+use client_game::{Flight, PlayerInput, shown_crouch, shown_position};
 use client_net::game::{Command, PlayerState};
 use client_render::ModelCamera;
 use promethee_sim::MAX_PITCH;
 use promethee_sim::collision::flags;
-use promethee_sim::combat::EYE_HEIGHT;
+use promethee_sim::combat::eye_height;
 
 use crate::combat::{Combat, Offline};
 use crate::menu::Menu;
@@ -309,6 +309,7 @@ fn read_input(
     // Maj : courir, ou descendre en vol.
     input.descend = keys.pressed(KeyCode::ShiftLeft);
     input.sprint = input.descend;
+    input.crouch = keys.pressed(KeyCode::ControlLeft);
     // Double appui sur Espace en moins de 0,3 s : bascule le vol (lu puis
     // remis à zéro par la prédiction).
     if keys.just_pressed(KeyCode::Space) {
@@ -391,7 +392,8 @@ fn follow_camera(
     player.correction *= decay;
 
     let position = shown_position(player, fixed.overstep_fraction());
-    let mut target = position + Vec3::Y * EYE_HEIGHT;
+    let crouch = shown_crouch(player, fixed.overstep_fraction());
+    let mut target = position + Vec3::Y * eye_height(crouch);
     let (sin_yaw, cos_yaw) = input.yaw.sin_cos();
     let (sin_pitch, cos_pitch) = input.pitch.sin_cos();
     let look = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);

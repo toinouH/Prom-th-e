@@ -12,7 +12,8 @@ use client_render::{ModelCamera, ModelInstance, PartMaterial, Pose};
 use crate::anim::{WEAPON_POINT, blend, presence};
 use crate::sim;
 
-/// Bout du canon et origine (modèle de l'arme), regard (modèle des bras).
+/// Bout du canon et origine (modèle de l'arme), regard (modèle des bras) : un
+/// point 40 cm devant l'œil, porté par l'os de l'œil.
 const ORIGIN_POINT: &str = "hardpoint_0004";
 const MUZZLE_POINT: &str = "hardpoint_0006";
 const EYE_POINT: &str = "hardpoint_000F";
@@ -117,7 +118,8 @@ pub fn first_person(
 
     // L'œil des bras, à l'arrêt, est mis à la place de la caméra.
     let idle = blend(armature, &[(armature.clips.get("idle")?, 0.0, 1.0)]);
-    let eye_bone = armature.points.get(EYE_POINT)?.0;
+    let ahead = armature.points.get(EYE_POINT)?.0;
+    let eye_bone = armature.bones[ahead].parent.unwrap_or(ahead);
     let eye = armature.globals(&idle)[eye_bone].w_axis.truncate();
     let back = Vec3::new(0.0, 0.0, -0.03 * hands.kick);
     let recoil = Quat::from_rotation_x(-0.012 * hands.kick);

@@ -41,7 +41,8 @@ options :
 
 Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
 Dans la fenêtre : clic pour capturer la souris, Échap pour ouvrir le menu des
-réglages, ZQSD / WASD pour se déplacer, espace pour sauter, souris pour regarder,
+réglages, ZQSD / WASD pour se déplacer, espace pour sauter, Ctrl gauche pour
+s'accroupir, souris pour regarder,
 clic gauche pour tirer, R pour recharger, V ou molette pour voir le héros de derrière.
 Soldat 76 (--hero soldier-76) : Maj pour courir, clic droit pour les roquettes.
 Réglages en jeu (écrits dans le journal) : F1 inspecte la visée, F2 / F3 avancée

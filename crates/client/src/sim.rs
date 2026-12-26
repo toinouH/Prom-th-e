@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use client_assets::library::{Category, InstalledPackage};
 use client_assets::model::{self, ModelMesh};
 use client_assets::texture::TextureData;
-use client_game::{Change, GameWorld, shown_position};
+use client_game::{Change, GameWorld, shown_crouch, shown_position};
 use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
 use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
 
@@ -737,6 +737,7 @@ fn build_scene(
                     yaw,
                     pitch: input.pitch,
                     airborne: Some(!local.predicted.grounded),
+                    crouch: shown_crouch(local, fixed.overstep_fraction()),
                     sprinting: local.sprinting,
                     armed: local.weapon.is_some(),
                     kick: combat.as_ref().map_or(0.0, |combat| combat.kick(now)),
@@ -772,6 +773,7 @@ fn build_scene(
         let motion = Motion {
             position: shown.position.into(),
             yaw: shown.yaw,
+            crouch: shown.crouch,
             armed: remote.health.is_none() && game.local.weapon.is_some(),
             ..default()
         };
@@ -885,6 +887,7 @@ mod tests {
         EntityState {
             position: [x, 0.0, 0.0],
             yaw,
+            crouch: 0.0,
         }
     }
 
@@ -939,6 +942,7 @@ mod tests {
         let matrix = transform(&EntityState {
             position: [1.0, 0.0, 2.0],
             yaw: std::f32::consts::FRAC_PI_2,
+            crouch: 0.0,
         });
         let front = matrix.transform_vector3(Vec3::Z);
         assert!((front - Vec3::X).length() < 1e-6, "{front}");

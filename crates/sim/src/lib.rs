@@ -50,6 +50,15 @@ pub const JUMP: u8 = 1;
 pub const DESCEND: u8 = 2;
 /// Bouton : courir (héros qui savent le faire, voir [`heroes`]).
 pub const SPRINT: u8 = 16;
+/// Bouton : s'accroupir (tant qu'il est tenu).
+pub const CROUCH: u8 = 64;
+/// Vitesse au sol accroupi, en m/s : celle pour laquelle sont faites les
+/// animations du jeu.
+pub const CROUCH_SPEED: f32 = 3.0;
+/// De combien baissent la tête et les yeux une fois accroupi, en mètres.
+pub const CROUCH_DROP: f32 = 0.5;
+/// Durée pour s'accroupir ou se relever, en secondes.
+pub const CROUCH_TIME: f32 = 0.15;
 /// Vitesse horizontale en vol, en m/s.
 pub const FLY_SPEED: f32 = 11.0;
 /// Vitesse verticale en vol, en m/s.
@@ -115,6 +124,8 @@ pub struct PlayerState {
     pub yaw: f32,
     pub pitch: f32,
     pub grounded: bool,
+    /// 0 : debout, 1 : accroupi ; entre les deux : en train de le faire.
+    pub crouch: f32,
 }
 
 impl PlayerState {
@@ -124,6 +135,38 @@ impl PlayerState {
             position,
             grounded: position[1] <= GROUND,
             ..Self::default()
+        }
+    }
+
+    /// Hauteur du corps, des pieds au sommet du crâne.
+    pub fn height(&self) -> f32 {
+        HEIGHT - CROUCH_DROP * self.crouch
+    }
+
+    /// Avance d'un pas vers la position accroupie ou debout. Sous un plafond
+    /// bas, on ne se relève pas.
+    fn bend(&mut self, wanted: bool, dt: f32, world: Option<&collision::CollisionMesh>) {
+        let part = dt / CROUCH_TIME;
+        if wanted {
+            self.crouch = (self.crouch + part).min(1.0);
+        } else if self.crouch > 0.0 {
+            let mut taller = *self;
+            taller.crouch = (self.crouch - part).max(0.0);
+            let rise = taller.height() - self.height();
+            let blocked = world
+                .is_some_and(|world| headroom(world, self.position, self.height(), rise).is_some());
+            if !blocked {
+                *self = taller;
+            }
+        }
+    }
+
+    /// Vitesse permise au sol ; en l'air, l'élan est gardé.
+    fn pace(&self, speed: f32) -> f32 {
+        if self.grounded && self.crouch > 0.5 {
+            speed.min(CROUCH_SPEED)
+        } else {
+            speed
         }
     }
 
@@ -148,6 +191,8 @@ fn step_flat(state: &PlayerState, command: &Command, dt: f32, speed: f32) -> Pla
     let mut next = *state;
     next.yaw = command.yaw;
     next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    next.bend(command.buttons & CROUCH != 0, dt, None);
+    let speed = next.pace(speed);
 
     // Déplacement horizontal : direction normalisée, vitesse constante au sol
     // comme en l'air (pas encore d'inertie ni de contrôle aérien réduit).
@@ -207,6 +252,9 @@ pub fn step_at(
     let mut next = *state;
     next.yaw = command.yaw;
     next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    next.bend(command.buttons & CROUCH != 0, dt, Some(world));
+    let speed = next.pace(speed);
+    let height = next.height();
 
     let (sin, cos) = command.yaw.sin_cos();
     let (forward, right) = (axis(command.forward), axis(command.right));
@@ -236,6 +284,7 @@ pub fn step_at(
         advance(
             world,
             &mut next.position,
+            height,
             dx / steps as f32,
             dz / steps as f32,
         );
@@ -246,7 +295,7 @@ pub fn step_at(
     let fall = next.velocity[1] * dt;
     if next.velocity[1] > 0.0 {
         // Montée : plafond au-dessus de la tête ?
-        match headroom(world, next.position, fall) {
+        match headroom(world, next.position, height, fall) {
             Some(room) => {
                 next.position[1] = py + room;
                 next.velocity[1] = 0.0;
@@ -307,7 +356,8 @@ fn slide(
     let along = -vy * ny / tilt;
     let (dx, dz) = (along * nx * dt, along * nz * dt);
     let from = next.position;
-    advance(world, &mut next.position, dx, dz);
+    let height = next.height();
+    advance(world, &mut next.position, height, dx, dz);
     let (mx, mz) = (next.position[0] - from[0], next.position[2] - from[2]);
     if mx * dx + mz * dz < 0.1 * (dx * dx + dz * dz) {
         // Coincé dans un creux : posé, pour pouvoir en sortir d'un saut.
@@ -335,6 +385,8 @@ pub fn step_fly(
     let mut next = *state;
     next.yaw = command.yaw;
     next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+    next.bend(false, dt, Some(world));
+    let height = next.height();
     let (sin, cos) = command.yaw.sin_cos();
     let (forward, right) = (axis(command.forward), axis(command.right));
     let mut x = sin * forward - cos * right;
@@ -356,6 +408,7 @@ pub fn step_fly(
         advance(
             world,
             &mut next.position,
+            height,
             dx / steps as f32,
             dz / steps as f32,
         );
@@ -365,7 +418,7 @@ pub fn step_fly(
     let rise = next.velocity[1] * dt;
     let mut landed = false;
     if rise > 0.0 {
-        next.position[1] = py + headroom(world, next.position, rise).unwrap_or(rise);
+        next.position[1] = py + headroom(world, next.position, height, rise).unwrap_or(rise);
     } else if rise < 0.0 {
         // Sol sous les pieds : on se pose.
         // Cherché depuis la hauteur d'une marche : en avançant, les pieds ont
@@ -389,19 +442,25 @@ pub fn step_fly(
 /// dans une surface : les murs repoussent la capsule, et ce qui passerait
 /// quand même (rocher en pente, coin) arrête le pas ou le dévie le long de
 /// l'obstacle.
-fn advance(world: &collision::CollisionMesh, position: &mut [f32; 3], dx: f32, dz: f32) {
+fn advance(
+    world: &collision::CollisionMesh,
+    position: &mut [f32; 3],
+    height: f32,
+    dx: f32,
+    dz: f32,
+) {
     let from = *position;
     let moved = |dx: f32, dz: f32| {
         let mut to = [from[0] + dx, from[1], from[2] + dz];
-        push_out_of_walls(world, &mut to);
+        push_out_of_walls(world, &mut to, height);
         to
     };
     let to = moved(dx, dz);
-    let Some(normal) = obstacle(world, from, to) else {
+    let Some(normal) = obstacle(world, from, to, height) else {
         *position = to;
         return;
     };
-    if inside(world, from).is_some() {
+    if inside(world, from, height).is_some() {
         // Déjà dans une surface (apparition, serveur) : laisser sortir.
         *position = to;
         return;
@@ -419,7 +478,7 @@ fn advance(world: &collision::CollisionMesh, position: &mut [f32; 3], dx: f32, d
             continue;
         }
         let to = moved(dx, dz);
-        if obstacle(world, from, to).is_none() {
+        if obstacle(world, from, to, height).is_none() {
             *position = to;
             return;
         }
@@ -428,14 +487,19 @@ fn advance(world: &collision::CollisionMesh, position: &mut [f32; 3], dx: f32, d
 
 /// Ce qui empêche d'aller de `from` à `to` : une surface entre les deux, ou
 /// une surface qui se retrouverait dans le corps. Renvoie sa normale.
-fn obstacle(world: &collision::CollisionMesh, from: [f32; 3], to: [f32; 3]) -> Option<[f32; 3]> {
+fn obstacle(
+    world: &collision::CollisionMesh,
+    from: [f32; 3],
+    to: [f32; 3],
+    height: f32,
+) -> Option<[f32; 3]> {
     let path = [0, 1, 2].map(|k| to[k] - from[k]);
     let length = (path[0] * path[0] + path[2] * path[2]).sqrt();
-    let middle = [from[0], from[1] + HEIGHT * 0.5, from[2]];
+    let middle = [from[0], from[1] + height * 0.5, from[2]];
     world
         .raycast(middle, path, length)
         .map(|hit| hit.normal)
-        .or_else(|| inside(world, to))
+        .or_else(|| inside(world, to, height))
 }
 
 /// Marge sous la tête d'où l'on cherche les plafonds : une tête qui touche
@@ -443,17 +507,22 @@ fn obstacle(world: &collision::CollisionMesh, from: [f32; 3], to: [f32; 3]) -> O
 const HEADROOM: f32 = 0.03;
 
 /// Montée possible avant le plafond, s'il y en a un à moins de `rise`.
-fn headroom(world: &collision::CollisionMesh, feet: [f32; 3], rise: f32) -> Option<f32> {
-    let from = [feet[0], feet[1] + HEIGHT - HEADROOM, feet[2]];
+fn headroom(
+    world: &collision::CollisionMesh,
+    feet: [f32; 3],
+    height: f32,
+    rise: f32,
+) -> Option<f32> {
+    let from = [feet[0], feet[1] + height - HEADROOM, feet[2]];
     let hit = world.raycast(from, [0.0, 1.0, 0.0], HEADROOM + rise)?;
     Some((hit.distance - HEADROOM).max(0.0))
 }
 
 /// Surface qui coupe l'axe du corps, entre la hauteur d'une marche et la
 /// tête (un peu en dessous : la tête peut toucher un plafond).
-fn inside(world: &collision::CollisionMesh, [x, y, z]: [f32; 3]) -> Option<[f32; 3]> {
-    let top = [x, y + HEIGHT - HEADROOM, z];
-    let length = HEIGHT - HEADROOM - STEP_HEIGHT;
+fn inside(world: &collision::CollisionMesh, [x, y, z]: [f32; 3], height: f32) -> Option<[f32; 3]> {
+    let top = [x, y + height - HEADROOM, z];
+    let length = height - HEADROOM - STEP_HEIGHT;
     let hit = world.raycast(top, [0.0, -1.0, 0.0], length)?;
     Some(hit.normal)
 }
@@ -461,16 +530,16 @@ fn inside(world: &collision::CollisionMesh, [x, y, z]: [f32; 3]) -> Option<[f32;
 /// Repousse horizontalement la capsule hors des triangles qu'elle touche,
 /// au-dessus de la hauteur d'une marche (le bas est le domaine du sol et des
 /// marches). Quelques passes, pour les coins.
-fn push_out_of_walls(world: &collision::CollisionMesh, position: &mut [f32; 3]) {
+fn push_out_of_walls(world: &collision::CollisionMesh, position: &mut [f32; 3], size: f32) {
     // Sphères le long de la capsule, de la hauteur de marche au sommet.
     let low = STEP_HEIGHT + RADIUS;
-    let high = HEIGHT - RADIUS;
+    let high = size - RADIUS;
     let centers = [low, (low + high) * 0.5, high];
     for _ in 0..4 {
         let [x, y, z] = *position;
         let area = collision::Aabb {
             min: [x - RADIUS, y + STEP_HEIGHT, z - RADIUS],
-            max: [x + RADIUS, y + HEIGHT, z + RADIUS],
+            max: [x + RADIUS, y + size, z + RADIUS],
         };
         let mut push = [0.0f32; 2];
         world.for_each_near(area, |[a, b, c]| {
@@ -947,5 +1016,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn crouching(forward: i8) -> Command {
+        Command {
+            forward,
+            buttons: CROUCH,
+            ..Command::default()
+        }
+    }
+
+    #[test]
+    fn crouching_is_lower_and_slower_but_keeps_its_speed_in_the_air() {
+        let world = arena();
+        for world in [None, Some(&world)] {
+            let mut state = PlayerState::at([0.0; 3]);
+            for _ in 0..30 {
+                state = step_in(&state, &crouching(0), DT, world);
+            }
+            assert_eq!((state.crouch, state.height()), (1.0, HEIGHT - CROUCH_DROP));
+            let next = step_in(&state, &crouching(-127), DT, world);
+            assert!((next.velocity[2] + CROUCH_SPEED).abs() < 1e-4);
+            let mut hop = crouching(-127);
+            hop.buttons |= JUMP;
+            let up = step_in(&state, &hop, DT, world);
+            let next = step_in(&up, &crouching(-127), DT, world);
+            assert!(!up.grounded && (next.velocity[2] + MOVE_SPEED).abs() < 1e-4);
+            for _ in 0..90 {
+                state = step_in(&state, &Command::default(), DT, world);
+            }
+            assert_eq!(state.crouch, 0.0);
+        }
+    }
+
+    /// Un passage de 1,5 m de haut : on n'y entre qu'accroupi, et on ne s'y
+    /// relève pas.
+    #[test]
+    fn a_low_passage_needs_crouching_and_forbids_standing_up() {
+        let (mut v, mut t) = (Vec::new(), Vec::new());
+        boxed(&mut v, &mut t, [-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]);
+        boxed(&mut v, &mut t, [-20.0, 1.5, 3.0], [20.0, 4.0, 8.0]);
+        let world = collision::CollisionMesh::new(v, t);
+        let walk = |mut state: PlayerState, command: Command, steps: u32| {
+            for _ in 0..steps {
+                state = step_in(&state, &command, DT, Some(&world));
+            }
+            state
+        };
+        let upright = Command {
+            forward: 127,
+            ..Command::default()
+        };
+        let start = PlayerState::at([0.0; 3]);
+        assert!(walk(start, upright, 200).position[2] < 3.0);
+        let under = walk(start, crouching(127), 100);
+        assert!((4.0..7.0).contains(&under.position[2]), "{under:?}");
+        let stuck = walk(under, Command::default(), 60);
+        assert!(
+            stuck.crouch > 0.5 && stuck.position == under.position,
+            "{stuck:?}"
+        );
+        // Bouton lâché : toujours accroupi, il ressort et se relève.
+        let out = walk(stuck, upright, 200);
+        assert!(out.position[2] > 8.0 && out.crouch == 0.0, "{out:?}");
     }
 }

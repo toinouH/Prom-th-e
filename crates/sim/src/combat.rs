@@ -8,7 +8,7 @@
 
 use crate::collision::{CollisionMesh, flags};
 use crate::heroes::Kit;
-use crate::{GROUND, PlayerState};
+use crate::{CROUCH_DROP, GROUND, PlayerState};
 
 /// Bouton : tirer.
 pub const FIRE: u8 = 4;
@@ -17,7 +17,8 @@ pub const RELOAD: u8 = 8;
 /// Bouton : lancer les roquettes.
 pub const ROCKETS: u8 = 32;
 
-/// Hauteur des yeux au-dessus des pieds : départ des tirs et de la vue.
+/// Hauteur des yeux au-dessus des pieds, debout : départ des tirs et de la vue
+/// ([`eye_height`]).
 pub const EYE_HEIGHT: f32 = 1.5;
 
 /// Corps d'une cible : capsule verticale (rayon, bas et haut de son axe).
@@ -157,13 +158,18 @@ impl WeaponState {
     }
 }
 
+/// Hauteur des yeux d'un joueur plus ou moins accroupi (0 à 1).
+pub fn eye_height(crouch: f32) -> f32 {
+    EYE_HEIGHT - CROUCH_DROP * crouch
+}
+
 /// Yeux d'un joueur et direction de sa vue (normalisée).
 pub fn aim(state: &PlayerState) -> ([f32; 3], [f32; 3]) {
     let [x, y, z] = state.position;
     let (sin_yaw, cos_yaw) = state.yaw.sin_cos();
     let (sin_pitch, cos_pitch) = state.pitch.sin_cos();
     (
-        [x, y + EYE_HEIGHT, z],
+        [x, y + eye_height(state.crouch), z],
         [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch],
     )
 }

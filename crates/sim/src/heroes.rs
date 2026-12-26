@@ -6,7 +6,7 @@
 //! Prométhée : aucune n'est tirée des fichiers d'Overwatch.
 
 use crate::combat::{FIRE, ROCKETS, TRAINING_RIFLE, Weapon};
-use crate::{Command, MOVE_SPEED, SPRINT};
+use crate::{CROUCH, Command, MOVE_SPEED, SPRINT};
 
 /// Roquettes : un projectile qui vole droit et explose au premier obstacle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,11 +75,12 @@ pub fn kit(name: &str) -> &'static Kit {
 }
 
 impl Kit {
-    /// Le héros court pendant cette commande : vers l'avant, sans tirer.
+    /// Le héros court pendant cette commande : vers l'avant, debout et
+    /// sans tirer.
     pub fn sprinting(&self, command: &Command) -> bool {
         self.sprint.is_some()
             && command.buttons & SPRINT != 0
-            && command.buttons & (FIRE | ROCKETS) == 0
+            && command.buttons & (FIRE | ROCKETS | CROUCH) == 0
             && command.forward > 0
     }
 
@@ -117,6 +118,10 @@ mod tests {
             },
             Command {
                 buttons: SPRINT | FIRE,
+                ..run
+            },
+            Command {
+                buttons: SPRINT | CROUCH,
                 ..run
             },
             Command { buttons: 0, ..run },

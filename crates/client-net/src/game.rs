@@ -37,6 +37,8 @@ pub struct EntityState {
     pub position: [f32; 3],
     /// Orientation autour de l'axe vertical, en radians (0 = face à +Z).
     pub yaw: f32,
+    /// Accroupie, de 0 à 1.
+    pub crouch: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

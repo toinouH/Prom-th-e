@@ -159,9 +159,13 @@ impl Skeleton {
         let roots: Vec<usize> = (0..self.bones.len())
             .filter(|index| self.bones[*index].parent.is_none())
             .collect();
-        for frame in &mut self.armature.clips.get_mut("air").expect("présente").frames {
-            for root in &roots {
-                frame[*root].place.y += shift;
+        // Les variantes par direction ont le même décalage.
+        let clips = self.armature.clips.iter_mut();
+        for (_, clip) in clips.filter(|(name, _)| name.starts_with("air")) {
+            for frame in &mut clip.frames {
+                for root in &roots {
+                    frame[*root].place.y += shift;
+                }
             }
         }
     }

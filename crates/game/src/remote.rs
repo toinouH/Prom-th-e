@@ -79,6 +79,7 @@ fn blend(from: EntityState, to: EntityState, t: f32) -> EntityState {
     EntityState {
         position: a.lerp(b, t).into(),
         yaw: from.yaw + turn * t,
+        crouch: (from.crouch + (to.crouch - from.crouch) * t).clamp(0.0, 1.0),
     }
 }
 
@@ -90,6 +91,7 @@ mod tests {
         EntityState {
             position: [x, 0.0, 0.0],
             yaw,
+            crouch: 0.0,
         }
     }
 

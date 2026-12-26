@@ -422,6 +422,7 @@ impl Game {
                 hero: p.hero.clone(),
                 position: p.state.position,
                 yaw: p.state.yaw,
+                crouch: p.state.crouch,
                 health: 0,
                 max_health: 0,
             })
@@ -430,6 +431,7 @@ impl Game {
                 hero: BOT_HERO.into(),
                 position: bot.state.position,
                 yaw: bot.state.yaw,
+                crouch: bot.state.crouch,
                 health: bot.health,
                 max_health: BOT_HEALTH,
             }))

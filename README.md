@@ -93,7 +93,7 @@ Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee
 
 ## Jouer en réseau : le serveur de Prométhée
 
-[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v2 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il ne lit aucune donnée d'Overwatch : la carte vient de l'export de celui qui héberge (`collision.bin` du paquet de carte).
+[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v3 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il ne lit aucune donnée d'Overwatch : la carte vient de l'export de celui qui héberge (`collision.bin` du paquet de carte).
 
 ```sh
 promethee-server --map practice-range            # collision lue dans resources/maps/practice-range/

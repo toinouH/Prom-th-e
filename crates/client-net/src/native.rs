@@ -171,6 +171,7 @@ impl SnapshotDecoder {
                 state: EntityState {
                     position: entity.position,
                     yaw: entity.yaw,
+                    crouch: entity.crouch,
                 },
             });
             let health = (entity.health, entity.max_health);
@@ -386,6 +387,7 @@ mod tests {
             hero: hero.into(),
             position: [x, 0.0, 0.0],
             yaw: 0.0,
+            crouch: 0.0,
             health: 150,
             max_health: 200,
         }
@@ -453,7 +455,8 @@ mod tests {
             tick: 2,
             state: EntityState {
                 position: [0.5, 0.0, 0.0],
-                yaw: 0.0
+                yaw: 0.0,
+                crouch: 0.0,
             }
         }));
         assert!(

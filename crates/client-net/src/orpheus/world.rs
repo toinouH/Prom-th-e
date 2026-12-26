@@ -94,7 +94,8 @@ pub fn encode(
             {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
-            bytes.push(u8::from(state.grounded));
+            let crouch = (state.crouch * 127.0).round() as u8;
+            bytes.push(u8::from(state.grounded) | crouch << 1);
         }
     }
     let count = entities.len().min(MAX_ENTITIES);
@@ -143,7 +144,7 @@ pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
                     return None;
                 }
             }
-            let grounded = reader.u8()? != 0;
+            let flags = reader.u8()?;
             Some(SyntheticLocal {
                 id,
                 acknowledged,
@@ -152,7 +153,9 @@ pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
                     velocity: [values[3], values[4], values[5]],
                     yaw: values[6],
                     pitch: values[7],
-                    grounded,
+                    // Au sol : bit 0 ; accroupi : les sept autres.
+                    grounded: flags & 1 != 0,
+                    crouch: f32::from(flags >> 1) / 127.0,
                 },
             })
         }
@@ -179,7 +182,11 @@ pub fn decode(bytes: &[u8]) -> Option<SyntheticFrame> {
                 hero,
                 skin: (skin != BASE_SKIN).then_some(skin),
             },
-            state: EntityState { position, yaw },
+            state: EntityState {
+                position,
+                yaw,
+                crouch: 0.0,
+            },
         });
     }
     Some(SyntheticFrame {
@@ -347,6 +354,7 @@ mod tests {
             state: EntityState {
                 position: [x, 0.0, 1.0],
                 yaw: 0.5,
+                crouch: 0.0,
             },
         }
     }
@@ -367,6 +375,7 @@ mod tests {
                 yaw: 0.25,
                 pitch: -0.1,
                 grounded: false,
+                crouch: 1.0,
             },
         };
         let bytes = encode(Duration::from_millis(8), 0x1234, Some(&local), &entities);
@@ -439,7 +448,8 @@ mod tests {
             tick: 11,
             state: EntityState {
                 position: [0.5, 0.0, 1.0],
-                yaw: 0.5
+                yaw: 0.5,
+                crouch: 0.0,
             }
         }));
         assert_eq!((decoder.ignored_frames, decoder.ignored_bytes), (1, 10));

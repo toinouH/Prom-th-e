@@ -21,7 +21,7 @@ use promethee_sim::{Command, PlayerState};
 /// En-tête de chaque datagramme.
 pub const MAGIC: [u8; 3] = *b"PRM";
 /// Version du protocole ; un pair d'une autre version est refusé.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 /// Port UDP par défaut du serveur.
 pub const DEFAULT_PORT: u16 = 7777;
 /// Taille maximale d'un datagramme, proche d'un MTU Internet prudent.
@@ -64,6 +64,8 @@ pub struct EntitySnapshot {
     pub hero: String,
     pub position: [f32; 3],
     pub yaw: f32,
+    /// Accroupi, de 0 à 1 (transmis sur un octet).
+    pub crouch: f32,
     /// Points de vie ; 0 : à terre.
     pub health: u16,
     /// Points de vie au plus ; 0 : l'entité ne peut pas être touchée.
@@ -200,6 +202,7 @@ impl Writer {
         self.f32(state.yaw);
         self.f32(state.pitch);
         self.u8(u8::from(state.grounded));
+        self.f32(state.crouch);
     }
     fn vector(&mut self, value: [f32; 3]) {
         for v in value {
@@ -286,6 +289,7 @@ impl Reader<'_> {
             yaw: self.f32()?,
             pitch: self.f32()?,
             grounded: self.u8()? != 0,
+            crouch: self.f32()?.clamp(0.0, 1.0),
         })
     }
     fn vector(&mut self) -> Result<[f32; 3], DecodeError> {
@@ -444,6 +448,7 @@ impl ServerMessage {
                     w.text(&entity.hero, MAX_HERO);
                     w.vector(entity.position);
                     w.f32(entity.yaw);
+                    w.u8((entity.crouch * 255.0).round() as u8);
                     w.u16(entity.health);
                     w.u16(entity.max_health);
                 }
@@ -498,6 +503,7 @@ impl ServerMessage {
                         hero: r.text(MAX_HERO)?,
                         position: r.vector()?,
                         yaw: r.f32()?,
+                        crouch: f32::from(r.u8()?) / 255.0,
                         health: r.u16()?,
                         max_health: r.u16()?,
                     });
@@ -528,10 +534,10 @@ const SHOT_SIZE: usize = 4 + 1 + 4 + 36 + 7;
 /// Entités qui tiennent dans un `Snapshot` avec `shots` tirs (les premières
 /// de la liste), pour rester sous [`MAX_DATAGRAM`].
 pub fn fitting(entities: &[EntitySnapshot], shots: usize) -> usize {
-    // En-tête 5, tick 4, acquittement 4, état 33, arme 13, nombres 1 et 2.
-    let mut size = HEADER + 4 + 4 + 33 + 13 + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
+    // En-tête 5, tick 4, acquittement 4, état 37, arme 13, nombres 1 et 2.
+    let mut size = HEADER + 4 + 4 + 37 + 13 + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
     for (index, entity) in entities.iter().enumerate() {
-        size += 4 + 1 + entity.hero.len().min(MAX_HERO) + 20;
+        size += 4 + 1 + entity.hero.len().min(MAX_HERO) + 21;
         if size > MAX_DATAGRAM {
             return index;
         }
@@ -579,7 +585,7 @@ mod tests {
             ClientMessage::Bye,
         ] {
             let bytes = message.encode().unwrap();
-            assert_eq!(&bytes[..4], b"PRM\x02");
+            assert_eq!(&bytes[..4], b"PRM\x03");
             assert_eq!(ClientMessage::decode(&bytes), Ok(message));
         }
     }
@@ -592,6 +598,7 @@ mod tests {
             yaw: 1.0,
             pitch: 0.1,
             grounded: true,
+            crouch: 0.4,
         };
         for message in [
             ServerMessage::Welcome {
@@ -630,6 +637,7 @@ mod tests {
                     hero: "mannequin".into(),
                     position: [4.0, 0.0, -2.0],
                     yaw: 3.0,
+                    crouch: 0.2,
                     health: 150,
                     max_health: 200,
                 }],
@@ -655,7 +663,7 @@ mod tests {
             Err(DecodeError::Version(9))
         );
         assert_eq!(
-            ServerMessage::decode(b"PRM\x02\x63"),
+            ServerMessage::decode(b"PRM\x03\x63"),
             Err(DecodeError::Kind(0x63))
         );
         let mut ping = ClientMessage::Ping { id: 1 }.encode().unwrap();
@@ -699,6 +707,7 @@ mod tests {
                 hero: "soldier-76".into(),
                 position: [0.0; 3],
                 yaw: 0.0,
+                crouch: 0.0,
                 health: 200,
                 max_health: 200,
             })

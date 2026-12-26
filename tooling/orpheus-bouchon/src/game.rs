@@ -175,6 +175,7 @@ pub(crate) fn serve(socket: UdpSocket, shared: &Shared) {
                     state: EntityState {
                         position: peer.player.position,
                         yaw: peer.player.yaw,
+                        crouch: 0.0,
                     },
                 })
                 .collect();

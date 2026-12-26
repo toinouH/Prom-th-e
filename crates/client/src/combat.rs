@@ -123,6 +123,7 @@ impl Offline {
                 state: EntityState {
                     position: bot.state.position,
                     yaw: bot.state.yaw,
+                    crouch: 0.0,
                 },
             });
             if first || *announced != bot.health {
