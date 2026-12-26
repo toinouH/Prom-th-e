@@ -40,9 +40,6 @@ pub const STEP_HEIGHT: f32 = 0.45;
 pub const WALKABLE: f32 = 0.7;
 /// Vitesse verticale maximale d'une glissade (m/s).
 pub const MAX_SLIDE: f32 = 20.0;
-/// Marge sous la hauteur des pieds où une surface « No Walk » est encore
-/// considérée sous eux (arrondis de la glissade).
-const SLIDE_TOLERANCE: f32 = 0.05;
 /// Distance sous les pieds à laquelle un joueur au sol reste collé au sol
 /// (descente de marches et de pentes sans décoller).
 pub const SNAP: f32 = 0.3;
@@ -236,9 +233,12 @@ pub fn step_at(
     let distance = (dx * dx + dz * dz).sqrt();
     let steps = ((distance / (RADIUS * 0.5)).ceil() as u32).clamp(1, 16);
     for _ in 0..steps {
-        next.position[0] += dx / steps as f32;
-        next.position[2] += dz / steps as f32;
-        push_out_of_walls(world, &mut next.position);
+        advance(
+            world,
+            &mut next.position,
+            dx / steps as f32,
+            dz / steps as f32,
+        );
     }
 
     // Vertical.
@@ -246,10 +246,9 @@ pub fn step_at(
     let fall = next.velocity[1] * dt;
     if next.velocity[1] > 0.0 {
         // Montée : plafond au-dessus de la tête ?
-        let head = [px, py + HEIGHT, pz];
-        match world.raycast(head, [0.0, 1.0, 0.0], fall) {
-            Some(hit) => {
-                next.position[1] = py + hit.distance;
+        match headroom(world, next.position, fall) {
+            Some(room) => {
+                next.position[1] = py + room;
                 next.velocity[1] = 0.0;
             }
             None => next.position[1] = py + fall,
@@ -267,14 +266,12 @@ pub fn step_at(
                 next.velocity[1] = 0.0;
                 next.grounded = true;
             }
-            // Surface où l'on ne tient pas (règle « No Walk »), sous les
-            // pieds : on glisse dessus au lieu de la traverser. Les pentes
-            // trop raides restent à la chute et à la poussée des murs.
-            Some(hit)
-                if hit.distance >= STEP_HEIGHT - SLIDE_TOLERANCE
-                    && world.flags()[hit.triangle as usize] & collision::flags::NO_WALK != 0 =>
-            {
-                slide(world, &mut next, hit, py + STEP_HEIGHT - hit.distance, dt);
+            // Surface où l'on ne tient pas (règle « No Walk » ou pente trop
+            // raide) : on glisse dessus au lieu de la traverser, sans jamais
+            // la remonter.
+            Some(hit) => {
+                let surface = py + STEP_HEIGHT - hit.distance;
+                slide(world, &mut next, hit, surface.min(py), dt);
             }
             _ => {
                 next.position[1] = py + fall;
@@ -309,9 +306,16 @@ fn slide(
     let vy = (next.velocity[1].min(0.0) - GRAVITY * tilt * dt).max(-MAX_SLIDE);
     let along = -vy * ny / tilt;
     let (dx, dz) = (along * nx * dt, along * nz * dt);
-    next.position[0] += dx;
-    next.position[2] += dz;
-    push_out_of_walls(world, &mut next.position);
+    let from = next.position;
+    advance(world, &mut next.position, dx, dz);
+    let (mx, mz) = (next.position[0] - from[0], next.position[2] - from[2]);
+    if mx * dx + mz * dz < 0.1 * (dx * dx + dz * dz) {
+        // Coincé dans un creux : posé, pour pouvoir en sortir d'un saut.
+        next.position[1] = surface;
+        next.velocity[1] = 0.0;
+        next.grounded = true;
+        return;
+    }
     // Hauteur de la surface au point de départ : plus bas sur la pente, elle
     // est retrouvée au pas suivant par le rayon vers le sol.
     next.position[1] = surface;
@@ -349,33 +353,109 @@ pub fn step_fly(
     let distance = (dx * dx + dz * dz).sqrt();
     let steps = ((distance / (RADIUS * 0.5)).ceil() as u32).clamp(1, 16);
     for _ in 0..steps {
-        next.position[0] += dx / steps as f32;
-        next.position[2] += dz / steps as f32;
-        push_out_of_walls(world, &mut next.position);
+        advance(
+            world,
+            &mut next.position,
+            dx / steps as f32,
+            dz / steps as f32,
+        );
     }
 
     let [px, py, pz] = next.position;
     let rise = next.velocity[1] * dt;
     let mut landed = false;
     if rise > 0.0 {
-        match world.raycast([px, py + HEIGHT, pz], [0.0, 1.0, 0.0], rise) {
-            Some(hit) => next.position[1] = py + hit.distance,
-            None => next.position[1] = py + rise,
-        }
+        next.position[1] = py + headroom(world, next.position, rise).unwrap_or(rise);
     } else if rise < 0.0 {
         // Sol sous les pieds : on se pose.
-        match world.raycast([px, py + 0.01, pz], [0.0, -1.0, 0.0], -rise + 0.01) {
+        // Cherché depuis la hauteur d'une marche : en avançant, les pieds ont
+        // pu entrer un peu dans une pente.
+        let from = [px, py + STEP_HEIGHT, pz];
+        match world.raycast(from, [0.0, -1.0, 0.0], STEP_HEIGHT - rise) {
             Some(hit) if world.walkable(&hit, WALKABLE) => {
-                next.position[1] = py + 0.01 - hit.distance;
+                next.position[1] = py + STEP_HEIGHT - hit.distance;
                 next.velocity[1] = 0.0;
                 next.grounded = true;
                 landed = true;
             }
-            Some(hit) => next.position[1] = py + 0.01 - hit.distance,
+            Some(hit) => next.position[1] = (py + STEP_HEIGHT - hit.distance).min(py),
             None => next.position[1] = py + rise,
         }
     }
     (next, landed)
+}
+
+/// Déplace le joueur à l'horizontale d'un petit pas, sans le laisser entrer
+/// dans une surface : les murs repoussent la capsule, et ce qui passerait
+/// quand même (rocher en pente, coin) arrête le pas ou le dévie le long de
+/// l'obstacle.
+fn advance(world: &collision::CollisionMesh, position: &mut [f32; 3], dx: f32, dz: f32) {
+    let from = *position;
+    let moved = |dx: f32, dz: f32| {
+        let mut to = [from[0] + dx, from[1], from[2] + dz];
+        push_out_of_walls(world, &mut to);
+        to
+    };
+    let to = moved(dx, dz);
+    let Some(normal) = obstacle(world, from, to) else {
+        *position = to;
+        return;
+    };
+    if inside(world, from).is_some() {
+        // Déjà dans une surface (apparition, serveur) : laisser sortir.
+        *position = to;
+        return;
+    }
+    let flat = (normal[0] * normal[0] + normal[2] * normal[2]).sqrt();
+    let along = if flat > 1e-3 {
+        let (nx, nz) = (normal[0] / flat, normal[2] / flat);
+        let into = dx * nx + dz * nz;
+        [dx - into * nx, dz - into * nz]
+    } else {
+        [0.0; 2]
+    };
+    for [dx, dz] in [along, [dx, 0.0], [0.0, dz]] {
+        if dx * dx + dz * dz < 1e-10 {
+            continue;
+        }
+        let to = moved(dx, dz);
+        if obstacle(world, from, to).is_none() {
+            *position = to;
+            return;
+        }
+    }
+}
+
+/// Ce qui empêche d'aller de `from` à `to` : une surface entre les deux, ou
+/// une surface qui se retrouverait dans le corps. Renvoie sa normale.
+fn obstacle(world: &collision::CollisionMesh, from: [f32; 3], to: [f32; 3]) -> Option<[f32; 3]> {
+    let path = [0, 1, 2].map(|k| to[k] - from[k]);
+    let length = (path[0] * path[0] + path[2] * path[2]).sqrt();
+    let middle = [from[0], from[1] + HEIGHT * 0.5, from[2]];
+    world
+        .raycast(middle, path, length)
+        .map(|hit| hit.normal)
+        .or_else(|| inside(world, to))
+}
+
+/// Marge sous la tête d'où l'on cherche les plafonds : une tête qui touche
+/// déjà un plafond ne doit pas le manquer pour un arrondi.
+const HEADROOM: f32 = 0.03;
+
+/// Montée possible avant le plafond, s'il y en a un à moins de `rise`.
+fn headroom(world: &collision::CollisionMesh, feet: [f32; 3], rise: f32) -> Option<f32> {
+    let from = [feet[0], feet[1] + HEIGHT - HEADROOM, feet[2]];
+    let hit = world.raycast(from, [0.0, 1.0, 0.0], HEADROOM + rise)?;
+    Some((hit.distance - HEADROOM).max(0.0))
+}
+
+/// Surface qui coupe l'axe du corps, entre la hauteur d'une marche et la
+/// tête (un peu en dessous : la tête peut toucher un plafond).
+fn inside(world: &collision::CollisionMesh, [x, y, z]: [f32; 3]) -> Option<[f32; 3]> {
+    let top = [x, y + HEIGHT - HEADROOM, z];
+    let length = HEIGHT - HEADROOM - STEP_HEIGHT;
+    let hit = world.raycast(top, [0.0, -1.0, 0.0], length)?;
+    Some(hit.normal)
 }
 
 /// Repousse horizontalement la capsule hors des triangles qu'elle touche,
@@ -787,5 +867,85 @@ mod tests {
         let mut broken = original.to_bytes();
         broken[7..11].copy_from_slice(&f32::NAN.to_le_bytes());
         assert_eq!(Command::from_bytes(&broken), None);
+    }
+
+    /// Rochers bosselés, posés sur le sol : ni la course ni les sauts, dans
+    /// tous les sens, ne font entrer dedans.
+    #[test]
+    fn steep_rocks_are_never_entered() {
+        let height = |x: f32, z: f32| {
+            let bumps = (x * 1.3).sin() * (z * 1.1).cos() + 0.4 * (x * 2.9 + z * 2.3).sin();
+            (bumps * 2.2).max(0.0)
+        };
+        const SIDE: u32 = 121;
+        let at = |i: u32| i as f32 * 0.25 - 15.0;
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..SIDE {
+            for j in 0..SIDE {
+                vertices.push([at(i), height(at(i), at(j)), at(j)]);
+                if i > 0 && j > 0 {
+                    let (a, b) = ((i - 1) * SIDE + j - 1, i * SIDE + j - 1);
+                    triangles.extend([[a, a + 1, b], [b, a + 1, b + 1]]);
+                }
+            }
+        }
+        let world = collision::CollisionMesh::new(vertices, triangles);
+        for start in 0..60u32 {
+            let mut state = PlayerState::at([0.0, 5.0, 0.0]);
+            for step in 0..1500u32 {
+                let [x, _, z] = state.position;
+                // Demi-tour vers le centre près du bord.
+                let yaw = if x.abs().max(z.abs()) > 12.0 {
+                    (-x).atan2(-z)
+                } else {
+                    start as f32 + (step / 60) as f32 * 2.4
+                };
+                let command = Command {
+                    forward: 127,
+                    yaw,
+                    buttons: if step % (17 + start) == 0 { JUMP } else { 0 },
+                    ..Command::default()
+                };
+                state = step_at(&state, &command, DT, Some(&world), MOVE_SPEED * 1.5);
+                let [x, y, z] = state.position;
+                let ground = world.raycast([x, 20.0, z], [0.0, -1.0, 0.0], 40.0);
+                let ground = 20.0 - ground.expect("sol").distance;
+                // Au plus une hauteur de marche sous la surface.
+                assert!(
+                    y >= ground - STEP_HEIGHT - 0.01,
+                    "{start} {step} {y} {ground}"
+                );
+            }
+        }
+    }
+
+    /// En vol, monter longtemps contre un plafond ne le traverse pas.
+    #[test]
+    fn flying_never_crosses_a_ceiling() {
+        // Beaucoup de hauteurs : le défaut ne tenait qu'à un arrondi.
+        for height in (0..200u8).map(|i| 3.0 + f32::from(i) * 0.737) {
+            let vertices = vec![
+                [-90.0, height, -90.0],
+                [90.0, height, -90.0],
+                [90.0, height, 90.0],
+                [-90.0, height, 90.0],
+            ];
+            let world = collision::CollisionMesh::new(vertices, vec![[0, 1, 2], [0, 2, 3]]);
+            let mut state = PlayerState::at([0.0, height - 2.5, 0.0]);
+            for step in 0..300u32 {
+                let up = Command {
+                    forward: 127,
+                    yaw: step as f32 * 0.1,
+                    buttons: JUMP,
+                    ..Command::default()
+                };
+                state = step_fly(&state, &up, DT, &world).0;
+                assert!(
+                    state.position[1] + HEIGHT <= height + 1e-3,
+                    "{height} {step}"
+                );
+            }
+        }
     }
 }
