@@ -6,8 +6,9 @@
 //!   Échap le libère et ouvre le menu), molette pour la distance de la caméra.
 //! - **Prédiction et réconciliation** : `client_game::LocalPlayer`, nourri
 //!   ici à chaque pas de simulation ; les commandes partent au serveur.
-//! - **Caméra** à la première personne ; la molette recule derrière le héros.
-//! - **Tir** : clic gauche une fois la souris prise, R pour recharger.
+//! - **Caméra** à la première personne ; la molette ou V passe derrière le héros.
+//! - **Tir** : clic gauche une fois la souris prise, R pour recharger, clic droit
+//!   et Maj pour les capacités du héros.
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::math::Vec3;
@@ -50,6 +51,11 @@ pub struct View {
 impl View {
     pub fn first_person(&self) -> bool {
         self.distance == 0.0
+    }
+
+    /// Touche V : d'une vue à l'autre.
+    fn toggle(&mut self) {
+        self.distance = if self.first_person() { 4.0 } else { 0.0 };
     }
 
     /// La molette : du regard du héros à loin derrière lui, et retour.
@@ -103,7 +109,12 @@ impl Plugin for SandboxPlugin {
             .init_resource::<Game>()
             .add_systems(Startup, enter_world)
             .add_systems(Update, (inspect_map, tune_decals, tune_translucency))
-            .add_systems(Update, (capture_cursor, read_input, follow_camera).chain())
+            .add_systems(
+                Update,
+                (capture_cursor, read_input, follow_camera)
+                    .chain()
+                    .in_set(SimulationSet::Camera),
+            )
             .add_systems(FixedUpdate, predict.after(SimulationSet::Events))
             // Hors ligne, personne ne prend les commandes : on les jette.
             .add_systems(Last, |mut outbox: ResMut<CommandOutbox>| outbox.0.clear());
@@ -188,7 +199,7 @@ fn enter_world(
         let (mesh, spawn) = world.as_ref().map_or((None, [0.0; 3]), |world| {
             (Some(world.mesh.as_ref()), world.spawn)
         });
-        player.weapon = Some(offline.enter(mesh, spawn));
+        player.weapon = Some(offline.enter(player.kit, mesh, spawn));
     }
     let Some(world) = world else {
         return;
@@ -269,7 +280,12 @@ fn read_input(
         input.reload = true;
         input.read = false;
     }
+    if buttons.just_pressed(MouseButton::Right) && input.captured {
+        input.rockets = true;
+        input.read = false;
+    }
     if input.read {
+        input.rockets = false;
         input.fire = *trigger;
         input.reload = false;
     } else {
@@ -286,7 +302,9 @@ fn read_input(
     input.forward = axis(KeyCode::KeyW, KeyCode::KeyS);
     input.right = axis(KeyCode::KeyD, KeyCode::KeyA);
     input.jump = keys.pressed(KeyCode::Space);
+    // Maj : courir, ou descendre en vol.
     input.descend = keys.pressed(KeyCode::ShiftLeft);
+    input.sprint = input.descend;
     // Double appui sur Espace en moins de 0,3 s : bascule le vol (lu puis
     // remis à zéro par la prédiction).
     if keys.just_pressed(KeyCode::Space) {
@@ -326,12 +344,16 @@ fn predict(
     input.toggle_fly = false;
     input.read = true;
     let state = game.local.predicted;
-    if done.fired {
+    if done.fired.bullet {
         combat.fired(&state, &game, now);
     }
+    let kit = game.local.kit;
+    if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
+        combat.launched(&state, rockets, &game, now);
+    }
     if let Some(mut offline) = offline {
-        let shot = done.fired.then_some((&state, done.command.seen));
-        offline.step(shot, dt, game.local.world.as_deref(), &mut inbox.0);
+        let world = game.local.world.as_deref();
+        offline.step((kit, &state, &done), dt, world, &mut inbox.0);
     }
     outbox.0.push(done.command);
 }
@@ -339,7 +361,7 @@ fn predict(
 fn follow_camera(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
-    scroll: Res<AccumulatedMouseScroll>,
+    (scroll, keys): (Res<AccumulatedMouseScroll>, Res<ButtonInput<KeyCode>>),
     (input, menu): (Res<Input>, Res<Menu>),
     mut game: ResMut<Game>,
     mut camera: ResMut<ModelCamera>,
@@ -352,6 +374,9 @@ fn follow_camera(
     // Menu ouvert, la molette fait défiler le menu.
     if !menu.open {
         view.scroll(notches);
+        if keys.just_pressed(KeyCode::KeyV) {
+            view.toggle();
+        }
     }
     let distance = view.distance;
 
@@ -412,6 +437,10 @@ mod tests {
         for _ in 0..100 {
             view.scroll(1.0);
         }
+        assert!(view.first_person());
+        view.toggle();
+        assert!(!view.first_person());
+        view.toggle();
         assert!(view.first_person());
     }
 }

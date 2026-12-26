@@ -7,12 +7,15 @@
 //! des données ([`Weapon`]) : un héros est d'abord un autre jeu de valeurs.
 
 use crate::collision::{CollisionMesh, flags};
+use crate::heroes::Kit;
 use crate::{GROUND, PlayerState};
 
 /// Bouton : tirer.
 pub const FIRE: u8 = 4;
 /// Bouton : recharger.
 pub const RELOAD: u8 = 8;
+/// Bouton : lancer les roquettes.
+pub const ROCKETS: u8 = 32;
 
 /// Hauteur des yeux au-dessus des pieds : départ des tirs et de la vue.
 pub const EYE_HEIGHT: f32 = 1.5;
@@ -77,6 +80,15 @@ pub struct WeaponState {
     pub cooldown: f32,
     /// Secondes restantes de rechargement ; 0 : ne recharge pas.
     pub reload: f32,
+    /// Secondes avant les prochaines roquettes ; 0 : prêtes.
+    pub rockets: f32,
+}
+
+/// Ce qui part pendant un pas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fired {
+    pub bullet: bool,
+    pub rocket: bool,
 }
 
 impl WeaponState {
@@ -87,14 +99,34 @@ impl WeaponState {
         }
     }
 
-    /// Avance d'un pas ; vrai si une balle part (une au plus par pas).
+    /// Avance d'un pas l'arme et les roquettes de `kit`.
+    pub fn step(&mut self, kit: &Kit, buttons: u8, dt: f32) -> Fired {
+        let mut fired = Fired {
+            bullet: self.advance(&kit.weapon, buttons, dt),
+            rocket: false,
+        };
+        self.rockets = (self.rockets - dt).max(0.0);
+        if let Some(rockets) = &kit.rockets
+            && buttons & ROCKETS != 0
+            && self.rockets == 0.0
+        {
+            self.rockets = rockets.cooldown;
+            fired.rocket = true;
+        }
+        fired
+    }
+
+    /// Avance l'arme d'un pas ; vrai si une balle part (une au plus par pas).
     pub fn advance(&mut self, weapon: &Weapon, buttons: u8, dt: f32) -> bool {
         if self.reload > 0.0 {
             self.reload -= dt;
             if self.reload > 0.0 {
                 return false;
             }
-            *self = Self::full(weapon);
+            *self = Self {
+                rockets: self.rockets,
+                ..Self::full(weapon)
+            };
         }
         // Le reste négatif est gardé d'un pas à l'autre : la cadence moyenne
         // est juste même si l'intervalle n'est pas un multiple du pas.
@@ -121,6 +153,7 @@ impl WeaponState {
         self.ammo == other.ammo
             && (self.cooldown - other.cooldown).abs() < 1e-3
             && (self.reload - other.reload).abs() < 1e-3
+            && (self.rockets - other.rockets).abs() < 1e-3
     }
 }
 
@@ -254,11 +287,37 @@ pub struct Hit {
     pub killed: bool,
 }
 
+/// Distance d'un point au corps d'une cible (0 : dedans).
+pub fn body_distance(point: [f32; 3], feet: [f32; 3]) -> f32 {
+    let height = (point[1] - feet[1]).clamp(BODY_LOW, HEAD_HEIGHT);
+    let to = [
+        point[0] - feet[0],
+        point[1] - feet[1] - height,
+        point[2] - feet[2],
+    ];
+    (dot(to, to).sqrt() - BODY_RADIUS).max(0.0)
+}
+
+/// Ce qu'annonce un [`Shot`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShotKind {
+    /// Balle, instantanée : de `from` à `to`.
+    #[default]
+    Bullet,
+    /// Départ d'une roquette, de `from` vers `to`.
+    Launch,
+    /// Explosion en `to`.
+    Blast,
+    /// Cible de plus touchée par la dernière explosion.
+    Splash,
+}
+
 /// Un tir, tel que le serveur l'a jugé.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
     /// Numéro croissant : un tir annoncé deux fois n'est compté qu'une.
     pub number: u32,
+    pub kind: ShotKind,
     pub shooter: u32,
     pub from: [f32; 3],
     pub to: [f32; 3],
@@ -307,6 +366,29 @@ mod tests {
             state.advance(&weapon, 0, DT);
         }
         assert_eq!(state.ammo, weapon.magazine);
+    }
+
+    #[test]
+    fn rockets_wait_for_their_cooldown_and_survive_a_reload() {
+        let kit = crate::heroes::SOLDIER_76;
+        let mut state = WeaponState::full(&kit.weapon);
+        let launched: Vec<usize> = (0..1000)
+            .filter(|_| state.step(&kit, FIRE | ROCKETS, DT).rocket)
+            .collect();
+        assert_eq!(launched[0], 0);
+        let wait = (launched[1] - launched[0]) as f32 * DT;
+        assert!((wait - 7.0).abs() < 0.04, "{wait}");
+        assert_eq!(launched.len(), 3);
+        let mut other = WeaponState::full(&TRAINING_RIFLE);
+        assert!(!other.step(&crate::heroes::TRAINING, ROCKETS, DT).rocket);
+    }
+
+    #[test]
+    fn body_distance_is_measured_from_the_surface() {
+        let feet = [0.0, 2.0, 0.0];
+        assert_eq!(body_distance([0.1, 3.0, 0.0], feet), 0.0);
+        assert!((body_distance([2.0, 3.0, 0.0], feet) - 1.65).abs() < 1e-5);
+        assert!((body_distance([1.0, 2.0, 0.0], feet) - 0.7).abs() < 0.02);
     }
 
     #[test]

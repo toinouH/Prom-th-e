@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Le tir vu par le joueur : balles, impacts, arme en main, réticule, munitions
-//! et vie des cibles.
+//! Le tir vu par le joueur : balles, roquettes, impacts, arme en main,
+//! réticule, munitions, capacités et vie des cibles.
 //!
 //! Le joueur voit partir ses balles tout de suite ([`Combat::fired`], d'après
 //! ce qu'il a à l'écran) ; les touches ne s'affichent qu'une fois jugées
@@ -12,20 +12,25 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use client_assets::model::{MeshPart, ModelMesh, Vertex};
-use client_game::GameWorld;
-use client_net::game::{Appearance, EntityState, GameEvent, Shot, WeaponState};
+use client_game::{GameWorld, LocalPlayer, Prediction};
+use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial};
 use promethee_sim::PlayerState;
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::CollisionMesh;
-use promethee_sim::combat::{TRAINING_RIFLE, aim, trace};
+use promethee_sim::combat::{aim, trace};
+use promethee_sim::heroes::{Kit, Rockets, SOLDIER_76};
 
 use crate::menu::Fonts;
-use crate::sim::{Game, HeroModel};
+use crate::sim::{Game, HeroModel, SimulationSet};
 
 /// Durée d'affichage d'une balle, d'un éclat et d'une marque, en secondes.
 const TRACER: f64 = 0.06;
 const SPARK: f64 = 0.07;
+/// Durée d'une explosion affichée, en secondes.
+const BLAST: f64 = 0.35;
+/// Attente de l'explosion jugée, une fois la roquette arrivée.
+const PATIENCE: f64 = 0.5;
 const MARK: f64 = 12.0;
 /// Marques gardées au plus.
 const MAX_MARKS: usize = 48;
@@ -36,6 +41,11 @@ const FALL: f64 = 0.35;
 const GONE: f64 = 1.2;
 /// Tireur local hors ligne (les entités ont des identifiants plus petits).
 const OFFLINE_SHOOTER: u32 = u32::MAX;
+/// Vitesse affichée des roquettes des autres, en m/s.
+const ROCKET_SPEED: f32 = match SOLDIER_76.rockets {
+    Some(rockets) => rockets.speed,
+    None => 45.0,
+};
 /// Bout du canon dans le repère de la vue (droite, haut, avant), en mètres.
 const MUZZLE: Vec3 = Vec3::new(0.15, -0.14, 0.72);
 
@@ -60,29 +70,39 @@ impl Offline {
     }
 
     /// Place les robots autour du joueur ; renvoie son arme.
-    pub fn enter(&mut self, world: Option<&CollisionMesh>, spawn: [f32; 3]) -> WeaponState {
+    pub fn enter(
+        &mut self,
+        kit: &Kit,
+        world: Option<&CollisionMesh>,
+        spawn: [f32; 3],
+    ) -> WeaponState {
         self.arena = Arena::new(self.bots, world, spawn);
         info!("robots d'entraînement : {}", self.arena.bots.len());
-        WeaponState::full(&TRAINING_RIFLE)
+        WeaponState::full(&kit.weapon)
     }
 
     /// Un pas : tir éventuel du joueur, puis robots. Les nouvelles prennent
     /// le même chemin que celles d'un serveur.
     pub fn step(
         &mut self,
-        shot: Option<(&PlayerState, u32)>,
+        (kit, state, done): (&Kit, &PlayerState, &Prediction),
         dt: f32,
         world: Option<&CollisionMesh>,
         events: &mut Vec<GameEvent>,
     ) {
-        if let Some((state, seen)) = shot {
+        if done.fired.bullet {
+            let seen = done.command.seen;
             let shot = self
                 .arena
-                .fire(OFFLINE_SHOOTER, state, &TRAINING_RIFLE, seen, world);
+                .fire(OFFLINE_SHOOTER, state, &kit.weapon, seen, world);
             events.push(GameEvent::Shot(shot));
         }
+        if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
+            self.arena.launch(OFFLINE_SHOOTER, state, rockets, world);
+        }
         self.tick += 1;
-        self.arena.step(self.tick, dt, world);
+        let blasts = self.arena.step(self.tick, dt, world);
+        events.extend(blasts.into_iter().map(GameEvent::Shot));
         let first = self.announced.is_empty();
         self.announced.resize(self.arena.bots.len(), 0);
         for (bot, announced) in self.arena.bots.iter().zip(&mut self.announced) {
@@ -126,6 +146,19 @@ struct Trail {
 struct Mark {
     point: Vec3,
     normal: Vec3,
+    /// Facteur de taille : 1 pour une balle.
+    size: f32,
+    at: f64,
+}
+
+/// Une roquette affichée, jusqu'à son explosion.
+#[derive(Clone, Copy, Debug)]
+struct Flying {
+    /// `None` : celle du joueur.
+    shooter: Option<u32>,
+    from: Vec3,
+    to: Vec3,
+    speed: f32,
     at: f64,
 }
 
@@ -142,10 +175,16 @@ struct Confirmed {
 pub struct Combat {
     trails: Vec<Trail>,
     marks: Vec<Mark>,
+    rockets: Vec<Flying>,
+    blasts: Vec<(Vec3, f64)>,
     confirmed: Option<Confirmed>,
     /// Dernier départ de balle du joueur (recul de l'arme).
     fired_at: Option<f64>,
     pub downed: u32,
+    /// Passage à la course, de 0 à 1.
+    run: f32,
+    /// Dernière image où l'arme a été dessinée.
+    drawn_at: f64,
     models: Option<Models>,
 }
 
@@ -162,7 +201,7 @@ impl Combat {
         let impact = trace(
             origin,
             direction,
-            TRAINING_RIFLE.range,
+            game.local.kit.weapon.range,
             game.local.world.as_deref(),
             targets,
         );
@@ -170,13 +209,38 @@ impl Combat {
         self.fired_at = Some(now);
         self.add(muzzle(eye, look), impact.point.into(), now);
         if impact.target.is_none() {
-            self.mark(impact.point.into(), impact.normal.into(), now);
+            self.mark(impact.point.into(), impact.normal.into(), 1.0, now);
         }
+    }
+
+    /// Les roquettes du joueur partent de `state`.
+    pub fn launched(&mut self, state: &PlayerState, rockets: &Rockets, game: &GameWorld, now: f64) {
+        let (origin, direction) = aim(state);
+        let world = game.local.world.as_deref();
+        let end = trace(origin, direction, rockets.range, world, []);
+        self.fired_at = Some(now);
+        self.rockets.push(Flying {
+            shooter: None,
+            from: muzzle(origin.into(), direction.into()),
+            to: end.point.into(),
+            speed: rockets.speed,
+            at: now,
+        });
     }
 
     /// Un tir jugé : confirmation pour le joueur, effets pour les autres.
     pub fn judged(&mut self, shot: &Shot, local: Option<u32>, now: f64) {
-        if shot.shooter == OFFLINE_SHOOTER || Some(shot.shooter) == local {
+        let own = shot.shooter == OFFLINE_SHOOTER || Some(shot.shooter) == local;
+        if shot.kind == ShotKind::Blast {
+            // Une explosion ne se voit que jugée : c'est elle qui blesse.
+            let shooter = (!own).then_some(shot.shooter);
+            if let Some(index) = self.rockets.iter().position(|r| r.shooter == shooter) {
+                self.rockets.remove(index);
+            }
+            self.blasts.push((shot.to.into(), now));
+            self.mark(shot.to.into(), shot.normal.into(), 6.0, now);
+        }
+        if own {
             if let Some(hit) = shot.hit {
                 self.downed += u32::from(hit.killed);
                 self.confirmed = Some(Confirmed {
@@ -187,10 +251,22 @@ impl Combat {
             }
             return;
         }
-        let (from, to) = (Vec3::from(shot.from), Vec3::from(shot.to));
-        self.add(from - Vec3::Y * 0.2, to, now);
-        if shot.hit.is_none() {
-            self.mark(to, shot.normal.into(), now);
+        let (from, to) = (Vec3::from(shot.from) - Vec3::Y * 0.2, Vec3::from(shot.to));
+        match shot.kind {
+            ShotKind::Bullet => {
+                self.add(from, to, now);
+                if shot.hit.is_none() {
+                    self.mark(to, shot.normal.into(), 1.0, now);
+                }
+            }
+            ShotKind::Launch => self.rockets.push(Flying {
+                shooter: Some(shot.shooter),
+                from,
+                to,
+                speed: ROCKET_SPEED,
+                at: now,
+            }),
+            ShotKind::Blast | ShotKind::Splash => {}
         }
     }
 
@@ -198,7 +274,7 @@ impl Combat {
         self.trails.push(Trail { from, to, at: now });
     }
 
-    fn mark(&mut self, point: Vec3, normal: Vec3, now: f64) {
+    fn mark(&mut self, point: Vec3, normal: Vec3, size: f32, now: f64) {
         if normal == Vec3::ZERO {
             return; // rien touché
         }
@@ -208,6 +284,7 @@ impl Combat {
         self.marks.push(Mark {
             point,
             normal,
+            size,
             at: now,
         });
     }
@@ -216,23 +293,29 @@ impl Combat {
     pub fn instances(
         &mut self,
         camera: &ModelCamera,
-        weapon: Option<&WeaponState>,
+        player: &LocalPlayer,
         first_person: bool,
         now: f64,
         out: &mut Vec<ModelInstance>,
     ) {
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
+        self.blasts.retain(|(_, at)| now - at < BLAST);
+        self.rockets.retain(|r| {
+            let flight = r.from.distance(r.to) / r.speed;
+            now - r.at < f64::from(flight) + PATIENCE
+        });
         let models = self.models.get_or_insert_with(Models::new);
         for mark in &self.marks {
             let turn = Quat::from_rotation_arc(Vec3::Y, mark.normal);
             let lifted = mark.point + mark.normal * 0.004;
+            let size = Vec3::splat(mark.size);
             out.push(
                 models
                     .mark
-                    .at(Mat4::from_rotation_translation(turn, lifted)),
+                    .at(Mat4::from_scale_rotation_translation(size, turn, lifted)),
             );
-            if now - mark.at < SPARK {
+            if mark.size == 1.0 && now - mark.at < SPARK {
                 let size = Vec3::splat(0.05);
                 out.push(models.light.at(Mat4::from_scale_rotation_translation(
                     size,
@@ -258,7 +341,40 @@ impl Combat {
                 middle,
             )));
         }
-        let Some(weapon) = weapon.filter(|_| first_person) else {
+        for rocket in &self.rockets {
+            let path = rocket.to - rocket.from;
+            let done = (now - rocket.at) as f32 * rocket.speed;
+            let Some(direction) = path.try_normalize().filter(|_| done < path.length()) else {
+                continue;
+            };
+            let turn = Quat::from_rotation_arc(Vec3::Z, direction);
+            let place = rocket.from + direction * done;
+            out.push(
+                models
+                    .rocket
+                    .at(Mat4::from_rotation_translation(turn, place)),
+            );
+            // Flamme, de plus en plus mince vers l'arrière.
+            for index in 0..4u8 {
+                let back = 0.25 + 0.28 * f32::from(index);
+                let thick = 0.09 - 0.02 * f32::from(index);
+                out.push(models.light.at(Mat4::from_scale_rotation_translation(
+                    Vec3::new(thick, thick, 0.26),
+                    turn,
+                    place - direction * back.min(done),
+                )));
+            }
+        }
+        for (point, at) in &self.blasts {
+            // La boule grossit vite, puis s'éteint.
+            let part = ((now - at) / BLAST).clamp(0.0, 0.999) as f32;
+            let radius = 1.6 * (1.0 - (1.0 - part).powi(3)) + 0.2;
+            let step = (part * models.blast.len() as f32) as usize;
+            let place =
+                Mat4::from_scale_rotation_translation(Vec3::splat(radius), Quat::IDENTITY, *point);
+            out.push(models.blast[step].at(place));
+        }
+        let Some(weapon) = player.weapon.filter(|_| first_person) else {
             return;
         };
         let look = (camera.target - camera.eye).normalize_or(Vec3::Z);
@@ -266,18 +382,29 @@ impl Combat {
             .fired_at
             .map_or(0.0, |at| (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0));
         // Rechargement : l'arme s'abaisse puis revient.
-        let half = TRAINING_RIFLE.reload * 0.5;
+        let half = player.kit.weapon.reload * 0.5;
         let lowered = if weapon.reload > 0.0 {
             ((half - (weapon.reload - half).abs()) / 0.25).clamp(0.0, 1.0)
         } else {
             0.0
         };
+        // En course, l'arme se met en travers et se balance.
+        let since = (now - self.drawn_at).clamp(0.0, 0.1) as f32;
+        self.drawn_at = now;
+        let goal = f32::from(u8::from(player.sprinting));
+        self.run += (goal - self.run) * (1.0 - (-14.0 * since).exp());
+        let sway = (now * 11.0).sin() as f32 * 0.012 * self.run;
+        let across = Quat::from_rotation_y(0.7 * self.run);
         let view = view_rotation(look);
-        let offset = Vec3::new(0.15, -0.15 - lowered * 0.25, 0.44 - kick * 0.03);
+        let offset = Vec3::new(
+            0.15 + sway,
+            -0.15 - lowered * 0.25 - self.run * 0.05 + sway.abs(),
+            0.44 - kick * 0.03,
+        );
         let tilt = Quat::from_rotation_x(lowered * 0.6 - kick * 0.03);
         out.push(models.rifle.at(Mat4::from_scale_rotation_translation(
             Vec3::splat(0.7),
-            view * tilt,
+            view * across * tilt,
             camera.eye + view * mirrored(offset),
         )));
     }
@@ -330,14 +457,17 @@ struct Models {
     mark: Model,
     light: Model,
     rifle: Model,
+    rocket: Model,
+    /// Boule de l'explosion, de plus en plus sombre.
+    blast: Vec<Model>,
 }
 
 impl Models {
     fn new() -> Self {
-        let model = |mesh, overlay, additive| Model {
-            mesh: Arc::new(mesh),
+        let tinted = |mesh: Arc<ModelMesh>, color, overlay, additive| Model {
+            mesh,
             materials: Arc::from([PartMaterial {
-                color: [1.0; 3],
+                color,
                 base_color: None,
                 hidden: false,
                 cutout: false,
@@ -351,6 +481,7 @@ impl Models {
                 surface: None,
             }]),
         };
+        let model = |mesh, overlay, additive| tinted(Arc::new(mesh), [1.0; 3], overlay, additive);
         let mut light = Shape::default();
         light.block(Vec3::splat(-0.5), Vec3::splat(0.5), [1.0, 0.72, 0.35]);
         let (dark, grey, orange) = ([0.03, 0.035, 0.045], [0.16, 0.17, 0.19], [0.8, 0.3, 0.05]);
@@ -366,7 +497,23 @@ impl Models {
         ] {
             rifle.block(low.into(), high.into(), color);
         }
+        let mut rocket = Shape::default();
+        rocket.block(
+            Vec3::new(-0.04, -0.04, -0.14),
+            Vec3::new(0.04, 0.04, 0.1),
+            grey,
+        );
+        rocket.block(
+            Vec3::new(-0.025, -0.025, 0.1),
+            Vec3::new(0.025, 0.025, 0.16),
+            orange,
+        );
+        let ball = Arc::new(ball([1.0, 0.5, 0.18]));
+        let blast = [0.9f32, 0.75, 0.6, 0.45, 0.32, 0.2, 0.12, 0.06, 0.03]
+            .map(|left| tinted(ball.clone(), [left; 3], false, true));
         Self {
+            rocket: model(rocket.finish(), false, false),
+            blast: blast.into(),
             mark: model(disc(0.045, [0.015; 3]), true, false),
             light: model(light.finish(), false, true),
             rifle: model(rifle.finish(), false, false),
@@ -443,6 +590,35 @@ impl Shape {
     }
 }
 
+/// Sphère de rayon 1.
+fn ball(color: [f32; 3]) -> ModelMesh {
+    const RINGS: u32 = 8;
+    const SIDES: u32 = 14;
+    let mut mesh = ModelMesh::default();
+    for ring in 0..=RINGS {
+        let (across, up) = (ring as f32 / RINGS as f32 * std::f32::consts::PI).sin_cos();
+        for side in 0..=SIDES {
+            let (sin, cos) = (side as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+            let place = Vec3::new(sin * across, up, cos * across);
+            mesh.vertices.push(vertex(place, place, color, 1.0));
+        }
+    }
+    for ring in 0..RINGS {
+        for side in 0..SIDES {
+            let a = ring * (SIDES + 1) + side;
+            let (b, c, d) = (a + 1, a + SIDES + 1, a + SIDES + 2);
+            // Aux pôles, un des deux triangles est vide.
+            if ring > 0 {
+                mesh.indices.extend([a, c, b]);
+            }
+            if ring + 1 < RINGS {
+                mesh.indices.extend([b, c, d]);
+            }
+        }
+    }
+    finish(mesh)
+}
+
 /// Disque à plat (face vers +Y), opaque au centre et fondu au bord.
 fn disc(radius: f32, color: [f32; 3]) -> ModelMesh {
     const SIDES: u32 = 10;
@@ -480,8 +656,15 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_hud)
-            .add_systems(Update, (show_ammo, show_confirmation, show_bars));
+        app.add_systems(Startup, spawn_hud).add_systems(
+            Update,
+            (
+                show_ammo,
+                show_abilities,
+                show_confirmation,
+                show_bars.after(SimulationSet::Camera),
+            ),
+        );
     }
 }
 
@@ -489,6 +672,10 @@ impl Plugin for HudPlugin {
 const BARS: usize = 8;
 /// Largeur d'une barre de vie, en pixels de l'interface.
 const BAR_WIDTH: f32 = 70.0;
+/// Fond d'une capacité prête, en cours, en attente.
+const READY: Color = Color::srgba(0.05, 0.08, 0.12, 0.65);
+const ACTIVE: Color = Color::srgba(0.1, 0.4, 0.75, 0.8);
+const WAITING: Color = Color::srgba(0.25, 0.08, 0.06, 0.65);
 const WHITE: Color = Color::srgba(1.0, 1.0, 1.0, 0.9);
 const HEAD_COLOR: Color = Color::srgb(1.0, 0.78, 0.2);
 const KILL_COLOR: Color = Color::srgb(1.0, 0.25, 0.2);
@@ -502,6 +689,17 @@ struct AmmoText;
 
 #[derive(Component)]
 struct StatusText;
+
+/// Case d'une capacité, en bas de l'écran.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Ability {
+    Sprint,
+    Rockets,
+}
+
+/// Ce que la case dit de la capacité.
+#[derive(Component)]
+struct AbilityText(Ability);
 
 /// Trait de la confirmation de touche.
 #[derive(Component)]
@@ -593,6 +791,35 @@ fn spawn_hud(mut commands: Commands, fonts: Res<Fonts>) {
                 corner.spawn((StatusText, text(20.0, false)));
                 corner.spawn((AmmoText, text(52.0, true)));
             });
+            hud.spawn(Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                bottom: px(44),
+                justify_content: JustifyContent::Center,
+                column_gap: px(10),
+                ..default()
+            })
+            .with_children(|row| {
+                for (ability, key) in [(Ability::Sprint, "Maj"), (Ability::Rockets, "Clic droit")] {
+                    row.spawn((
+                        ability,
+                        Node {
+                            width: px(120),
+                            padding: UiRect::axes(px(8), px(6)),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(READY),
+                    ))
+                    .with_children(|cell| {
+                        cell.spawn((AbilityText(ability), text(20.0, true)));
+                        let mut key_text = text(14.0, false);
+                        key_text.0 = Text::new(key);
+                        cell.spawn(key_text);
+                    });
+                }
+            });
             for index in 0..BARS {
                 hud.spawn((
                     Bar(index),
@@ -626,7 +853,7 @@ fn show_ammo(
     mut ammo: Query<(&mut Text, &mut TextColor), With<AmmoText>>,
     mut status: Query<&mut Text, (With<StatusText>, Without<AmmoText>)>,
 ) {
-    let weapon = game.local.weapon;
+    let (weapon, kit) = (game.local.weapon, game.local.kit);
     for mut visibility in &mut hud {
         visibility.set_if_neq(if weapon.is_some() {
             Visibility::Inherited
@@ -638,9 +865,9 @@ fn show_ammo(
         return;
     };
     for (mut text, mut color) in &mut ammo {
-        let shown = format!("{} / {}", weapon.ammo, TRAINING_RIFLE.magazine);
+        let shown = format!("{} / {}", weapon.ammo, kit.weapon.magazine);
         text.set_if_neq(Text(shown));
-        let low = weapon.ammo <= TRAINING_RIFLE.magazine / 5;
+        let low = weapon.ammo <= kit.weapon.magazine / 5;
         color.set_if_neq(TextColor(if low { KILL_COLOR } else { WHITE }));
     }
     for mut text in &mut status {
@@ -649,7 +876,37 @@ fn show_ammo(
         } else if combat.downed > 0 {
             format!("Robots abattus : {}", combat.downed)
         } else {
-            TRAINING_RIFLE.name.to_owned()
+            kit.weapon.name.to_owned()
+        };
+        text.set_if_neq(Text(shown));
+    }
+}
+
+fn show_abilities(
+    game: Res<Game>,
+    mut cells: Query<(&Ability, &mut Node, &mut BackgroundColor)>,
+    mut texts: Query<(&AbilityText, &mut Text)>,
+) {
+    let player = &game.local;
+    let wait = player.weapon.map_or(0.0, |weapon| weapon.rockets);
+    for (ability, mut node, mut color) in &mut cells {
+        let (known, shown) = match ability {
+            Ability::Sprint if player.sprinting => (true, ACTIVE),
+            Ability::Sprint => (player.kit.sprint.is_some(), READY),
+            Ability::Rockets if wait > 0.0 => (true, WAITING),
+            Ability::Rockets => (player.kit.rockets.is_some(), READY),
+        };
+        let display = if known { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+        color.set_if_neq(BackgroundColor(shown));
+    }
+    for (AbilityText(ability), mut text) in &mut texts {
+        let shown = match (ability, player.kit.rockets) {
+            (Ability::Sprint, _) => "Course".to_owned(),
+            (Ability::Rockets, Some(_)) if wait > 0.0 => format!("{} s", wait.ceil()),
+            (Ability::Rockets, rockets) => rockets.map_or("", |r| r.name).to_owned(),
         };
         text.set_if_neq(Text(shown));
     }
@@ -740,7 +997,7 @@ mod tests {
         let mut offline = Offline::new(3);
         let mut game = GameWorld::default();
         let mut combat = Combat::default();
-        game.local.weapon = Some(offline.enter(None, [0.0; 3]));
+        game.local.weapon = Some(offline.enter(game.local.kit, None, [0.0; 3]));
         let dt = 0.016;
         let mut events = Vec::new();
         for step in 0..150 {
@@ -759,11 +1016,10 @@ mod tests {
             };
             let done = game.local.predict(&input, dt);
             let state = game.local.predicted;
-            if done.fired {
+            if done.fired.bullet {
                 combat.fired(&state, &game, now);
             }
-            let shot = done.fired.then_some((&state, done.command.seen));
-            offline.step(shot, dt, None, &mut events);
+            offline.step((game.local.kit, &state, &done), dt, None, &mut events);
             if combat.downed > 0 {
                 break;
             }
@@ -776,11 +1032,47 @@ mod tests {
         assert_eq!(fell.len(), 1);
     }
 
+    /// La roquette part à l'écran, explose une fois jugée, et blesse.
+    #[test]
+    fn an_offline_rocket_flies_then_explodes() {
+        let mut offline = Offline::new(1);
+        let mut game = GameWorld::default();
+        game.local.kit = &SOLDIER_76;
+        game.local.weapon = Some(offline.enter(game.local.kit, None, [0.0; 3]));
+        let mut combat = Combat::default();
+        let (dt, mut events, mut seen) = (0.016, Vec::new(), 0);
+        for step in 0..60 {
+            let now = f64::from(step) * f64::from(dt);
+            for event in events.drain(..) {
+                if let Some(client_game::Change::Shot(shot)) = game.apply(event, now) {
+                    combat.judged(&shot, None, now);
+                }
+            }
+            seen += usize::from(!combat.rockets.is_empty());
+            let input = client_game::PlayerInput {
+                rockets: true,
+                pitch: (-0.7f32 / 7.0).atan(),
+                ..default()
+            };
+            let done = game.local.predict(&input, dt);
+            let state = game.local.predicted;
+            if done.fired.rocket {
+                let rockets = game.local.kit.rockets.as_ref().unwrap();
+                combat.launched(&state, rockets, &game, now);
+            }
+            offline.step((game.local.kit, &state, &done), dt, None, &mut events);
+        }
+        assert!((5..20).contains(&seen), "{seen} pas de vol");
+        assert!(combat.rockets.is_empty() && combat.confirmed.is_some());
+        let health = game.remotes.values().next().unwrap().health;
+        assert_eq!(health, Some((BOT_HEALTH - 110, BOT_HEALTH)));
+    }
+
     #[test]
     fn shapes_face_outwards() {
         let mut shape = Shape::default();
         shape.block(Vec3::splat(-1.0), Vec3::splat(1.0), [1.0; 3]);
-        for mesh in [shape.finish(), disc(1.0, [0.0; 3])] {
+        for mesh in [shape.finish(), disc(1.0, [0.0; 3]), ball([1.0; 3])] {
             for face in mesh.indices.as_chunks::<3>().0 {
                 let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
                 let point = |v: &Vertex| Vec3::from(v.position);

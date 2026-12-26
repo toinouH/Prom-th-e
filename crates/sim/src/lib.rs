@@ -16,6 +16,7 @@
 pub mod arena;
 pub mod collision;
 pub mod combat;
+pub mod heroes;
 
 /// Vitesse de déplacement au sol, en m/s (celle de la plupart des héros).
 pub const MOVE_SPEED: f32 = 5.5;
@@ -50,6 +51,8 @@ pub const SNAP: f32 = 0.3;
 pub const JUMP: u8 = 1;
 /// Bouton : descendre (en vol).
 pub const DESCEND: u8 = 2;
+/// Bouton : courir (héros qui savent le faire, voir [`heroes`]).
+pub const SPRINT: u8 = 16;
 /// Vitesse horizontale en vol, en m/s.
 pub const FLY_SPEED: f32 = 11.0;
 /// Vitesse verticale en vol, en m/s.
@@ -141,6 +144,10 @@ fn axis(value: i8) -> f32 {
 
 /// Avance la simulation d'un pas de `dt` secondes avec `command`.
 pub fn step(state: &PlayerState, command: &Command, dt: f32) -> PlayerState {
+    step_flat(state, command, dt, MOVE_SPEED)
+}
+
+fn step_flat(state: &PlayerState, command: &Command, dt: f32, speed: f32) -> PlayerState {
     let mut next = *state;
     next.yaw = command.yaw;
     next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
@@ -156,8 +163,8 @@ pub fn step(state: &PlayerState, command: &Command, dt: f32) -> PlayerState {
         x /= length;
         z /= length;
     }
-    next.velocity[0] = x * MOVE_SPEED;
-    next.velocity[2] = z * MOVE_SPEED;
+    next.velocity[0] = x * speed;
+    next.velocity[2] = z * speed;
 
     // Vertical : saut depuis le sol, puis gravité.
     if state.grounded && command.buttons & JUMP != 0 {
@@ -185,8 +192,20 @@ pub fn step_in(
     dt: f32,
     world: Option<&collision::CollisionMesh>,
 ) -> PlayerState {
+    step_at(state, command, dt, world, MOVE_SPEED)
+}
+
+/// Comme [`step_in`], à la vitesse `speed` (m/s) : celle de
+/// [`heroes::Kit::speed`].
+pub fn step_at(
+    state: &PlayerState,
+    command: &Command,
+    dt: f32,
+    world: Option<&collision::CollisionMesh>,
+    speed: f32,
+) -> PlayerState {
     let Some(world) = world else {
-        return step(state, command, dt);
+        return step_flat(state, command, dt, speed);
     };
     let mut next = *state;
     next.yaw = command.yaw;
@@ -201,8 +220,8 @@ pub fn step_in(
         x /= length;
         z /= length;
     }
-    next.velocity[0] = x * MOVE_SPEED;
-    next.velocity[2] = z * MOVE_SPEED;
+    next.velocity[0] = x * speed;
+    next.velocity[2] = z * speed;
     if state.grounded && command.buttons & JUMP != 0 {
         next.velocity[1] = JUMP_SPEED;
         next.grounded = false;

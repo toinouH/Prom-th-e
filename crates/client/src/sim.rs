@@ -508,6 +508,8 @@ struct HeroMeshes(HashMap<String, Option<HeroModel>>);
 /// Étapes de la simulation dans `FixedUpdate`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SimulationSet {
+    /// La caméra suit le joueur (dans `Update`).
+    Camera,
     /// Application des événements reçus (et réconciliation du joueur local).
     Events,
 }
@@ -523,7 +525,8 @@ impl Plugin for SimulationPlugin {
             .insert_resource(Time::<Fixed>::from_duration(LEGACY_TICK))
             .add_systems(Startup, cap_catch_up)
             .add_systems(FixedUpdate, apply_game_events.in_set(SimulationSet::Events))
-            .add_systems(Update, build_scene);
+            // Après la caméra : sinon l'arme en main a une image de retard.
+            .add_systems(Update, build_scene.after(SimulationSet::Camera));
     }
 }
 
@@ -684,8 +687,7 @@ fn build_scene(
         instances.push(model.instance(place));
     }
     if let (Some(mut combat), Some(camera)) = (combat, camera) {
-        let weapon = game.local.weapon.as_ref();
-        combat.instances(&camera, weapon, first_person, now, &mut instances);
+        combat.instances(&camera, &game.local, first_person, now, &mut instances);
     }
     // Visionneuse : la caméra recule pour garder les entités dans le cadre.
     if let Some(orbit) = orbit.as_mut()

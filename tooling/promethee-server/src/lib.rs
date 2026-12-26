@@ -23,7 +23,8 @@ use promethee_proto::{
 };
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
-use promethee_sim::combat::{Shot, TRAINING_RIFLE, WeaponState};
+use promethee_sim::combat::{Shot, WeaponState};
+use promethee_sim::heroes::{Kit, kit};
 use promethee_sim::{Command, PlayerState};
 
 /// Pas de simulation par défaut (62,5 Hz).
@@ -116,6 +117,7 @@ struct Player {
     id: EntityId,
     name: String,
     hero: String,
+    kit: &'static Kit,
     state: PlayerState,
     weapon: WeaponState,
     /// Dernière commande appliquée (0 : aucune).
@@ -338,8 +340,9 @@ impl Game {
                 id,
                 name: name.clone(),
                 hero: hero.clone(),
+                kit: kit(&hero),
                 state,
-                weapon: WeaponState::full(&TRAINING_RIFLE),
+                weapon: WeaponState::full(&kit(&hero).weapon),
                 last_command: 0,
                 pending: Vec::new(),
                 heard: Instant::now(),
@@ -382,24 +385,33 @@ impl Game {
         for player in self.players.values_mut() {
             let count = player.pending.len().min(MAX_COMMANDS_PER_TICK);
             for command in player.pending.drain(..count) {
+                let speed = player.kit.speed(&command);
                 player.state =
-                    promethee_sim::step_in(&player.state, &command, dt, world.as_deref());
+                    promethee_sim::step_at(&player.state, &command, dt, world.as_deref(), speed);
                 player.last_command = command.sequence;
-                if player.weapon.advance(&TRAINING_RIFLE, command.buttons, dt) {
+                let fired = player.weapon.step(player.kit, command.buttons, dt);
+                if fired.bullet {
                     let shot = self.arena.fire(
                         player.id,
                         &player.state,
-                        &TRAINING_RIFLE,
+                        &player.kit.weapon,
                         command.seen,
                         world.as_deref(),
                     );
                     self.shots.push((self.tick, shot));
                 }
+                if let Some(rockets) = player.kit.rockets.as_ref().filter(|_| fired.rocket) {
+                    let world = world.as_deref();
+                    let shot = self.arena.launch(player.id, &player.state, rockets, world);
+                    self.shots.push((self.tick, shot));
+                }
             }
         }
         self.tick = self.tick.wrapping_add(1);
-        self.arena.step(self.tick, dt, world.as_deref());
         let tick = self.tick;
+        let blasts = self.arena.step(tick, dt, world.as_deref());
+        self.shots
+            .extend(blasts.into_iter().map(|shot| (tick, shot)));
         self.shots
             .retain(|(at, _)| tick.wrapping_sub(*at) <= SHOT_REPEATS);
         let mut entities: Vec<EntitySnapshot> = self

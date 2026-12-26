@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Protocole natif de Prométhée, version 1 (v1 : armes, tirs, points de vie).
+//! Protocole natif de Prométhée, version 2 (v1 : armes, tirs, points de
+//! vie ; v2 : capacités des héros, roquettes).
 //!
 //! Chaque message est un datagramme UDP autonome : l'en-tête `PRM`, la
 //! version du protocole, le type du message, puis ses champs en petit-boutiste.
@@ -14,13 +15,13 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
 
-use promethee_sim::combat::{Hit, Shot, WeaponState};
+use promethee_sim::combat::{Hit, Shot, ShotKind, WeaponState};
 use promethee_sim::{Command, PlayerState};
 
 /// En-tête de chaque datagramme.
 pub const MAGIC: [u8; 3] = *b"PRM";
 /// Version du protocole ; un pair d'une autre version est refusé.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// Port UDP par défaut du serveur.
 pub const DEFAULT_PORT: u16 = 7777;
 /// Taille maximale d'un datagramme, proche d'un MTU Internet prudent.
@@ -207,6 +208,12 @@ impl Writer {
     }
     fn shot(&mut self, shot: &Shot) {
         self.u32(shot.number);
+        self.u8(match shot.kind {
+            ShotKind::Bullet => 0,
+            ShotKind::Launch => 1,
+            ShotKind::Blast => 2,
+            ShotKind::Splash => 3,
+        });
         self.u32(shot.shooter);
         self.vector(shot.from);
         self.vector(shot.to);
@@ -287,6 +294,13 @@ impl Reader<'_> {
     fn shot(&mut self) -> Result<Shot, DecodeError> {
         Ok(Shot {
             number: self.u32()?,
+            kind: match self.u8()? {
+                0 => ShotKind::Bullet,
+                1 => ShotKind::Launch,
+                2 => ShotKind::Blast,
+                3 => ShotKind::Splash,
+                _ => return Err(DecodeError::Malformed("type de tir")),
+            },
             shooter: self.u32()?,
             from: self.vector()?,
             to: self.vector()?,
@@ -418,6 +432,7 @@ impl ServerMessage {
                 w.u8(weapon.ammo);
                 w.f32(weapon.cooldown);
                 w.f32(weapon.reload);
+                w.f32(weapon.rockets);
                 let shots = &shots[..shots.len().min(MAX_SHOTS)];
                 w.u8(shots.len() as u8);
                 for shot in shots {
@@ -465,6 +480,7 @@ impl ServerMessage {
                     ammo: r.u8()?,
                     cooldown: r.f32()?,
                     reload: r.f32()?,
+                    rockets: r.f32()?,
                 };
                 let count = usize::from(r.u8()?);
                 if count > MAX_SHOTS {
@@ -507,13 +523,13 @@ impl ServerMessage {
 }
 
 /// Octets d'un tir dans un `Snapshot`.
-const SHOT_SIZE: usize = 4 + 4 + 36 + 7;
+const SHOT_SIZE: usize = 4 + 1 + 4 + 36 + 7;
 
 /// Entités qui tiennent dans un `Snapshot` avec `shots` tirs (les premières
 /// de la liste), pour rester sous [`MAX_DATAGRAM`].
 pub fn fitting(entities: &[EntitySnapshot], shots: usize) -> usize {
-    // En-tête 5, tick 4, acquittement 4, état 33, arme 9, nombres 1 et 2.
-    let mut size = HEADER + 4 + 4 + 33 + 9 + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
+    // En-tête 5, tick 4, acquittement 4, état 33, arme 13, nombres 1 et 2.
+    let mut size = HEADER + 4 + 4 + 33 + 13 + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
     for (index, entity) in entities.iter().enumerate() {
         size += 4 + 1 + entity.hero.len().min(MAX_HERO) + 20;
         if size > MAX_DATAGRAM {
@@ -542,6 +558,7 @@ mod tests {
     fn shot(number: u32, hit: Option<Hit>) -> Shot {
         Shot {
             number,
+            kind: ShotKind::Blast,
             shooter: 1000,
             from: [0.0, 1.5, 0.0],
             to: [1.0, 2.0, 30.0],
@@ -562,7 +579,7 @@ mod tests {
             ClientMessage::Bye,
         ] {
             let bytes = message.encode().unwrap();
-            assert_eq!(&bytes[..4], b"PRM\x01");
+            assert_eq!(&bytes[..4], b"PRM\x02");
             assert_eq!(ClientMessage::decode(&bytes), Ok(message));
         }
     }
@@ -594,6 +611,7 @@ mod tests {
                     ammo: 12,
                     cooldown: 0.05,
                     reload: 0.0,
+                    rockets: 3.5,
                 },
                 shots: vec![
                     shot(1, None),
@@ -637,7 +655,7 @@ mod tests {
             Err(DecodeError::Version(9))
         );
         assert_eq!(
-            ServerMessage::decode(b"PRM\x01\x63"),
+            ServerMessage::decode(b"PRM\x02\x63"),
             Err(DecodeError::Kind(0x63))
         );
         let mut ping = ClientMessage::Ping { id: 1 }.encode().unwrap();
@@ -687,7 +705,7 @@ mod tests {
             .collect();
         for shots in [0, MAX_SHOTS] {
             let fit = fitting(&entities, shots);
-            assert!(fit > 18 && fit < 200, "{fit}");
+            assert!(fit > 17 && fit < 200, "{fit}");
             let snapshot = |count: usize| ServerMessage::Snapshot {
                 tick: 0,
                 acknowledged: 0,

@@ -221,10 +221,13 @@ fn main() {
             app.add_plugins(viewer::ViewerPlugin { hero });
         }
     } else {
-        if let Some(hero) = shown {
+        // Modèle pas installé : le robot de secours, pour jouer quand même.
+        let stand_in = || (!hero.is_empty() && !measuring).then(combat::robot);
+        if let Some(hero) = shown.or_else(stand_in) {
             app.insert_resource(viewer::PreviewHero(hero));
         }
         app.add_plugins(sandbox::SandboxPlugin);
+        app.world_mut().resource_mut::<sim::Game>().local.kit = promethee_sim::heroes::kit(hero);
         if measuring {
             // Images comparables d'une version à l'autre : ni robots, ni
             // interface, et la caméra derrière le héros.
@@ -645,14 +648,14 @@ fn load_map(
 }
 
 /// Charge le modèle du héros `name` (vide : aucun). Un héros absent ou
-/// illisible est signalé ; le jeu affiche alors le triangle de démonstration.
+/// illisible est signalé ; le jeu affiche alors le robot de secours.
 fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<sim::HeroModel> {
     if name.is_empty() {
         return None;
     }
     let Some(package) = library.of(Category::Hero).find(|p| p.name == name) else {
         notes.push(format!(
-            "héros « {name} » introuvable dans resources/heroes/ : triangle de démonstration"
+            "héros « {name} » introuvable dans resources/heroes/ : modèle de secours"
         ));
         return None;
     };

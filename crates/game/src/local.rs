@@ -14,8 +14,9 @@ use std::collections::VecDeque;
 
 use client_net::game::{Command, EntityId, PlayerState};
 use glam::Vec3;
-use promethee_sim::combat::{FIRE, RELOAD, TRAINING_RIFLE, WeaponState};
-use promethee_sim::{DESCEND, JUMP, step_in};
+use promethee_sim::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
+use promethee_sim::heroes::{Kit, TRAINING};
+use promethee_sim::{DESCEND, JUMP, MOVE_SPEED, SPRINT, step_at};
 
 /// Commandes gardées pour rejouer après une correction.
 pub const MAX_REPLAY: usize = 128;
@@ -35,6 +36,8 @@ pub struct PlayerInput {
     pub toggle_fly: bool,
     pub fire: bool,
     pub reload: bool,
+    pub sprint: bool,
+    pub rockets: bool,
     /// Instant du serveur affiché ([`Command::seen`]).
     pub seen: u32,
     pub yaw: f32,
@@ -57,8 +60,8 @@ pub struct Prediction {
     /// Commande à envoyer.
     pub command: Command,
     pub flight: Option<Flight>,
-    /// Une balle est partie, depuis [`LocalPlayer::predicted`].
-    pub fired: bool,
+    /// Ce qui est parti, depuis [`LocalPlayer::predicted`].
+    pub fired: Fired,
 }
 
 /// Joueur local et sa prédiction.
@@ -73,6 +76,10 @@ pub struct LocalPlayer {
     pub history: VecDeque<(Command, PlayerState, Option<WeaponState>)>,
     /// Arme prédite ; `None` : sans arme (serveur qui n'en gère pas).
     pub weapon: Option<WeaponState>,
+    /// Capacités du héros ; elles ne comptent qu'avec une arme.
+    pub kit: &'static Kit,
+    /// Il court (dernier pas).
+    pub sprinting: bool,
     pub next_sequence: u32,
     /// Écart d'affichage restant après une correction.
     pub correction: Vec3,
@@ -95,6 +102,8 @@ impl Default for LocalPlayer {
             previous: start,
             history: VecDeque::new(),
             weapon: None,
+            kit: &TRAINING,
+            sprinting: false,
             next_sequence: 1,
             correction: Vec3::ZERO,
             corrections: 0,
@@ -118,6 +127,8 @@ impl LocalPlayer {
                 (input.descend, DESCEND),
                 (input.fire, FIRE),
                 (input.reload, RELOAD),
+                (input.sprint, SPRINT),
+                (input.rockets, ROCKETS),
             ]
             .into_iter()
             .fold(0, |all, (on, bit)| if on { all | bit } else { all }),
@@ -146,12 +157,14 @@ impl LocalPlayer {
                 }
                 next
             }
-            _ => step_in(&self.predicted, &command, dt, self.world.as_deref()),
+            _ => self.walk(&self.predicted, &command, dt),
         };
+        self.sprinting = self.weapon.is_some() && !self.flying && self.kit.sprinting(&command);
         let fired = self
             .weapon
             .as_mut()
-            .is_some_and(|w| w.advance(&TRAINING_RIFLE, command.buttons, dt));
+            .map(|w| w.step(self.kit, command.buttons, dt))
+            .unwrap_or_default();
         self.history
             .push_back((command, self.predicted, self.weapon));
         while self.history.len() > MAX_REPLAY {
@@ -162,6 +175,16 @@ impl LocalPlayer {
             flight,
             fired,
         }
+    }
+
+    /// Un pas de marche ou de course. Un serveur sans arme ne connaît pas non
+    /// plus la course.
+    fn walk(&self, state: &PlayerState, command: &Command, dt: f32) -> PlayerState {
+        let speed = match self.weapon {
+            Some(_) => self.kit.speed(command),
+            None => MOVE_SPEED,
+        };
+        step_at(state, command, dt, self.world.as_deref(), speed)
     }
 
     /// Le serveur a traité jusqu'à `acknowledged` et nous place en `server`.
@@ -197,7 +220,7 @@ impl LocalPlayer {
         {
             let mut weapon = server;
             for (command, _, kept) in &mut self.history {
-                weapon.advance(&TRAINING_RIFLE, command.buttons, dt);
+                weapon.step(self.kit, command.buttons, dt);
                 *kept = Some(weapon);
             }
             self.weapon = Some(weapon);
@@ -209,10 +232,12 @@ impl LocalPlayer {
         }
         let before = Vec3::from(self.predicted.position);
         let mut state = *server;
-        for (command, kept, _) in &mut self.history {
-            state = step_in(&state, command, dt, self.world.as_deref());
+        let mut history = std::mem::take(&mut self.history);
+        for (command, kept, _) in &mut history {
+            state = self.walk(&state, command, dt);
             *kept = state;
         }
+        self.history = history;
         let shift = before - Vec3::from(state.position);
         self.predicted = state;
         self.previous = state;
@@ -239,6 +264,8 @@ pub fn shown_position(player: &LocalPlayer, overstep: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use promethee_sim::combat::TRAINING_RIFLE;
+    use promethee_sim::heroes::SOLDIER_76;
     use promethee_sim::{replay, step};
 
     const DT: f32 = 0.016;
@@ -352,7 +379,7 @@ mod tests {
             ..PlayerInput::default()
         };
         let steps: Vec<Prediction> = (0..20).map(|_| player.predict(&input, DT)).collect();
-        let fired = steps.iter().filter(|p| p.fired).count();
+        let fired = steps.iter().filter(|p| p.fired.bullet).count();
         assert_eq!(fired, 3, "0, 0,12 et 0,24 s");
         let ammo = player.weapon.unwrap().ammo;
         assert_eq!(ammo, 27);
@@ -368,6 +395,32 @@ mod tests {
         assert!(!player.reconcile(command.sequence, &state, Some(server), DT));
         assert_eq!(player.weapon.unwrap().ammo, ammo - 1);
         assert_eq!(player.corrections, 0);
+    }
+
+    /// La course n'existe qu'avec une arme, et se rejoue à la même vitesse.
+    #[test]
+    fn sprinting_is_replayed_at_the_same_speed() {
+        let run = PlayerInput {
+            sprint: true,
+            ..walking()
+        };
+        let mut player = LocalPlayer {
+            kit: &SOLDIER_76,
+            ..LocalPlayer::default()
+        };
+        player.predict(&run, DT);
+        assert!((player.predicted.position[2] - MOVE_SPEED * DT).abs() < 1e-5);
+        player.weapon = Some(WeaponState::full(&SOLDIER_76.weapon));
+        for _ in 0..10 {
+            player.predict(&run, DT);
+        }
+        assert!(player.sprinting);
+        let (command, mut server, weapon) = player.history[3];
+        server.position[0] += 0.5;
+        let expected = player.predicted.position[2];
+        assert!(player.reconcile(command.sequence, &server, weapon, DT));
+        assert!((player.predicted.position[2] - expected).abs() < 1e-4);
+        assert!((player.predicted.position[0] - 0.5).abs() < 1e-4);
     }
 
     #[test]

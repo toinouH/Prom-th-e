@@ -6,7 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
-use client_net::game::{Command, GameEvent};
+use client_net::game::{Command, GameEvent, ShotKind};
 use client_net::native::{self, NativeConfig};
 use client_net::session::{NetEvent, SessionHandle};
 use promethee_server::{Config, Event, Server};
@@ -178,6 +178,70 @@ fn a_client_shoots_a_bot_down() {
         }
     };
     wait_for(&handle, health(promethee_sim::arena::BOT_HEALTH));
+}
+
+/// Soldat 76 court, puis ses roquettes blessent un robot.
+#[test]
+fn a_soldier_sprints_and_launches_rockets() {
+    let server = Server::start(Config {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        bots: 1,
+        ..Config::default()
+    })
+    .expect("serveur");
+    let handle = client(&server, "Soldat", "soldier-76");
+    let start = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::LocalPlayer { state, .. }) => Some(*state),
+        _ => None,
+    });
+    let place = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::EntityMoved { id, state, .. }) if *id < 1000 => {
+            Some(state.position)
+        }
+        _ => None,
+    });
+    for sequence in 1..=20 {
+        let run = Command {
+            sequence,
+            forward: 127,
+            buttons: promethee_sim::SPRINT,
+            ..Command::default()
+        };
+        handle.commands.send(run).unwrap();
+    }
+    let after = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::LocalPlayer {
+            acknowledged: 20,
+            state,
+            ..
+        }) => Some(*state),
+        _ => None,
+    });
+    let run = after.position[2] - start.position[2];
+    let expected = 20.0 * 0.016 * promethee_sim::MOVE_SPEED * 1.5;
+    assert!((run - expected).abs() < 0.01, "{run} m");
+    let [dx, dz] = [0, 2].map(|k| place[k] - after.position[k]);
+    handle
+        .commands
+        .send(Command {
+            sequence: 21,
+            buttons: promethee_sim::combat::ROCKETS,
+            yaw: dx.atan2(dz),
+            pitch: (-0.7f32 / dx.hypot(dz)).atan(),
+            ..Command::default()
+        })
+        .unwrap();
+    let mut kinds = Vec::new();
+    let hit = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::Shot(shot)) => {
+            kinds.push(shot.kind);
+            shot.hit
+        }
+        _ => None,
+    });
+    assert_eq!(kinds, [ShotKind::Launch, ShotKind::Blast]);
+    assert_eq!(hit.damage, 110);
 }
 
 #[test]

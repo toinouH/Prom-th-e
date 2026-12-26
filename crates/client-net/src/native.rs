@@ -400,6 +400,7 @@ mod tests {
         );
         let shot = |number| Shot {
             number,
+            kind: Default::default(),
             shooter: 1000,
             from: [0.0; 3],
             to: [0.0; 3],

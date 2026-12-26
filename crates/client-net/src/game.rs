@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-pub use promethee_sim::combat::{Hit, Shot, WeaponState};
+pub use promethee_sim::combat::{Hit, Shot, ShotKind, WeaponState};
 pub use promethee_sim::{Command, PlayerState};
 
 /// Identifiant d'entité attribué par le serveur.
