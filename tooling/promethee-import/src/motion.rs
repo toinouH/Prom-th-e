@@ -89,6 +89,66 @@ fn sample<T: Copy>(keys: &[(u32, T)], frame: f32, mix: impl Fn(T, T, f32) -> T) 
     }
 }
 
+/// Points d'attache utiles au repérage : celui de l'arme tenue en main.
+const WEAPON_POINT: &str = "hardpoint_000A";
+
+/// Place relative d'un point d'attache par rapport à son os (le fichier la
+/// donne dans le repère du modèle, en pose de référence).
+pub fn attachment(model: &Model, name: &str) -> Option<(usize, Mat4)> {
+    let point = model.hardpoints.iter().find(|point| point.name == name)?;
+    let bone = model
+        .bones
+        .iter()
+        .position(|bone| bone.name == point.bone)?;
+    let rest = world(model, &rest(model));
+    let place = Mat4::from_rotation_translation(point.rotation.normalize(), point.position);
+    Some((bone, rest[bone].inverse() * place))
+}
+
+fn rest(model: &Model) -> Vec<(Vec3, Quat, Vec3)> {
+    let bones = model.bones.iter();
+    bones
+        .map(|b| (b.translation, b.rotation.normalize(), b.scale))
+        .collect()
+}
+
+/// Mouvement du point d'attache de l'arme : place moyenne, orientation au
+/// début, et plus grand écart à la moyenne.
+pub fn attachments(model: &Model, clip: &Clip) -> Vec<(String, Vec3, Quat, f32)> {
+    let Some((bone, offset)) = attachment(model, WEAPON_POINT) else {
+        return Vec::new();
+    };
+    let player = Player::new(model, clip);
+    let places: Vec<Mat4> = (0..clip.frames)
+        .map(|frame| player.world(frame as f32)[bone] * offset)
+        .collect();
+    let at = |matrix: &Mat4| matrix.w_axis.truncate();
+    let mean = places.iter().map(at).sum::<Vec3>() / places.len() as f32;
+    let travel = places
+        .iter()
+        .map(|m| at(m).distance(mean))
+        .fold(0.0, f32::max);
+    let turn = places[0].to_scale_rotation_translation().1;
+    vec![(WEAPON_POINT.to_owned(), mean, turn, travel)]
+}
+
+/// Os du modèle par plus grand écart de rotation à leur première clé, en
+/// degrés, par ordre décroissant.
+pub fn busiest(model: &Model, clip: &Clip) -> Vec<(String, f32)> {
+    let mut moving: Vec<(String, f32)> = clip
+        .bones
+        .iter()
+        .filter(|tracks| model.bones.iter().any(|bone| bone.name == tracks.name))
+        .filter_map(|tracks| {
+            let first = tracks.rotations.first()?.1;
+            let angles = tracks.rotations.iter().map(|(_, q)| q.angle_between(first));
+            Some((tracks.name.clone(), angles.fold(0.0, f32::max).to_degrees()))
+        })
+        .collect();
+    moving.sort_by(|a, b| b.1.total_cmp(&a.1));
+    moving
+}
+
 /// Os repères d'un humanoïde.
 #[derive(Clone, Copy, Debug)]
 pub struct Landmarks {
@@ -100,11 +160,7 @@ pub struct Landmarks {
 
 impl Landmarks {
     pub fn find(model: &Model) -> Option<Self> {
-        let rest: Vec<_> = model
-            .bones
-            .iter()
-            .map(|b| (b.translation, b.rotation.normalize(), b.scale))
-            .collect();
+        let rest = rest(model);
         let joints: Vec<Joint> = world(model, &rest)
             .iter()
             .zip(&model.bones)

@@ -102,6 +102,14 @@ fn list_clips(folder: &std::path::Path, model: Option<&std::path::Path>) -> Resu
         })
         .transpose()?;
     let marks = model.as_ref().and_then(motion::Landmarks::find);
+    if let Some(model) = &model {
+        for point in &model.hardpoints {
+            println!(
+                "{} sur {} : {:.3} {:.3}",
+                point.name, point.bone, point.position, point.rotation
+            );
+        }
+    }
     let files = promethee_import::animations::files(folder);
     let mut unreadable = 0;
     for path in files.values() {
@@ -148,6 +156,17 @@ fn list_clips(folder: &std::path::Path, model: Option<&std::path::Path>) -> Resu
             );
         }
         println!();
+        for (name, place, turn, travel) in motion::attachments(model, &clip) {
+            let ahead = turn * glam::Vec3::Z;
+            println!("    {name} : en moyenne {place:.2}, avant {ahead:.2}, bouge de {travel:.2}");
+        }
+        let moving = motion::busiest(model, &clip);
+        let shown: Vec<String> = moving
+            .iter()
+            .take(6)
+            .map(|(name, angle)| format!("{name} {angle:.0}°"))
+            .collect();
+        println!("    os qui tournent le plus : {}", shown.join(", "));
     }
     println!("{} animation(s), {unreadable} illisible(s)", files.len());
     Ok(())
