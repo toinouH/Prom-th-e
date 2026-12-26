@@ -88,6 +88,8 @@ Lampes de la carte (`lampes.toml`, RTX 4060 Ti, DX12, 1080p), avant et après le
 | ultra | 196 | 233 |
 | ultra, reflets | 165 | 194 |
 
-`ultra` double la portée des lampes pour adoucir leur fin : c'est le réglage le plus cher. Les ombres des lampes ne changent pas la vitesse de façon mesurable.
+`ultra` double la portée des lampes pour adoucir leur fin : c'est le réglage le plus cher. Avec les ombres des lampes, qui retirent aussi celles que cache un mur : 246 au lieu de 235 en `ultra`, 214 au lieu de 199 avec reflets (un passage), rien de mesurable en `élevées`.
+
+Essayé sans succès : dessiner les objets du plus proche au plus lointain (branche `poc/ordre-dessin`), +1 % en `ultra` mais −4 % sous OpenGL, où changer de texture coûte cher.
 
 Aucun de ces essais ne prédit les images par seconde d'une vraie machine.
