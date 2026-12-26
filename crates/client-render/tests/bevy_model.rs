@@ -343,18 +343,19 @@ fn bevy_pass_bends_posed_characters() {
     let mut mesh = textured_quad();
     mesh.rig = Some(Rig {
         pivots: [Vec3::ZERO; SEGMENTS],
+        skeleton: None,
     });
     for vertex in &mut mesh.vertices {
         vertex.uv1 = if vertex.position[1] > 0.0 {
-            pack([(2, 0.5), (14, 0.5)])
+            pack([(2, 0.5), (200, 0.5)])
         } else {
             pack([(0, 1.0)])
         };
     }
     let mesh = Arc::new(mesh);
-    let raised: [&[usize]; 3] = [&[], &[2], &[2, 14]];
+    let raised: [&[usize]; 3] = [&[], &[2], &[2, 200]];
     let instances = raised.iter().enumerate().map(|(i, raised)| {
-        let mut pose = [Mat4::IDENTITY; SEGMENTS];
+        let mut pose = [Mat4::IDENTITY; 201];
         for segment in *raised {
             pose[*segment] = Mat4::from_translation(Vec3::Y);
         }

@@ -14,12 +14,14 @@
 //! l'autre, et les textures de couleur (DDS) sont lues avec elle.
 //!
 //! Un héros humanoïde garde un squelette simplifié ([`crate::rig`]), qui sert
-//! à l'animer ; les animations du fichier ne sont pas lues.
+//! à l'animer ; si le paquet a les animations attendues (`idle`, `run_0` à
+//! `run_7`), il garde son squelette complet ([`crate::skeleton`]).
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::Gltf;
 
 use crate::rig::{self, Joint, Rig};
+use crate::skeleton::{Bone, Local, Skeleton, Tracks};
 use crate::texture::{DDS_MIME, TextureData};
 
 /// Sommet tel qu'envoyé au GPU : 14 `f32` et 4 octets signés, 60 octets.
@@ -65,8 +67,8 @@ pub struct ModelMesh {
     pub parts: Vec<MeshPart>,
     /// Boîte englobante : coins minimum et maximum.
     pub bounds: [[f32; 3]; 2],
-    /// Squelette simplifié d'un humanoïde ; [`Vertex::uv1`] porte alors les
-    /// segments et poids de chaque sommet ([`rig::pack`]).
+    /// Squelette d'un humanoïde ; [`Vertex::uv1`] porte alors les segments
+    /// (ou os, avec un squelette complet) et poids de chaque sommet ([`rig::pack`]).
     pub rig: Option<Rig>,
 }
 
@@ -144,7 +146,8 @@ pub fn load_glb_textured(
     let mut textures = Vec::new();
     let mut cache = std::collections::HashMap::new();
 
-    // Squelette simplifié : celui de la première peau.
+    // Squelette simplifié, ou complet s'il y a des animations : celui de la
+    // première peau.
     let rigged = document.skins().next().and_then(|skin| {
         let nodes: Vec<usize> = skin.joints().map(|joint| joint.index()).collect();
         let mut parents = std::collections::HashMap::new();
@@ -160,7 +163,18 @@ pub fn load_glb_textured(
                 position: globals[*node].transform_point3(Vec3::ZERO),
             })
             .collect();
-        let (rig, segments) = Rig::find(&joints)?;
+        let (mut rig, segments) = Rig::find(&joints)?;
+        // Au-delà de 256 os, un sommet ne peut pas désigner le sien.
+        let whole = u8::try_from(joints.len().saturating_sub(1))
+            .ok()
+            .and_then(|_| skeleton(document, blob, &globals, &nodes, &joints, &segments));
+        let segments = match whole {
+            Some(skeleton) => {
+                rig.skeleton = Some(skeleton);
+                (0..=u8::MAX).take(joints.len()).collect()
+            }
+            None => segments,
+        };
         mesh.rig = Some(rig);
         let segments: std::collections::HashMap<usize, u8> =
             nodes.into_iter().zip(segments).collect();
@@ -883,6 +897,69 @@ fn push_primitive(
         index_count: (mesh.indices.len() - start) as u32,
     });
     Ok(())
+}
+
+/// Squelette complet et ses animations, si le fichier a au moins l'arrêt et
+/// la course dans les huit directions. `nodes` : le nœud de chaque os.
+fn skeleton(
+    document: &gltf::Document,
+    blob: Option<&[u8]>,
+    globals: &[Mat4],
+    nodes: &[usize],
+    joints: &[Joint],
+    segments: &[u8],
+) -> Option<Skeleton> {
+    use gltf::animation::util::ReadOutputs;
+    let of_node: std::collections::HashMap<usize, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(joint, node)| (*node, joint))
+        .collect();
+    let mut clips = std::collections::BTreeMap::new();
+    for animation in document.animations() {
+        let mut tracks = vec![Tracks::default(); nodes.len()];
+        for channel in animation.channels() {
+            let Some(&joint) = of_node.get(&channel.target().node().index()) else {
+                continue;
+            };
+            let reader = channel.reader(|buffer| buffer_data(buffer, blob));
+            let (Some(times), Some(values)) = (reader.read_inputs(), reader.read_outputs()) else {
+                continue;
+            };
+            let track = &mut tracks[joint];
+            match values {
+                ReadOutputs::Translations(v) => {
+                    track.places = times.zip(v.map(Vec3::from)).collect();
+                }
+                ReadOutputs::Rotations(v) => {
+                    track.turns = times.zip(v.into_f32().map(Quat::from_array)).collect();
+                }
+                ReadOutputs::Scales(v) => track.scales = times.zip(v.map(Vec3::from)).collect(),
+                ReadOutputs::MorphTargetWeights(_) => {}
+            }
+        }
+        clips.insert(animation.name().unwrap_or_default().to_owned(), tracks);
+    }
+    let runs = (0..8).all(|direction| clips.contains_key(&format!("run_{direction}")));
+    if !runs || !clips.contains_key("idle") {
+        return None;
+    }
+    let document_nodes: Vec<_> = document.nodes().collect();
+    let bones = joints
+        .iter()
+        .zip(nodes.iter().zip(segments))
+        .map(|(joint, (&node, &segment))| {
+            let own = Mat4::from_cols_array_2d(&document_nodes[node].transform().matrix());
+            let (scale, turn, place) = own.to_scale_rotation_translation();
+            Bone {
+                parent: joint.parent,
+                base: globals[node] * own.inverse(),
+                rest: Local { place, turn, scale },
+                segment,
+            }
+        })
+        .collect();
+    Skeleton::new(bones, clips)
 }
 
 /// Note dans chaque sommet ses segments et leurs poids ; `of_joint` : le

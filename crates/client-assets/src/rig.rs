@@ -9,6 +9,8 @@
 
 use glam::Vec3;
 
+use crate::skeleton::Skeleton;
+
 pub const PELVIS: usize = 0;
 pub const TORSO: usize = 1;
 pub const HEAD: usize = 2;
@@ -34,6 +36,8 @@ pub struct Rig {
     /// Point autour duquel tourne chaque segment. Une main sans os a son
     /// poignet au bout de l'avant-bras.
     pub pivots: [Vec3; SEGMENTS],
+    /// Squelette complet, si le paquet a des animations.
+    pub skeleton: Option<Skeleton>,
 }
 
 impl Rig {
@@ -145,7 +149,11 @@ impl Rig {
                     .map_or(PELVIS as u8, |(_, segment)| *segment as u8)
             })
             .collect();
-        Some((Self { pivots }, segments))
+        let rig = Self {
+            pivots,
+            skeleton: None,
+        };
+        Some((rig, segments))
     }
 
     /// Longueur d'une jambe, de la hanche à la cheville.
@@ -155,26 +163,30 @@ impl Rig {
     }
 }
 
-/// Segments d'un sommet et leurs poids, dans deux flottants (entiers exacts) :
-/// `s0 + 16 s1 + 256 s2`, et `p0 + 256 p1` en 255es ; le troisième poids est
-/// le reste. Lu par `modules/pose.slang`.
+/// Matrices d'un sommet et leurs poids, dans deux flottants (entiers exacts) :
+/// `m0 + 256 m1 + 65536 m2`, et `p0 + 256 p1` en 255es ; le troisième poids
+/// est le reste. Une matrice est un segment, ou un os du squelette complet
+/// ([`crate::skeleton`]). Lu par `modules/pose.slang`.
 pub fn pack(influences: impl IntoIterator<Item = (u8, f32)>) -> [f32; 2] {
-    let mut sums = [0.0f32; SEGMENTS];
-    for (segment, weight) in influences {
+    let mut sums: Vec<(u8, f32)> = Vec::with_capacity(4);
+    for (matrix, weight) in influences {
         if weight > 0.0 {
-            sums[usize::from(segment) % SEGMENTS] += weight;
+            match sums.iter_mut().find(|(known, _)| *known == matrix) {
+                Some((_, sum)) => *sum += weight,
+                None => sums.push((matrix, weight)),
+            }
         }
     }
-    let mut order: [usize; SEGMENTS] = std::array::from_fn(|i| i);
-    order.sort_by(|a, b| sums[*b].total_cmp(&sums[*a]));
-    let [a, b, c] = [order[0], order[1], order[2]];
-    let total = sums[a] + sums[b] + sums[c];
+    sums.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sums.resize(3, (0, 0.0));
+    let total: f32 = sums.iter().map(|(_, weight)| weight).sum();
     if total <= 0.0 {
         return [0.0, 255.0];
     }
-    let first = (sums[a] / total * 255.0).round();
-    let second = (sums[b] / total * 255.0).round().min(255.0 - first);
-    [(a + 16 * b + 256 * c) as f32, first + 256.0 * second]
+    let [a, b, c] = [0, 1, 2].map(|k| u32::from(sums[k].0));
+    let first = (sums[0].1 / total * 255.0).round();
+    let second = (sums[1].1 / total * 255.0).round().min(255.0 - first);
+    [(a + 256 * b + 65536 * c) as f32, first + 256.0 * second]
 }
 
 #[cfg(test)]
@@ -241,10 +253,14 @@ mod tests {
     #[test]
     fn weights_are_packed_exactly() {
         assert_eq!(pack([(4, 1.0)])[1], 255.0);
-        assert_eq!(pack([(4, 1.0)])[0] as u32 % 16, 4);
+        assert_eq!(pack([(4, 1.0)])[0] as u32 % 256, 4);
+        assert_eq!(
+            pack([(255, 0.4), (254, 0.35), (253, 0.25)])[0],
+            16_645_887.0
+        );
         let [segments, weights] = pack([(1, 0.25), (9, 0.5), (1, 0.05), (0, 0.2)]);
         let (segments, weights) = (segments as u32, weights as u32);
-        let parts = [segments % 16, segments / 16 % 16, segments / 256];
+        let parts = [segments % 256, segments / 256 % 256, segments / 65536];
         assert_eq!(parts, [9, 1, 0]);
         assert_eq!((weights % 256, weights / 256), (128, 77));
         assert_eq!(pack([]), [0.0, 255.0]);

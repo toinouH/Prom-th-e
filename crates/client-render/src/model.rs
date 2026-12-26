@@ -37,7 +37,6 @@ use bevy::render::view::{Msaa, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use client_assets::model::{ModelMesh, Vertex};
-use client_assets::rig::SEGMENTS;
 use client_assets::texture::TextureData;
 use client_shaders::{MODEL, SHADOW, Stage, model, shadow};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
@@ -63,6 +62,8 @@ const _: () = assert!(
 );
 const _: () = assert!(
     model::projections::GROUP == 0
+        && model::poses::GROUP == 0
+        && shadow::poses::GROUP == 0
         && model::projection_sampler::GROUP == 0
         && model::shadow_map::GROUP == 0
         && model::shadow_sampler::GROUP == 0
@@ -125,15 +126,17 @@ pub struct PartMaterial {
 }
 
 /// Pose d'un personnage : déplacement de chaque segment (`client_assets::rig`)
-/// depuis la pose de référence, dans le repère du modèle.
-pub type Pose = [Mat4; SEGMENTS];
+/// ou os (`client_assets::skeleton`) depuis la pose de référence, dans le
+/// repère du modèle.
+pub type Pose = [Mat4];
 
 /// Personnages animés au plus dans une image ; les suivants gardent leur
-/// pose de référence (`MAX_POSES` de `pose.slang`).
-pub const MAX_POSES: usize = model::PoseParams::SIZE / POSE_SIZE;
-/// Taille d'une pose : trois lignes de quatre flottants par segment.
-const POSE_SIZE: usize = SEGMENTS * 48;
-const _: () = assert!(MAX_POSES == 20 && shadow::PoseParams::SIZE == model::PoseParams::SIZE);
+/// pose de référence.
+pub const MAX_POSES: usize = 32;
+/// Matrices au plus par personnage (un sommet les désigne sur 8 bits).
+const MAX_MATRICES: usize = 256;
+/// Texels par matrice : trois lignes de quatre flottants.
+const POSE_TEXELS: usize = 3;
 
 /// Un modèle placé dans la scène.
 #[derive(Clone, Debug)]
@@ -382,7 +385,7 @@ struct ModelPipeline {
     shadow_shader: Handle<Shader>,
     shadow_uniform: Buffer,
     /// Poses des personnages animés, et ce qui y est écrit.
-    poses: Buffer,
+    poses: (bevy::render::render_resource::Texture, TextureView),
     pose_bytes: Vec<u8>,
     /// Un groupe par zone (vide : pas encore créés).
     shadow_bind_groups: Vec<BindGroup>,
@@ -832,12 +835,12 @@ fn init_model_pipeline(
                 count: None,
             },
             BindGroupLayoutEntry {
-                binding: model::pose::BINDING,
+                binding: model::poses::BINDING,
                 visibility: ShaderStages::VERTEX,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
                 },
                 count: None,
             },
@@ -919,12 +922,12 @@ fn init_model_pipeline(
                 count: None,
             },
             BindGroupLayoutEntry {
-                binding: shadow::pose::BINDING,
+                binding: shadow::poses::BINDING,
                 visibility: ShaderStages::VERTEX,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
                 },
                 count: None,
             },
@@ -986,14 +989,23 @@ fn init_model_pipeline(
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let poses = device.create_buffer(&BufferDescriptor {
+    let poses = device.create_texture(&TextureDescriptor {
         label: Some("model_poses"),
-        size: model::PoseParams::SIZE as u64,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+        size: Extent3d {
+            width: (MAX_MATRICES * POSE_TEXELS) as u32,
+            height: MAX_POSES as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba32Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
     });
+    let poses_view = poses.create_view(&TextureViewDescriptor::default());
     commands.insert_resource(ModelPipeline {
-        poses,
+        poses: (poses, poses_view),
         pose_bytes: Vec::new(),
         layout,
         textures_layout,
@@ -1472,7 +1484,7 @@ type GroupKey = (u8, usize, usize, (usize, usize), usize, usize);
 #[derive(Default)]
 struct Groups {
     /// Poses des personnages animés, prêtes à envoyer.
-    poses: Vec<u8>,
+    poses: Vec<Arc<Pose>>,
     batches: BTreeMap<GroupKey, Vec<Entry>>,
     /// Une entrée par instance translucide : triées à chaque image.
     translucent: Vec<(GroupKey, Entry)>,
@@ -1572,23 +1584,18 @@ fn group(
             .pose
             .as_ref()
             .filter(|_| instance.mesh.rig.is_some())
-            && groups.poses.len() < MAX_POSES * POSE_SIZE
+            && groups.poses.len() < MAX_POSES
+            && pose.len() <= MAX_MATRICES
         {
-            let start = groups.poses.len();
-            for matrix in pose.iter() {
-                let rows = matrix.transpose().to_cols_array();
-                groups
-                    .poses
-                    .extend(rows[..12].iter().flat_map(|v| v.to_le_bytes()));
-            }
-            record[3] = (start / POSE_SIZE) as f32 + 1.0;
-            print = groups.poses[start..]
-                .as_chunks::<4>()
-                .0
+            groups.poses.push(pose.clone());
+            record[3] = groups.poses.len() as f32;
+            print = pose
                 .iter()
+                .flat_map(|matrix| matrix.to_cols_array())
                 .fold(1u32, |sum, v| {
-                    sum.rotate_left(5) ^ u32::from_le_bytes(*v).wrapping_mul(0x9E37_79B1)
-                });
+                    sum.rotate_left(5) ^ v.to_bits().wrapping_mul(0x9E37_79B1)
+                })
+                .max(1);
             // Bras et jambes sortent de la boîte de la pose de référence.
             radius *= 1.4;
         }
@@ -1823,10 +1830,7 @@ fn upload_scene(
     }
     let mut mobile = Groups::default();
     group(&scene.instances, arrays, opacity, &mut mobile);
-    if !mobile.poses.is_empty() && mobile.poses != pipeline.pose_bytes {
-        queue.write_buffer(&pipeline.poses, 0, &mobile.poses);
-        pipeline.pose_bytes = std::mem::take(&mut mobile.poses);
-    }
+    upload_poses(queue, pipeline, &mobile.poses);
     let fixed = &pipeline.fixed.as_ref().expect("lots de la carte").groups;
 
     // Ce que la caméra peut voir.
@@ -2042,6 +2046,37 @@ fn upload_scene(
     stats.longest = stats.longest.max(elapsed);
 }
 
+/// Écrit les poses dans leur texture, en un seul envoi, si elles ont changé.
+fn upload_poses(queue: &RenderQueue, pipeline: &mut ModelPipeline, poses: &[Arc<Pose>]) {
+    let width = poses.iter().map(|pose| pose.len()).max().unwrap_or(0) * POSE_TEXELS;
+    let mut bytes = Vec::with_capacity(poses.len() * width * 16);
+    for (row, pose) in poses.iter().enumerate() {
+        for matrix in pose.iter() {
+            let rows = matrix.transpose().to_cols_array();
+            bytes.extend(rows[..12].iter().flat_map(|v| v.to_le_bytes()));
+        }
+        bytes.resize((row + 1) * width * 16, 0);
+    }
+    if bytes.is_empty() || bytes == pipeline.pose_bytes {
+        return;
+    }
+    queue.write_texture(
+        pipeline.poses.0.as_image_copy(),
+        &bytes,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width as u32 * 16),
+            rows_per_image: None,
+        },
+        Extent3d {
+            width: width as u32,
+            height: poses.len() as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+    pipeline.pose_bytes = bytes;
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::type_complexity,
@@ -2137,8 +2172,8 @@ fn prepare_model(
                         resource: pipeline.uniform.as_entire_binding(),
                     },
                     BindGroupEntry {
-                        binding: model::pose::BINDING,
-                        resource: pipeline.poses.as_entire_binding(),
+                        binding: model::poses::BINDING,
+                        resource: BindingResource::TextureView(&pipeline.poses.1),
                     },
                     BindGroupEntry {
                         binding: model::projections::BINDING,
@@ -2196,8 +2231,8 @@ fn prepare_model(
                             }),
                         },
                         BindGroupEntry {
-                            binding: shadow::pose::BINDING,
-                            resource: pipeline.poses.as_entire_binding(),
+                            binding: shadow::poses::BINDING,
+                            resource: BindingResource::TextureView(&pipeline.poses.1),
                         },
                     ],
                 )

@@ -574,7 +574,10 @@ pub fn robot() -> HeroModel {
         }
     }
     let mut mesh = shape.finish();
-    mesh.rig = Some(Rig { pivots });
+    mesh.rig = Some(Rig {
+        pivots,
+        skeleton: None,
+    });
     HeroModel {
         mesh: Arc::new(mesh),
         materials: None,

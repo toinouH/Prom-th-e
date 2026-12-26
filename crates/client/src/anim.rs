@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Mouvements des personnages, calculés à chaque image : aucun fichier
-//! d'animation, ni du jeu ni d'ailleurs. Une pose place les pieds et les
+//! Mouvements des personnages.
+//!
+//! Un héros importé avec ses animations les joue ([`Animator::play`]) :
+//! arrêt, course dans huit directions, sprint et saut, mêlés selon la vitesse.
+//! Sinon, tout est calculé, sans aucun fichier : une pose place les pieds et les
 //! mains, et chaque membre s'y plie ; le même code anime tout humanoïde dont
 //! `client_assets::rig` a reconnu le squelette.
 //!
@@ -12,7 +15,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use client_assets::rig::{ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
+use client_assets::skeleton::{self, Clip, Local};
 use client_render::Pose;
+use promethee_sim::MOVE_SPEED;
 
 /// Taille pour laquelle les distances de ce fichier sont écrites, en mètres
 /// (longueur de jambe) : elles suivent celle du personnage.
@@ -107,10 +112,92 @@ impl Animator {
                 }
             }
             let flat = self.velocity.with_y(0.0) / size;
-            let cycle = stride(flat.length(), flat.normalize_or(Vec3::Z));
-            self.phase = (self.phase + flat.length() * dt / cycle).fract();
+            let cycle = match &rig.skeleton {
+                Some(full) => self.cycle(full),
+                None => stride(flat.length(), flat.normalize_or(Vec3::Z)) * size,
+            };
+            self.phase = (self.phase + flat.length() * size * dt / cycle).fract();
         }
-        self.pose(rig, motion, size)
+        match &rig.skeleton {
+            Some(full) => self.play(full, motion, now),
+            None => self.pose(rig, motion, size),
+        }
+    }
+
+    /// Distance parcourue pendant un cycle des animations de course, en
+    /// mètres : elles sont faites pour la vitesse de base et celle du sprint.
+    fn cycle(&self, full: &skeleton::Skeleton) -> f32 {
+        let length = |name, speed: f32| {
+            let clip = full.clips.get(name);
+            clip.map_or(speed * 0.6, |clip| clip.duration() * speed)
+        };
+        let run = length("run_0", MOVE_SPEED);
+        run + (length("sprint_0", MOVE_SPEED * SPRINT) - run) * self.run
+    }
+
+    /// Pose tirée des animations du héros.
+    fn play(&self, full: &skeleton::Skeleton, motion: &Motion, now: f64) -> Posed {
+        let flat = self.velocity.with_y(0.0);
+        let moving = smooth(flat.length() / 2.5);
+        let ground = 1.0 - self.air;
+        let mut shares = Vec::with_capacity(6);
+        let mut add = |name: &str, part: f32, weight: f32| {
+            if weight > 1e-3
+                && let Some(clip) = full.clips.get(name)
+            {
+                shares.push((clip, part, weight));
+            }
+        };
+        let still = |name: &str| {
+            let length = full.clips.get(name).map_or(1.0, |clip| clip.duration());
+            (now / f64::from(length)).fract() as f32
+        };
+        add("idle", still("idle"), ground * (1.0 - moving));
+        add("air", still("air"), self.air);
+        // Entre les deux directions voisines, tous les 45° ; 2 : à gauche.
+        let turn = flat.x.atan2(flat.z).rem_euclid(TAU) / (PI / 4.0);
+        let (from, part) = (turn.floor() as usize % 8, turn.fract());
+        for (direction, weight) in [(from, 1.0 - part), ((from + 1) % 8, part)] {
+            let weight = weight * moving * ground;
+            // Le sprint n'existe que vers l'avant.
+            let sprint = if matches!(direction, 0 | 1 | 7) {
+                self.run
+            } else {
+                0.0
+            };
+            add(RUNS[direction], self.phase, weight * (1.0 - sprint));
+            add(SPRINTS[direction], self.phase, weight * sprint);
+        }
+        let mut globals = full.globals(&blend(full, &shares));
+
+        // Visée : le buste, puis le haut du buste, se penchent comme le regard.
+        let pitch = motion.pitch * (1.0 - self.run);
+        for ((bone, carried), part) in [(&full.torso, 0.4), (&full.chest, 0.6)] {
+            let kick = 0.04 * motion.kick * part;
+            let center = globals[*bone].w_axis.truncate();
+            let bend = Mat4::from_translation(center)
+                * Mat4::from_rotation_x(-pitch * part - kick)
+                * Mat4::from_translation(-center);
+            for (global, carried) in globals.iter_mut().zip(carried) {
+                if *carried {
+                    *global = bend * *global;
+                }
+            }
+        }
+        let weapon = motion.armed.then(|| {
+            let [left, right] = full.hands.map(|[elbow, wrist]| {
+                let [elbow, wrist] = [elbow, wrist].map(|bone| globals[bone].w_axis.truncate());
+                wrist + (wrist - elbow).normalize_or_zero() * PALM
+            });
+            // En joue, dans l'axe du regard ; en course, d'une main à l'autre.
+            let aim = Quat::from_rotation_x(-motion.pitch);
+            let turn = aim.slerp(turn_between(Vec3::Z, left - right), self.run);
+            Mat4::from_rotation_translation(turn, right - turn * GRIP)
+        });
+        Posed {
+            pose: full.moves(&globals).into(),
+            weapon,
+        }
     }
 
     fn pose(&self, rig: &Rig, motion: &Motion, size: f32) -> Posed {
@@ -147,7 +234,7 @@ impl Animator {
             None
         };
         Posed {
-            pose: Arc::new(skeleton.pose()),
+            pose: Arc::from(skeleton.pose()),
             weapon,
         }
     }
@@ -224,6 +311,57 @@ impl Animator {
         }
         Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, grip - turn * GRIP * size)
     }
+}
+
+/// Animations de course et de sprint, par direction (45° chacune).
+const RUNS: [&str; 8] = [
+    "run_0", "run_1", "run_2", "run_3", "run_4", "run_5", "run_6", "run_7",
+];
+const SPRINTS: [&str; 8] = ["sprint_0", "sprint_1", "", "", "", "", "", "sprint_7"];
+/// Vitesse du sprint par rapport à la course.
+const SPRINT: f32 = 1.5;
+/// Du poignet à la paume, en mètres.
+const PALM: f32 = 0.09;
+
+/// Mêle des animations : chacune à son avancée (0 à 1), avec son poids.
+fn blend(full: &skeleton::Skeleton, shares: &[(&Clip, f32, f32)]) -> Vec<Local> {
+    let total: f32 = shares.iter().map(|(_, _, weight)| weight).sum();
+    if total <= 0.0 {
+        return full.bones.iter().map(|bone| bone.rest).collect();
+    }
+    let zero = Local {
+        place: Vec3::ZERO,
+        turn: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+        scale: Vec3::ZERO,
+    };
+    let mut pose = vec![zero; full.bones.len()];
+    for (clip, part, weight) in shares {
+        let weight = weight / total;
+        let (from, to, between) = clip.around(*part);
+        for ((sum, from), to) in pose.iter_mut().zip(from).zip(to) {
+            sum.place += from.place.lerp(to.place, between) * weight;
+            sum.scale += from.scale.lerp(to.scale, between) * weight;
+            // Quaternions du même côté, pour que leur somme ait un sens.
+            for (turn, weight) in [(from.turn, 1.0 - between), (to.turn, between)]
+                .map(|(turn, part)| (turn, part * weight))
+            {
+                let side = if sum.turn.dot(turn) < 0.0 {
+                    -weight
+                } else {
+                    weight
+                };
+                sum.turn += turn * side;
+            }
+        }
+    }
+    for local in &mut pose {
+        local.turn = if local.turn.length_squared() > 1e-6 {
+            local.turn.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+    }
+    pose
 }
 
 /// Poignée de l'arme, dans le repère de son modèle.
@@ -328,7 +466,7 @@ impl<'a> Skeleton<'a> {
         self.places[upper + 2] = end;
     }
 
-    fn pose(&self) -> Pose {
+    fn pose(&self) -> [Mat4; SEGMENTS] {
         std::array::from_fn(|segment| {
             Mat4::from_rotation_translation(self.turns[segment], self.places[segment])
                 * Mat4::from_translation(-self.rig.pivots[segment])
@@ -459,5 +597,108 @@ mod tests {
                 hand.distance(grip)
             );
         }
+    }
+
+    /// Squelette complet du robot : un os par segment, et des animations
+    /// simples où seul le bassin bouge.
+    fn animated() -> Rig {
+        use client_assets::skeleton::{Bone, Skeleton, Tracks};
+        let mut rig = rig();
+        let parents = [
+            None,
+            Some(PELVIS),
+            Some(TORSO),
+            Some(TORSO),
+            Some(3),
+            Some(4),
+            Some(TORSO),
+            Some(6),
+            Some(7),
+            Some(PELVIS),
+            Some(9),
+            Some(10),
+            Some(PELVIS),
+            Some(12),
+            Some(13),
+        ];
+        let bones: Vec<Bone> = parents
+            .iter()
+            .enumerate()
+            .map(|(index, parent)| Bone {
+                parent: *parent,
+                base: Mat4::IDENTITY,
+                rest: Local {
+                    place: rig.pivots[index] - parent.map_or(Vec3::ZERO, |p| rig.pivots[p]),
+                    turn: Quat::IDENTITY,
+                    scale: Vec3::ONE,
+                },
+                segment: index as u8,
+            })
+            .collect();
+        let clip = |height: f32, end: f32| {
+            let mut tracks = vec![Tracks::default(); bones.len()];
+            tracks[0].places = vec![(0.0, Vec3::Y * height), (end, Vec3::Y * height)];
+            tracks
+        };
+        let mut clips: std::collections::BTreeMap<_, _> = RUNS
+            .iter()
+            .enumerate()
+            .map(|(direction, name)| ((*name).to_owned(), clip(2.0 + direction as f32, 0.6)))
+            .collect();
+        clips.insert("idle".into(), clip(1.0, 1.0));
+        clips.insert("sprint_0".into(), clip(20.0, 0.5));
+        rig.skeleton = Skeleton::new(bones, clips);
+        rig
+    }
+
+    /// Hauteur du bassin après une seconde à cette vitesse : elle dit quelles
+    /// animations sont jouées.
+    fn played(velocity: Vec3, sprinting: bool) -> f32 {
+        let rig = animated();
+        let mut animator = Animator::default();
+        let mut height = 0.0;
+        for index in 0..240u32 {
+            let now = f64::from(index) * DT;
+            let motion = Motion {
+                position: velocity * now as f32,
+                airborne: Some(false),
+                sprinting,
+                ..default()
+            };
+            let posed = animator.update(&rig, &motion, now);
+            height = joint(&rig, &posed.pose, PELVIS).y;
+        }
+        height
+    }
+
+    #[test]
+    fn clips_follow_the_direction_and_speed() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.05, "{a} au lieu de {b}");
+        near(played(Vec3::ZERO, false), 1.0);
+        near(played(Vec3::Z * 5.5, false), 2.0);
+        near(played(Vec3::X * 5.5, false), 4.0);
+        near(played(Vec3::NEG_Z * 5.5, false), 6.0);
+        near(played(Vec3::NEG_X * 5.5, false), 8.0);
+        // À mi-chemin entre l'avant et l'avant gauche.
+        let half = Quat::from_rotation_y(PI / 8.0) * Vec3::Z;
+        near(played(half * 5.5, false), 2.5);
+        near(played(Vec3::Z * 8.25, true), 20.0);
+    }
+
+    /// Regard vers le haut : le buste et l'arme se lèvent, pas les jambes.
+    #[test]
+    fn aiming_bends_the_torso_only() {
+        let rig = animated();
+        let motion = Motion {
+            pitch: 0.6,
+            armed: true,
+            ..default()
+        };
+        let posed = Animator::default().update(&rig, &motion, 0.0);
+        let up = posed.pose[HEAD].transform_vector3(Vec3::Z);
+        assert!((up.y - 0.6f32.sin()).abs() < 1e-3, "{up}");
+        assert!(posed.pose[LEG].transform_vector3(Vec3::Z).y.abs() < 1e-4);
+        let barrel = posed.weapon.unwrap().transform_vector3(Vec3::Z);
+        assert!((barrel.y - 0.6f32.sin()).abs() < 1e-3);
     }
 }

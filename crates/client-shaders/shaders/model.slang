@@ -111,8 +111,16 @@ static const int REFLECT_MEDIUM = 2;
 // Comme le précédent avec la formule de Blinn-Phong, pour comparer.
 static const int REFLECT_BLINN = 3;
 
-// Poses des personnages animés.
-[[vk::binding(8, 0)]] ConstantBuffer<PoseParams> pose;
+// Poses des personnages animés : une ligne par personnage.
+[[vk::binding(8, 0)]] Texture2D<float4> poses;
+
+// Ligne `row` de la matrice mêlée d'un sommet.
+float4 poseRow(PoseWeights p, int row)
+{
+    return poses.Load(int3(p.columns.x + row, p.row, 0)) * p.weights.x
+        + poses.Load(int3(p.columns.y + row, p.row, 0)) * p.weights.y
+        + poses.Load(int3(p.columns.z + row, p.row, 0)) * p.weights.z;
+}
 
 struct VertexInput
 {
@@ -123,7 +131,7 @@ struct VertexInput
     // Alpha de la couleur de sommets : poids d'une couche superposée.
     [[vk::location(9)]] float weight : WEIGHT;
     // Second jeu de coordonnées (occlusion de certains matériaux), ou
-    // segments et poids d'un personnage animé.
+    // matrices et poids d'un personnage animé.
     [[vk::location(12)]] float2 uv1 : TEXCOORD1;
     // Tangente (xyz) et sens de la bitangente (w) ; nulle : pas de relief.
     [[vk::location(13)]] float4 tangent : TANGENT;
@@ -182,15 +190,9 @@ VertexOutput vertexMain(VertexInput input)
     if (input.modelCol0.w > 0.5)
     {
         PoseWeights p = poseWeights(input.uv1, input.modelCol0.w - 1.0);
-        float4 row0 = pose.rows[p.rows.x] * p.weights.x
-            + pose.rows[p.rows.y] * p.weights.y
-            + pose.rows[p.rows.z] * p.weights.z;
-        float4 row1 = pose.rows[p.rows.x + 1] * p.weights.x
-            + pose.rows[p.rows.y + 1] * p.weights.y
-            + pose.rows[p.rows.z + 1] * p.weights.z;
-        float4 row2 = pose.rows[p.rows.x + 2] * p.weights.x
-            + pose.rows[p.rows.y + 2] * p.weights.y
-            + pose.rows[p.rows.z + 2] * p.weights.z;
+        float4 row0 = poseRow(p, 0);
+        float4 row1 = poseRow(p, 1);
+        float4 row2 = poseRow(p, 2);
         float4 at = float4(position, 1.0);
         position = float3(dot(row0, at), dot(row1, at), dot(row2, at));
         normal = float3(dot(row0.xyz, normal), dot(row1.xyz, normal), dot(row2.xyz, normal));
