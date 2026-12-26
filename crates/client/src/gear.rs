@@ -12,7 +12,8 @@ use client_render::{ModelCamera, ModelInstance, PartMaterial, Pose};
 use crate::anim::{WEAPON_POINT, blend, presence};
 use crate::sim;
 
-/// Bout du canon (modèle de l'arme) et regard (modèle des bras).
+/// Bout du canon et origine (modèle de l'arme), regard (modèle des bras).
+const ORIGIN_POINT: &str = "hardpoint_0004";
 const MUZZLE_POINT: &str = "hardpoint_0006";
 const EYE_POINT: &str = "hardpoint_000F";
 
@@ -43,7 +44,14 @@ impl Gear {
 
     fn pose(&self, clip: &str, part: f32) -> Option<Arc<Pose>> {
         let armature = self.armature()?;
-        let pose = blend(armature, &[(armature.clips.get(clip)?, part, 1.0)]);
+        let mut pose = blend(armature, &[(armature.clips.get(clip)?, part, 1.0)]);
+        // Une arme est placée par la main qui la tient : certaines de ses
+        // animations la placent aussi par rapport aux pieds du héros.
+        let mut held = armature.points.get(ORIGIN_POINT).map(|(bone, _)| *bone);
+        while let Some(bone) = held {
+            pose[bone] = armature.bones[bone].rest;
+            held = armature.bones[bone].parent;
+        }
         Some(armature.moves(&armature.globals(&pose)).into())
     }
 
@@ -125,4 +133,52 @@ pub fn first_person(
         ],
         (local * held).transform_point3(muzzle),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client_assets::skeleton::{Bone, Points, Tracks};
+
+    /// L'animation d'une arme bouge ses pièces, jamais l'arme entière.
+    #[test]
+    fn a_weapon_stays_in_the_hand() {
+        let bone = |parent| Bone {
+            parent,
+            base: Mat4::IDENTITY,
+            rest: Local {
+                place: Vec3::ZERO,
+                turn: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+            segment: 0,
+        };
+        let moved = |by: Vec3| Tracks {
+            places: vec![(0.0, by), (1.0, by)],
+            ..default()
+        };
+        let clips = [(
+            "reload_body".to_owned(),
+            vec![moved(Vec3::Y * 1.3), moved(Vec3::X)],
+        )];
+        let points = Points::from([(ORIGIN_POINT.to_owned(), (0, Mat4::IDENTITY))]);
+        let mesh = ModelMesh {
+            armature: Armature::new(vec![bone(None), bone(Some(0))], clips.into(), points),
+            ..default()
+        };
+        let gear = Gear {
+            mesh: Arc::new(mesh),
+            materials: None,
+            idle: None,
+        };
+        let shown = gear.weapon(Mat4::IDENTITY, "reload_body", Some(0.5));
+        let pose = shown.pose.expect("animation");
+        assert_eq!(pose[0], Mat4::IDENTITY);
+        assert_eq!(pose[1].w_axis.truncate(), Vec3::X);
+        assert!(
+            gear.weapon(Mat4::IDENTITY, "reload_body", None)
+                .pose
+                .is_none()
+        );
+    }
 }
