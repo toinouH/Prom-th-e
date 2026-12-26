@@ -102,23 +102,9 @@ fn list_clips(folder: &std::path::Path, model: Option<&std::path::Path>) -> Resu
         })
         .transpose()?;
     let marks = model.as_ref().and_then(motion::Landmarks::find);
-    let mut folders = vec![folder.to_owned()];
-    let mut files = Vec::new();
-    while let Some(folder) = folders.pop() {
-        let entries =
-            std::fs::read_dir(&folder).map_err(|e| format!("{} : {e}", folder.display()))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "owanimclip") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
+    let files = promethee_import::animations::files(folder);
     let mut unreadable = 0;
-    for path in &files {
+    for path in files.values() {
         let shown = path.strip_prefix(folder).unwrap_or(path).display();
         let clip = std::fs::read(path)
             .map_err(|e| e.to_string())
@@ -703,7 +689,8 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     let mut assets = to_gltf::MapAssets::default();
     let materials = read_materials(base, [look.as_str()], &mut assets);
     let entries = assets.looks.get(&look).cloned().unwrap_or_default();
-    let (glb, report) = to_gltf::to_glb_with(&model, &assets, &entries);
+    let animations = promethee_import::animations::Table::builtin().load(&input);
+    let (glb, report) = to_gltf::to_glb_with(&model, &assets, &entries, &animations.clips);
 
     println!(
         "{} : {} os, {} maillage(s), {} matériau(x), {} texture(s) de couleur embarquée(s)",
@@ -713,6 +700,10 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         report.materials,
         report.textures,
     );
+    println!("  {} animation(s) embarquée(s)", animations.clips.len());
+    for problem in &animations.problems {
+        println!("  {problem}");
+    }
     if look.is_empty() {
         println!("  pas de model look dans le .owmdl : matériaux provisoires");
     } else if materials.looks == 0 {

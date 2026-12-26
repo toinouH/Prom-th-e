@@ -1,0 +1,27 @@
+# Animations à embarquer avec chaque modèle de héros : nom dans le jeu →
+# numéro du fichier `.owanimclip` (dossier Animations/ à côté du .owmdl).
+# Les fichiers n'ont pas de nom : les identifier par leur mouvement avec
+# `promethee-import --clips <dossier Animations> <modèle.owmdl>`.
+#
+# Noms lus par le client : idle (arrêt, arme en joue), run_0 à run_7
+# (directions tous les 45°, 0 : avant, 2 : gauche, 4 : arrière, 6 : droite),
+# sprint_0, sprint_1 et sprint_7, air (en l'air). Une animation absente est
+# remplacée par les mouvements calculés du client.
+
+[[model]]
+# Soldat 76, corps (skin Overwatch Classic, 2.26.0.1).
+id = "000000001137"
+[model.clips]
+idle = "000000011C78"
+run_0 = "000000001C66"
+run_1 = "000000001F16"
+run_2 = "000000001EFF"
+run_3 = "000000001F13"
+run_4 = "000000001ED9"
+run_5 = "000000001F14"
+run_6 = "000000001EEC"
+run_7 = "000000001F15"
+sprint_0 = "000000001D04"
+sprint_1 = "00000000230A"
+sprint_7 = "000000002309"
+air = "00000000269C"

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+//! Choix des animations d'un héros (`data/animations.toml`) et lecture de
+//! leurs fichiers, rangés par DataTool sous `Animations/` à côté du modèle.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::owanimclip::{self, Clip};
+
+const DEFAULT: &str = include_str!("../data/animations.toml");
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Table {
+    model: Vec<Entry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    /// Nom dans le jeu → numéro du fichier.
+    clips: BTreeMap<String, String>,
+}
+
+/// Animations trouvées, et ce qui a manqué.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub clips: Vec<(String, Clip)>,
+    pub problems: Vec<String>,
+}
+
+impl Table {
+    pub fn builtin() -> Self {
+        toml::from_str(DEFAULT).expect("table livrée valide")
+    }
+
+    /// Animations choisies pour le modèle `model` (chemin du `.owmdl`).
+    pub fn load(&self, model: &Path) -> Found {
+        let mut found = Found::default();
+        let id = model.file_stem().and_then(|stem| stem.to_str());
+        let entry = self.model.iter().find(|entry| Some(&*entry.id) == id);
+        let (Some(entry), Some(folder)) = (entry, model.parent()) else {
+            return found;
+        };
+        let files = files(&folder.join("Animations"));
+        for (name, number) in &entry.clips {
+            let Some(path) = files.get(number) else {
+                found
+                    .problems
+                    .push(format!("animation {name} ({number}) absente"));
+                continue;
+            };
+            let clip = std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|data| owanimclip::read(&data).map_err(|e| e.to_string()));
+            match clip {
+                Ok(clip) => found.clips.push((name.clone(), clip)),
+                Err(error) => found.problems.push(format!("animation {name} : {error}")),
+            }
+        }
+        found
+    }
+}
+
+/// Fichiers `.owanimclip` d'un dossier et de ses sous-dossiers, par numéro.
+pub fn files(folder: &Path) -> BTreeMap<String, PathBuf> {
+    let mut folders = vec![folder.to_owned()];
+    let mut files = BTreeMap::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "owanimclip")
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                files.insert(stem.to_owned(), path);
+            }
+        }
+    }
+    files
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_covers_every_direction() {
+        let table = Table::builtin();
+        for entry in &table.model {
+            for direction in 0..8 {
+                assert!(entry.clips.contains_key(&format!("run_{direction}")));
+            }
+            let numbers: std::collections::BTreeSet<_> = entry.clips.values().collect();
+            assert_eq!(numbers.len(), entry.clips.len(), "numéro en double");
+        }
+    }
+
+    #[test]
+    fn missing_files_are_reported() {
+        let found = Table::builtin().load(Path::new("nulle/part/000000001137.owmdl"));
+        assert!(found.clips.is_empty() && found.problems.len() >= 12);
+        assert!(
+            Table::builtin()
+                .load(Path::new("autre.owmdl"))
+                .problems
+                .is_empty()
+        );
+    }
+}

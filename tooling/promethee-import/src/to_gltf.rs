@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use glam::{Mat4, Vec3};
 use serde_json::{Value, json};
 
+use crate::owanimclip::Clip;
 use crate::owmdl::Model;
 
 /// Influences d'os gardées par sommet (limite de Bevy et de la plupart des moteurs).
@@ -76,6 +77,19 @@ impl Builder {
         let view = self.view(&bytes, Some(ARRAY_BUFFER));
         self.accessor(view, FLOAT, count, kind, extra)
     }
+
+    /// Clés d'animation (vue sans usage de sommets).
+    fn keys(
+        &mut self,
+        values: impl IntoIterator<Item = f32>,
+        count: usize,
+        kind: &str,
+        extra: Value,
+    ) -> usize {
+        let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
+        let view = self.view(&bytes, None);
+        self.accessor(view, FLOAT, count, kind, extra)
+    }
 }
 
 const ARRAY_BUFFER: u32 = 34962;
@@ -90,6 +104,7 @@ pub fn to_glb(model: &Model) -> (Vec<u8>, Report) {
         model,
         &MapAssets::default(),
         &std::collections::HashMap::new(),
+        &[],
     )
 }
 
@@ -100,6 +115,7 @@ pub fn to_glb_with(
     model: &Model,
     assets: &MapAssets,
     look: &std::collections::HashMap<u64, String>,
+    clips: &[(String, Clip)],
 ) -> (Vec<u8>, Report) {
     let mut b = Builder::default();
     let mut report = Report {
@@ -187,6 +203,11 @@ pub fn to_glb_with(
         skins.push(json!({ "inverseBindMatrices": accessor, "joints": joints, "skeleton": 0 }));
     }
 
+    let animations: Vec<Value> = clips
+        .iter()
+        .map(|(name, clip)| animation(&mut b, model, name, clip, bone_node))
+        .collect();
+
     let mut document = json!({
         "asset": { "version": "2.0", "generator": format!("promethee-import {}", env!("CARGO_PKG_VERSION")) },
         "scene": 0,
@@ -200,8 +221,69 @@ pub fn to_glb_with(
     if !skins.is_empty() {
         document["skins"] = json!(skins);
     }
+    if !animations.is_empty() {
+        document["animations"] = json!(animations);
+    }
     writer.finish(&mut document);
     (glb(&document, b.bin), report)
+}
+
+/// Une animation : une piste par os connu du modèle et par grandeur. Les
+/// valeurs relatives au parent sont celles du jeu, comme les nœuds.
+fn animation(
+    b: &mut Builder,
+    model: &Model,
+    name: &str,
+    clip: &Clip,
+    bone_node: impl Fn(usize) -> usize,
+) -> Value {
+    let (mut channels, mut samplers) = (Vec::new(), Vec::new());
+    let mut track =
+        |b: &mut Builder, node: usize, path: &str, frames: Vec<u32>, values: Vec<f32>| {
+            let Some((first, last)) = frames.first().zip(frames.last()) else {
+                return;
+            };
+            let time = |frame: u32| frame as f32 / clip.fps;
+            let limits = json!({ "min": [time(*first)], "max": [time(*last)] });
+            let count = frames.len();
+            let kind = if path == "rotation" { "VEC4" } else { "VEC3" };
+            let input = b.keys(frames.into_iter().map(time), count, "SCALAR", limits);
+            let output = b.keys(values, count, kind, json!({}));
+            channels.push(json!({
+                "sampler": samplers.len(),
+                "target": { "node": node, "path": path },
+            }));
+            samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+        };
+    for tracks in &clip.bones {
+        let Some(bone) = model.bones.iter().position(|bone| bone.name == tracks.name) else {
+            continue; // os d'un autre modèle (arme…)
+        };
+        let node = bone_node(bone);
+        for (path, keys) in [
+            ("translation", &tracks.positions),
+            ("scale", &tracks.scales),
+        ] {
+            let values = keys.iter().flat_map(|(_, v)| v.to_array()).collect();
+            track(
+                b,
+                node,
+                path,
+                keys.iter().map(|(at, _)| *at).collect(),
+                values,
+            );
+        }
+        let keys = &tracks.rotations;
+        let values = keys.iter().flat_map(|(_, q)| q.to_array()).collect();
+        track(
+            b,
+            node,
+            "rotation",
+            keys.iter().map(|(at, _)| *at).collect(),
+            values,
+        );
+    }
+    json!({ "name": name, "channels": channels, "samplers": samplers })
 }
 
 /// Géométrie d'un maillage DataTool déjà écrite dans le tampon : ses
@@ -427,6 +509,46 @@ mod tests {
     use super::*;
     use crate::owmdl::{read, tests::sample_file};
     use glam::Quat;
+
+    /// Les pistes des os connus deviennent des canaux glTF ; un os inconnu du
+    /// modèle est ignoré.
+    #[test]
+    fn clips_become_gltf_animations() {
+        use crate::owanimclip::BoneTracks;
+        let model = read(&sample_file()).unwrap();
+        let name = model.bones[1].name.clone();
+        let clip = Clip {
+            fps: 30.0,
+            frames: 16,
+            bones: vec![
+                BoneTracks {
+                    name,
+                    positions: vec![(0, Vec3::X), (15, Vec3::Y)],
+                    rotations: vec![(0, glam::Quat::IDENTITY)],
+                    ..BoneTracks::default()
+                },
+                BoneTracks {
+                    name: "bone_FFFF".into(),
+                    positions: vec![(0, Vec3::X)],
+                    ..BoneTracks::default()
+                },
+            ],
+        };
+        let clips = [("run_0".to_owned(), clip)];
+        let (glb, _) = to_glb_with(&model, &MapAssets::default(), &Default::default(), &clips);
+        let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
+        let animation = gltf.animations().next().expect("animation");
+        assert_eq!(animation.name(), Some("run_0"));
+        assert_eq!(animation.channels().count(), 2);
+        let channel = animation.channels().next().unwrap();
+        assert_eq!(channel.target().node().name(), Some(&*model.bones[1].name));
+        let times: Vec<f32> = channel
+            .reader(|_| gltf.blob.as_deref())
+            .read_inputs()
+            .unwrap()
+            .collect();
+        assert_eq!(times, [0.0, 0.5]);
+    }
 
     #[test]
     fn converted_model_is_valid_gltf_with_skin_and_uvs() {
@@ -1152,7 +1274,7 @@ mod map_tests {
         let (_, assets) = mini_map();
         let model = &assets.models["Models/quad/quad.owmdl"];
         let look = &assets.looks["Models/quad/ModelLooks/red.owmat"];
-        let (glb, report) = to_glb_with(model, &assets, look);
+        let (glb, report) = to_glb_with(model, &assets, look, &[]);
         assert_eq!((report.materials, report.textures), (1, 1));
         let gltf = gltf::Gltf::from_slice(&glb).expect("glTF valide");
         let material = gltf
