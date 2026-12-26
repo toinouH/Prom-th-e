@@ -92,7 +92,7 @@ impl Row {
             Self::Relief => "Relief des surfaces",
             Self::Reflections => "Reflets",
             Self::Occlusion => "Occlusion ambiante",
-            Self::SkyAmbient => "Ombre des toits (essai)",
+            Self::SkyAmbient => "Ombre des toits",
             Self::LampShadows => "Ombres des lampes",
             Self::MaxFps => "Images par seconde",
             Self::Vsync => "Synchronisation verticale",

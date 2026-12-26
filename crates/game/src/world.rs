@@ -11,7 +11,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use client_net::game::{Appearance, EntityId, EntityState, GameEvent, LEGACY_TICK};
+use client_net::game::{Appearance, EntityId, EntityState, GameEvent, LEGACY_TICK, Shot};
+use promethee_sim::arena::SEEN_UNIT;
 
 use crate::clock::ServerClock;
 use crate::local::LocalPlayer;
@@ -44,6 +45,8 @@ pub enum Change {
     LocalAssigned {
         id: EntityId,
     },
+    /// Un tir jugé par le serveur.
+    Shot(Shot),
     /// La prédiction a été corrigée par le serveur.
     Corrected {
         acknowledged: u32,
@@ -97,6 +100,8 @@ impl GameWorld {
                             id,
                             appearance: appearance.clone(),
                             history: Default::default(),
+                            health: None,
+                            fell: None,
                         },
                     );
                     Some(Change::Spawned { id, appearance })
@@ -113,22 +118,46 @@ impl GameWorld {
                 id,
                 acknowledged,
                 state,
+                weapon,
             } => {
                 let assigned = self.local.id != Some(id);
                 self.local.id = Some(id);
-                let corrected = self
-                    .local
-                    .reconcile(acknowledged, &state, self.tick.as_secs_f32());
+                let corrected =
+                    self.local
+                        .reconcile(acknowledged, &state, weapon, self.tick.as_secs_f32());
                 if assigned {
                     Some(Change::LocalAssigned { id })
                 } else {
                     corrected.then_some(Change::Corrected { acknowledged })
                 }
             }
+            GameEvent::EntityHealth { id, health, max } => {
+                if let Some(remote) = self.remotes.get_mut(&id) {
+                    remote.health = Some((health, max));
+                    if health > 0 {
+                        if remote.fell.take().is_some() {
+                            // Réapparue ailleurs : pas de glissade jusque-là.
+                            remote.history.clear();
+                        }
+                    } else if remote.fell.is_none() {
+                        remote.fell = Some(now);
+                    }
+                }
+                None
+            }
+            GameEvent::Shot(shot) => Some(Change::Shot(shot)),
             GameEvent::EntityDespawned { id } => {
                 self.remotes.remove(&id).map(|_| Change::Despawned { id })
             }
         }
+    }
+
+    /// Instant du serveur affiché à l'instant local `now`, pour
+    /// [`Command::seen`](client_net::game::Command::seen) ; 0 : inconnu.
+    pub fn seen_at(&self, now: f64) -> u32 {
+        self.clock.server_tick(now).map_or(0, |tick| {
+            ((tick - INTERPOLATION_DELAY) * SEEN_UNIT).max(0.0) as u32
+        })
     }
 
     /// Entités distantes (hors joueur local) et leur état affiché à
@@ -260,7 +289,8 @@ mod tests {
                 GameEvent::LocalPlayer {
                     id: 3,
                     acknowledged: 0,
-                    state: spawn
+                    state: spawn,
+                    weapon: None,
                 },
                 0.0
             ),

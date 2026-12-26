@@ -75,6 +75,7 @@ fn native_client_plays_against_the_server() {
                 buttons: 0,
                 yaw: 0.0,
                 pitch: 0.0,
+                seen: 0,
             })
             .unwrap();
     }
@@ -119,6 +120,64 @@ fn native_client_plays_against_the_server() {
     });
     first.stop();
     server.stop().unwrap();
+}
+
+/// Un client abat un robot : tirs jugés par le serveur, points de vie
+/// annoncés, munitions comptées, puis réapparition.
+#[test]
+fn a_client_shoots_a_bot_down() {
+    let server = Server::start(Config {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        bots: 1,
+        ..Config::default()
+    })
+    .expect("serveur");
+    let handle = client(&server, "Tireur", "mannequin");
+    let start = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::LocalPlayer { state, weapon, .. }) => {
+            assert_eq!(weapon.unwrap().ammo, 30);
+            Some(*state)
+        }
+        _ => None,
+    });
+    let (bot, place) = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::EntityMoved { id, state, .. }) if *id < 1000 => {
+            Some((*id, state.position))
+        }
+        _ => None,
+    });
+    let [dx, dz] = [0, 2].map(|k| place[k] - start.position[k]);
+    let aim = Command {
+        buttons: promethee_sim::combat::FIRE,
+        yaw: dx.atan2(dz),
+        pitch: (-0.7f32 / dx.hypot(dz)).atan(),
+        ..Command::default()
+    };
+    // Dix balles de 20 points, à 0,12 s d'intervalle.
+    for sequence in 1..=80 {
+        handle.commands.send(Command { sequence, ..aim }).unwrap();
+    }
+    let (mut damage, mut numbers) = (0, Vec::new());
+    wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::Shot(shot)) => {
+            numbers.push(shot.number);
+            let hit = shot.hit.expect("le robot est droit devant");
+            assert_eq!(hit.target, bot);
+            damage += hit.damage;
+            hit.killed.then_some(())
+        }
+        _ => None,
+    });
+    assert_eq!(damage, promethee_sim::arena::BOT_HEALTH);
+    assert_eq!(numbers, (1..=10).collect::<Vec<u32>>());
+    let health = |wanted: u16| {
+        move |e: &NetEvent| match e {
+            NetEvent::Game(GameEvent::EntityHealth { health, .. }) if *health == wanted => Some(()),
+            _ => None,
+        }
+    };
+    wait_for(&handle, health(promethee_sim::arena::BOT_HEALTH));
 }
 
 #[test]

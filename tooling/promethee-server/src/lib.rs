@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Serveur de Prométhée, protocole natif v0 (`promethee-proto`).
+//! Serveur de Prométhée, protocole natif (`promethee-proto`).
 //!
 //! Une seule partie, sur un seul thread : à chaque pas (62,5 Hz par défaut),
 //! le serveur lit les datagrammes reçus, applique les commandes des joueurs
@@ -18,8 +18,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use promethee_proto::udp::receive_within;
-use promethee_proto::{ClientMessage, EntityId, EntitySnapshot, MAX_DATAGRAM, ServerMessage};
+use promethee_proto::{
+    ClientMessage, EntityId, EntitySnapshot, MAX_DATAGRAM, MAX_SHOTS, ServerMessage,
+};
+use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
+use promethee_sim::combat::{Shot, TRAINING_RIFLE, WeaponState};
 use promethee_sim::{Command, PlayerState};
 
 /// Pas de simulation par défaut (62,5 Hz).
@@ -31,6 +35,8 @@ const FIRST_PLAYER: EntityId = 1000;
 /// Commandes appliquées au plus par joueur et par pas : de quoi rattraper un
 /// retard, pas de quoi accélérer en envoyant trop de commandes.
 const MAX_COMMANDS_PER_TICK: usize = 8;
+/// Un tir est répété pendant ce nombre de pas, au cas où un datagramme se perd.
+const SHOT_REPEATS: u32 = 6;
 
 /// Réglages du serveur.
 #[derive(Clone)]
@@ -43,6 +49,8 @@ pub struct Config {
     /// Nom de la carte annoncé aux clients (dossier `resources/maps/<nom>/`).
     pub map: String,
     pub max_players: usize,
+    /// Robots d'entraînement.
+    pub bots: usize,
 }
 
 impl Default for Config {
@@ -54,6 +62,7 @@ impl Default for Config {
             collision: None,
             map: String::new(),
             max_players: 16,
+            bots: 0,
         }
     }
 }
@@ -108,6 +117,7 @@ struct Player {
     name: String,
     hero: String,
     state: PlayerState,
+    weapon: WeaponState,
     /// Dernière commande appliquée (0 : aucune).
     last_command: u32,
     /// Commandes reçues, pas encore appliquées, dans l'ordre.
@@ -170,11 +180,18 @@ struct Game {
     next_id: EntityId,
     joined: u32,
     tick: u32,
+    arena: Arena,
+    /// Derniers tirs, avec le pas où ils sont partis.
+    shots: Vec<(u32, Shot)>,
 }
 
 impl Game {
     fn new(config: Config, socket: UdpSocket, events: Sender<Event>) -> Self {
+        let spawn = config.spawn_point(0).position;
+        let arena = Arena::new(config.bots, config.collision.as_deref(), spawn);
         Self {
+            arena,
+            shots: Vec::new(),
             config,
             socket,
             events,
@@ -322,6 +339,7 @@ impl Game {
                 name: name.clone(),
                 hero: hero.clone(),
                 state,
+                weapon: WeaponState::full(&TRAINING_RIFLE),
                 last_command: 0,
                 pending: Vec::new(),
                 heard: Instant::now(),
@@ -367,9 +385,23 @@ impl Game {
                 player.state =
                     promethee_sim::step_in(&player.state, &command, dt, world.as_deref());
                 player.last_command = command.sequence;
+                if player.weapon.advance(&TRAINING_RIFLE, command.buttons, dt) {
+                    let shot = self.arena.fire(
+                        player.id,
+                        &player.state,
+                        &TRAINING_RIFLE,
+                        command.seen,
+                        world.as_deref(),
+                    );
+                    self.shots.push((self.tick, shot));
+                }
             }
         }
         self.tick = self.tick.wrapping_add(1);
+        self.arena.step(self.tick, dt, world.as_deref());
+        let tick = self.tick;
+        self.shots
+            .retain(|(at, _)| tick.wrapping_sub(*at) <= SHOT_REPEATS);
         let mut entities: Vec<EntitySnapshot> = self
             .players
             .values()
@@ -378,7 +410,17 @@ impl Game {
                 hero: p.hero.clone(),
                 position: p.state.position,
                 yaw: p.state.yaw,
+                health: 0,
+                max_health: 0,
             })
+            .chain(self.arena.bots.iter().map(|bot| EntitySnapshot {
+                id: bot.id,
+                hero: BOT_HERO.into(),
+                position: bot.state.position,
+                yaw: bot.state.yaw,
+                health: bot.health,
+                max_health: BOT_HEALTH,
+            }))
             .collect();
         entities.sort_by_key(|e| e.id);
         for (address, player) in &self.players {
@@ -386,13 +428,20 @@ impl Game {
             let mut list = Vec::with_capacity(entities.len());
             list.extend(entities.iter().filter(|e| e.id == player.id).cloned());
             list.extend(entities.iter().filter(|e| e.id != player.id).cloned());
-            list.truncate(promethee_proto::fitting(&list));
+            // Trop de tirs : les siens d'abord, puis les plus récents.
+            let mut shots: Vec<Shot> = self.shots.iter().map(|(_, shot)| *shot).collect();
+            shots.sort_by_key(|s| (s.shooter != player.id, std::cmp::Reverse(s.number)));
+            shots.truncate(MAX_SHOTS);
+            shots.sort_by_key(|s| s.number);
+            list.truncate(promethee_proto::fitting(&list, shots.len()));
             self.send(
                 *address,
                 &ServerMessage::Snapshot {
                     tick: self.tick,
                     acknowledged: player.last_command,
                     local: player.state,
+                    weapon: player.weapon,
+                    shots,
                     entities: list,
                 },
             );

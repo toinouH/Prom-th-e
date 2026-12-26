@@ -30,7 +30,7 @@ pub const FORMAT_VERSION: u32 = 2;
 pub mod flags {
     /// On ne peut pas s'y tenir debout, quelle que soit la pente : on glisse.
     pub const NO_WALK: u8 = 1;
-    /// Ne bloque que les joueurs (les tirs passent). Pas encore utilisé.
+    /// Ne bloque que les joueurs (les tirs passent).
     pub const PLAYER_ONLY: u8 = 2;
     /// Le grappin ne s'y accroche pas. Pas encore utilisé.
     pub const NO_GRAPPLE: u8 = 4;
@@ -353,6 +353,18 @@ impl CollisionMesh {
     /// Visite les triangles dont la boîte croise le rayon, du plus proche au
     /// plus lointain (approximativement), jusqu'à `max`.
     pub fn raycast(&self, origin: [f32; 3], direction: [f32; 3], max: f32) -> Option<RayHit> {
+        self.raycast_past(origin, direction, max, 0)
+    }
+
+    /// Comme [`Self::raycast`], à travers les triangles qui portent une des
+    /// règles `ignored` ([`flags`]).
+    pub fn raycast_past(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max: f32,
+        ignored: u8,
+    ) -> Option<RayHit> {
         let len = length(direction);
         if self.nodes.is_empty() || len <= 0.0 || !len.is_finite() {
             return None;
@@ -373,6 +385,7 @@ impl CollisionMesh {
                     let [a, b, c] = self.corners(t);
                     if let Some(distance) = ray_triangle(origin, dir, a, b, c)
                         && distance <= limit
+                        && (ignored == 0 || self.flags[t as usize] & ignored == 0)
                         && best.is_none_or(|h| {
                             distance < h.distance || (distance == h.distance && t < h.triangle)
                         })

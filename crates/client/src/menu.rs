@@ -54,6 +54,8 @@ pub struct Menu {
     unsaved: bool,
     /// Images pendant lesquelles l'interface de Bevy tourne encore.
     awake: u8,
+    /// Interface de jeu affichée : celle de Bevy ne dort jamais.
+    pub in_game: bool,
 }
 
 /// Images laissées à Bevy après la fermeture pour oublier le panneau.
@@ -72,7 +74,7 @@ fn lighten(app: &mut App) {
             UiSystems::PostLayout,
             UiSystems::Stack,
         )
-            .run_if(|menu: Res<Menu>| menu.awake > 0),
+            .run_if(|menu: Res<Menu>| menu.in_game || menu.awake > 0),
     );
     if !app.is_plugin_added::<TextureAtlasPlugin>() {
         app.add_plugins(TextureAtlasPlugin);
@@ -83,7 +85,7 @@ fn lighten(app: &mut App) {
             .configure_sets(
                 ExtractSchedule,
                 RenderUiSystems::ExtractCameraViews
-                    .run_if(|menu: Extract<Res<Menu>>| menu.awake > 0),
+                    .run_if(|menu: Extract<Res<Menu>>| menu.in_game || menu.awake > 0),
             )
             // `main` retire le moteur de sprites ; l'interface n'en lit que
             // la liste des images changées (les lettres du texte).
@@ -94,9 +96,9 @@ fn lighten(app: &mut App) {
 
 /// Polices embarquées : celle de Bevy n'a pas les accents.
 #[derive(Resource)]
-struct Fonts {
-    regular: Handle<Font>,
-    bold: Handle<Font>,
+pub struct Fonts {
+    pub regular: Handle<Font>,
+    pub bold: Handle<Font>,
 }
 
 #[derive(Component)]
@@ -235,7 +237,7 @@ fn show(
     if picking.is_enabled != menu.open {
         picking.is_enabled = menu.open;
     }
-    if menu.open
+    if (menu.open || menu.in_game)
         && let Ok(window) = windows.single()
     {
         let wanted = (window.height() / DESIGN_HEIGHT).max(MIN_SCALE);

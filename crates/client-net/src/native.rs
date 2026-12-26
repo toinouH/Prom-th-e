@@ -20,7 +20,7 @@ use promethee_proto::{
     ServerMessage,
 };
 
-use crate::game::{Appearance, Command, EntityState, GameEvent};
+use crate::game::{Appearance, Command, EntityState, GameEvent, Shot, WeaponState};
 use crate::session::{NetEvent, SessionHandle};
 
 /// Réglages d'une session native.
@@ -116,6 +116,9 @@ pub struct SnapshotDecoder {
     player: EntityId,
     last_tick: Option<u32>,
     appearances: BTreeMap<EntityId, String>,
+    health: BTreeMap<EntityId, (u16, u16)>,
+    /// Numéro du dernier tir transmis.
+    last_shot: Option<u32>,
 }
 
 impl SnapshotDecoder {
@@ -132,7 +135,8 @@ impl SnapshotDecoder {
         &mut self,
         tick: u32,
         acknowledged: u32,
-        local: promethee_sim::PlayerState,
+        local: (promethee_sim::PlayerState, WeaponState),
+        shots: Vec<Shot>,
         entities: Vec<EntitySnapshot>,
     ) -> Vec<GameEvent> {
         if self
@@ -145,7 +149,8 @@ impl SnapshotDecoder {
         let mut events = vec![GameEvent::LocalPlayer {
             id: self.player,
             acknowledged,
-            state: local,
+            state: local.0,
+            weapon: Some(local.1),
         }];
         let mut present = BTreeSet::new();
         for entity in entities {
@@ -168,6 +173,14 @@ impl SnapshotDecoder {
                     yaw: entity.yaw,
                 },
             });
+            let health = (entity.health, entity.max_health);
+            if entity.max_health > 0 && self.health.insert(entity.id, health) != Some(health) {
+                events.push(GameEvent::EntityHealth {
+                    id: entity.id,
+                    health: entity.health,
+                    max: entity.max_health,
+                });
+            }
         }
         let gone: Vec<EntityId> = self
             .appearances
@@ -177,7 +190,17 @@ impl SnapshotDecoder {
             .collect();
         for id in gone {
             self.appearances.remove(&id);
+            self.health.remove(&id);
             events.push(GameEvent::EntityDespawned { id });
+        }
+        for shot in shots {
+            let fresh = self
+                .last_shot
+                .is_none_or(|last| shot.number.wrapping_sub(last) as i32 > 0);
+            if fresh {
+                self.last_shot = Some(shot.number);
+                events.push(GameEvent::Shot(shot));
+            }
         }
         events
     }
@@ -308,12 +331,16 @@ fn run(
                     tick,
                     acknowledged,
                     local,
+                    weapon,
+                    shots,
                     entities,
                 } => {
                     count += 1;
                     last_tick = tick;
                     unacknowledged.retain(|command| command.sequence > acknowledged);
-                    for event in decoder.decode(tick, acknowledged, local, entities) {
+                    for event in
+                        decoder.decode(tick, acknowledged, (local, weapon), shots, entities)
+                    {
                         emit(NetEvent::Game(event));
                     }
                 }
@@ -359,17 +386,31 @@ mod tests {
             hero: hero.into(),
             position: [x, 0.0, 0.0],
             yaw: 0.0,
+            health: 150,
+            max_health: 200,
         }
     }
 
     #[test]
     fn snapshots_become_spawns_moves_and_despawns() {
         let mut decoder = SnapshotDecoder::new(1000);
-        let local = promethee_sim::PlayerState::default();
+        let local = (
+            promethee_sim::PlayerState::default(),
+            WeaponState::default(),
+        );
+        let shot = |number| Shot {
+            number,
+            shooter: 1000,
+            from: [0.0; 3],
+            to: [0.0; 3],
+            normal: [0.0; 3],
+            hit: None,
+        };
         let first = decoder.decode(
             1,
             0,
             local,
+            vec![shot(1), shot(2)],
             vec![entity(1000, "a", 0.0), entity(1001, "b", 1.0)],
         );
         assert!(matches!(
@@ -386,8 +427,25 @@ mod tests {
             .count();
         assert_eq!(spawned, 2);
         // Plus ancien : ignoré.
-        assert!(decoder.decode(1, 0, local, vec![]).is_empty());
-        let second = decoder.decode(2, 5, local, vec![entity(1000, "a", 0.5)]);
+        assert!(decoder.decode(1, 0, local, vec![], vec![]).is_empty());
+        let second = decoder.decode(
+            2,
+            5,
+            local,
+            vec![shot(2), shot(3)],
+            vec![entity(1000, "a", 0.5)],
+        );
+        let shots = |events: &[GameEvent]| -> Vec<u32> {
+            let number = |e: &GameEvent| match e {
+                GameEvent::Shot(shot) => Some(shot.number),
+                _ => None,
+            };
+            events.iter().filter_map(number).collect()
+        };
+        assert_eq!(shots(&first), [1, 2]);
+        assert_eq!(shots(&second), [3], "un tir répété ne compte qu'une fois");
+        let health = |e: &GameEvent| matches!(e, GameEvent::EntityHealth { health: 150, .. });
+        assert!(first.iter().any(health) && !second.iter().any(health));
         assert!(second.contains(&GameEvent::EntityDespawned { id: 1001 }));
         assert!(second.contains(&GameEvent::EntityMoved {
             id: 1000,

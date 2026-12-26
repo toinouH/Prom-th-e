@@ -89,18 +89,22 @@ Dans RustRover, les configurations partagées `Promethee (carte)` et `Tests` son
 
 Les héros et les maps se rangent à côté de l'exécutable, dans `resources/heroes/<nom>/` et `resources/maps/<nom>/`. Chaque paquet a un `manifest.json` (tailles, empreintes SHA-256) ; au démarrage, le client vérifie tout et ignore les paquets invalides en le signalant dans le journal. Les paquets se créent avec [`promethee-pack`](tooling/) ; les snapshots de bureau contiennent déjà le mannequin de test (`heroes/mannequin`, CC0, voir [`assets/test/`](assets/test/)).
 
-Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) sur un sol en damier, dans sa pose de référence, avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang), et on le pilote : clic pour capturer la souris (Échap la libère et ouvre le menu des réglages graphiques), ZQSD en AZERTY ou WASD en QWERTY (touches physiques), espace pour sauter, souris pour regarder, molette pour la distance de la caméra. `--orbit` revient à la simple visionneuse (rotation automatique, clic gauche maintenu pour tourner autour). Pas encore de textures ni d'animations : chaque partie prend la couleur de base de son matériau (blanc pour les imports DataTool, en attendant la lecture des `.owmat`). Un héros absent ou illisible est signalé dans le journal, et le triangle de démonstration s'affiche à sa place.
+Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) sur un sol en damier, dans sa pose de référence, avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang), et on le pilote : clic pour capturer la souris (Échap la libère et ouvre le menu des réglages graphiques), ZQSD en AZERTY ou WASD en QWERTY (touches physiques), espace pour sauter, souris pour regarder, clic gauche pour tirer, R pour recharger, molette pour passer de la première à la troisième personne. `--orbit` revient à la simple visionneuse (rotation automatique, clic gauche maintenu pour tourner autour). Pas encore de textures ni d'animations : chaque partie prend la couleur de base de son matériau (blanc pour les imports DataTool, en attendant la lecture des `.owmat`). Un héros absent ou illisible est signalé dans le journal, et le triangle de démonstration s'affiche à sa place.
 
 ## Jouer en réseau : le serveur de Prométhée
 
-[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v0 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il ne lit aucune donnée d'Overwatch : la carte vient de l'export de celui qui héberge (`collision.bin` du paquet de carte).
+[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v1 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il ne lit aucune donnée d'Overwatch : la carte vient de l'export de celui qui héberge (`collision.bin` du paquet de carte).
 
 ```sh
 promethee-server --map practice-range            # collision lue dans resources/maps/practice-range/
 promethee --connect 127.0.0.1 --map practice-range --hero soldier-76
 ```
 
-`--protocol promethee` est le défaut (`[server] protocol` dans `promethee.toml`). Sous Windows, `essai-serveur.bat [backend] [héros] [carte] [joueurs]` lance le serveur et un ou plusieurs clients. En v0 : entrée en partie (`Hello` / `Welcome`), commandes renvoyées jusqu'à leur acquittement, état complet à chaque pas (`Snapshot`), ping ; ni chiffrement ni authentification encore. Le plan est dans le document de conception (section « Serveur natif Prométhée »).
+`--protocol promethee` est le défaut (`[server] protocol` dans `promethee.toml`). Sous Windows, `essai-serveur.bat [backend] [héros] [carte] [joueurs]` lance le serveur et un ou plusieurs clients. En v1 : entrée en partie (`Hello` / `Welcome`), commandes renvoyées jusqu'à leur acquittement, état complet à chaque pas (`Snapshot`), tirs, ping ; ni chiffrement ni authentification encore. Le plan est dans le document de conception (section « Serveur natif Prométhée »).
+
+### Tir et robots d'entraînement
+
+Le client et le serveur partagent le même code de tir ([`combat.rs`](crates/sim/src/combat.rs)) : une arme générique, le fusil d'entraînement, dont les valeurs sont les nôtres. Le joueur voit partir sa balle tout de suite ; le serveur la rejoue contre les cibles telles que le joueur les voyait à ce moment (16 pas en arrière au plus) et lui seul décide des touches. Les cibles sont des robots ([`arena.rs`](crates/sim/src/arena.rs)) qui tombent puis réapparaissent : `--bots` côté serveur (6 par défaut) et `[preview] bots` pour jouer hors ligne. Face à un serveur ORPHEUS, le joueur n'a pas d'arme. Les captures (`--captures`) se font sans robots ni interface, à la troisième personne, pour rester comparables.
 
 ## Rejoindre un serveur ORPHEUS
 

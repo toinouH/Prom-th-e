@@ -22,10 +22,11 @@ use client_assets::library::Category;
 use client_assets::model::{self, ModelMesh};
 use client_game::{Change, GameWorld, shown_position};
 use client_net::game::{EntityState, GameEvent, LEGACY_TICK};
-use client_render::{ModelInstance, ModelScene, PartMaterial};
+use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
 
 use crate::ContentLibrary;
-use crate::sandbox::Input;
+use crate::combat::{self, Combat, fallen};
+use crate::sandbox::{Input, View};
 use crate::viewer::{Orbit, PreviewHero};
 
 /// Pas rejoués au plus en une image.
@@ -536,6 +537,7 @@ fn apply_game_events(
     mut fixed: ResMut<Time<Fixed>>,
     mut virtual_time: ResMut<Time<Virtual>>,
     real: Res<Time<Real>>,
+    mut combat: Option<ResMut<Combat>>,
     (world, mut map): (
         Option<Res<crate::sandbox::MapWorld>>,
         Option<ResMut<MapScene>>,
@@ -595,6 +597,11 @@ fn apply_game_events(
                 appearance.hero, appearance.skin
             ),
             Change::Despawned { id } => info!("simulation : entité {id} partie"),
+            Change::Shot(shot) => {
+                if let Some(combat) = &mut combat {
+                    combat.judged(&shot, game.local.id, now);
+                }
+            }
             Change::LocalAssigned { id } => info!("simulation : joueur local = entité {id}"),
             Change::Corrected { acknowledged } => {
                 debug!("simulation : prédiction corrigée (commande {acknowledged})");
@@ -613,9 +620,13 @@ fn build_scene(
     mut meshes: ResMut<HeroMeshes>,
     mut scene: ResMut<ModelScene>,
     mut orbit: Option<ResMut<Orbit>>,
-    mut ground: Local<Option<Arc<ModelMesh>>>,
+    (mut ground, mut robot): (Local<Option<Arc<ModelMesh>>>, Local<Option<HeroModel>>),
     map: Option<Res<MapScene>>,
+    (view, camera): (Option<Res<View>>, Option<Res<ModelCamera>>),
+    combat: Option<ResMut<Combat>>,
 ) {
+    let now = real.elapsed_secs_f64();
+    let first_person = view.is_some_and(|view| view.first_person());
     let mut instances = Vec::new();
     let map_instances = map
         .as_ref()
@@ -639,7 +650,8 @@ fn build_scene(
                 let ground = ground.get_or_insert_with(|| Arc::new(ground_grid(40, 1.0)));
                 instances.push(ModelInstance::new(ground.clone(), Mat4::IDENTITY));
             }
-            if let Some(preview) = &preview {
+            // À la première personne, on ne se voit pas soi-même.
+            if let Some(preview) = preview.as_ref().filter(|_| !first_person) {
                 let yaw = input.yaw;
                 let position = shown_position(local, fixed.overstep_fraction());
                 instances.push(preview.0.instance(Mat4::from_rotation_translation(
@@ -653,19 +665,27 @@ fn build_scene(
         (None, None) => {}
     }
     let mut reach: f32 = 0.0;
-    for (remote, shown) in game.remotes_at(real.elapsed_secs_f64()) {
+    for (remote, shown) in game.remotes_at(now) {
         let hero = &remote.appearance.hero;
         let model = meshes
             .0
             .entry(hero.clone())
             .or_insert_with(|| load_hero(library.as_deref(), hero))
             .clone()
-            .or_else(|| preview.as_ref().map(|p| p.0.clone()));
-        let Some(model) = model else {
+            .or_else(|| preview.as_ref().map(|p| p.0.clone()))
+            .unwrap_or_else(|| robot.get_or_insert_with(combat::robot).clone());
+        let Some(place) = (match remote.fell {
+            Some(at) => fallen(transform(&shown), now - at),
+            None => Some(transform(&shown)),
+        }) else {
             continue;
         };
         reach = reach.max(Vec3::from(shown.position).length() + model.mesh.bounding_sphere().1);
-        instances.push(model.instance(transform(&shown)));
+        instances.push(model.instance(place));
+    }
+    if let (Some(mut combat), Some(camera)) = (combat, camera) {
+        let weapon = game.local.weapon.as_ref();
+        combat.instances(&camera, weapon, first_person, now, &mut instances);
     }
     // Visionneuse : la caméra recule pour garder les entités dans le cadre.
     if let Some(orbit) = orbit.as_mut()

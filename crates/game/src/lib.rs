@@ -15,6 +15,6 @@ pub mod remote;
 pub mod world;
 
 pub use clock::ServerClock;
-pub use local::{Flight, LocalPlayer, PlayerInput, shown_position};
+pub use local::{Flight, LocalPlayer, PlayerInput, Prediction, shown_position};
 pub use remote::{RemoteEntity, interpolate};
 pub use world::{Change, GameWorld};

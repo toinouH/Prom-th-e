@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 
 use client_net::game::{Command, EntityId, PlayerState};
 use glam::Vec3;
+use promethee_sim::combat::{FIRE, RELOAD, TRAINING_RIFLE, WeaponState};
 use promethee_sim::{DESCEND, JUMP, step_in};
 
 /// Commandes gardées pour rejouer après une correction.
@@ -32,6 +33,10 @@ pub struct PlayerInput {
     pub descend: bool,
     /// Double appui sur Espace : bascule le vol.
     pub toggle_fly: bool,
+    pub fire: bool,
+    pub reload: bool,
+    /// Instant du serveur affiché ([`Command::seen`]).
+    pub seen: u32,
     pub yaw: f32,
     pub pitch: f32,
     pub captured: bool,
@@ -46,6 +51,16 @@ pub enum Flight {
     Landed,
 }
 
+/// Résultat d'un pas de prédiction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Prediction {
+    /// Commande à envoyer.
+    pub command: Command,
+    pub flight: Option<Flight>,
+    /// Une balle est partie, depuis [`LocalPlayer::predicted`].
+    pub fired: bool,
+}
+
 /// Joueur local et sa prédiction.
 #[derive(Debug)]
 pub struct LocalPlayer {
@@ -55,7 +70,9 @@ pub struct LocalPlayer {
     pub predicted: PlayerState,
     pub previous: PlayerState,
     /// Commandes envoyées et état prédit juste après chacune.
-    pub history: VecDeque<(Command, PlayerState)>,
+    pub history: VecDeque<(Command, PlayerState, Option<WeaponState>)>,
+    /// Arme prédite ; `None` : sans arme (serveur qui n'en gère pas).
+    pub weapon: Option<WeaponState>,
     pub next_sequence: u32,
     /// Écart d'affichage restant après une correction.
     pub correction: Vec3,
@@ -77,6 +94,7 @@ impl Default for LocalPlayer {
             predicted: start,
             previous: start,
             history: VecDeque::new(),
+            weapon: None,
             next_sequence: 1,
             correction: Vec3::ZERO,
             corrections: 0,
@@ -88,21 +106,24 @@ impl Default for LocalPlayer {
 }
 
 impl LocalPlayer {
-    /// Un pas de prédiction ; renvoie la commande à envoyer.
-    pub fn predict(&mut self, input: &PlayerInput, dt: f32) -> Command {
-        self.predict_with(input, dt).0
-    }
-
-    /// Comme [`Self::predict`], avec le changement de vol éventuel.
-    pub fn predict_with(&mut self, input: &PlayerInput, dt: f32) -> (Command, Option<Flight>) {
+    /// Un pas de prédiction.
+    pub fn predict(&mut self, input: &PlayerInput, dt: f32) -> Prediction {
         let mut flight = None;
         let command = Command {
             sequence: self.next_sequence,
             forward: input.forward,
             right: input.right,
-            buttons: if input.jump { JUMP } else { 0 } | if input.descend { DESCEND } else { 0 },
+            buttons: [
+                (input.jump, JUMP),
+                (input.descend, DESCEND),
+                (input.fire, FIRE),
+                (input.reload, RELOAD),
+            ]
+            .into_iter()
+            .fold(0, |all, (on, bit)| if on { all | bit } else { all }),
             yaw: input.yaw,
             pitch: input.pitch,
+            seen: input.seen,
         };
         self.next_sequence = self.next_sequence.wrapping_add(1);
         self.previous = self.predicted;
@@ -127,16 +148,35 @@ impl LocalPlayer {
             }
             _ => step_in(&self.predicted, &command, dt, self.world.as_deref()),
         };
-        self.history.push_back((command, self.predicted));
+        let fired = self
+            .weapon
+            .as_mut()
+            .is_some_and(|w| w.advance(&TRAINING_RIFLE, command.buttons, dt));
+        self.history
+            .push_back((command, self.predicted, self.weapon));
         while self.history.len() > MAX_REPLAY {
             self.history.pop_front();
         }
-        (command, flight)
+        Prediction {
+            command,
+            flight,
+            fired,
+        }
     }
 
     /// Le serveur a traité jusqu'à `acknowledged` et nous place en `server`.
     /// Renvoie `true` s'il a fallu corriger.
-    pub fn reconcile(&mut self, acknowledged: u32, server: &PlayerState, dt: f32) -> bool {
+    pub fn reconcile(
+        &mut self,
+        acknowledged: u32,
+        server: &PlayerState,
+        weapon: Option<WeaponState>,
+        dt: f32,
+    ) -> bool {
+        // Première arme annoncée, ou plus d'arme.
+        if weapon.is_none() || self.weapon.is_none() {
+            self.weapon = weapon;
+        }
         // Le serveur n'a encore rien traité de nous : il nous place au point
         // d'apparition. On s'y met, sans rejouer.
         if acknowledged == 0 && self.history.is_empty() {
@@ -147,22 +187,31 @@ impl LocalPlayer {
         let predicted = self
             .history
             .iter()
-            .find(|(command, _)| command.sequence == acknowledged)
-            .map(|(_, state)| *state);
+            .find(|(command, ..)| command.sequence == acknowledged)
+            .map(|(_, state, weapon)| (*state, *weapon));
         self.history
-            .retain(|(command, _)| command.sequence > acknowledged);
+            .retain(|(command, ..)| command.sequence > acknowledged);
+        // L'arme se corrige à part : elle ne déplace pas le joueur.
+        if let (Some(server), Some((_, Some(predicted)))) = (weapon, predicted)
+            && !predicted.agrees(&server)
+        {
+            let mut weapon = server;
+            for (command, _, kept) in &mut self.history {
+                weapon.advance(&TRAINING_RIFLE, command.buttons, dt);
+                *kept = Some(weapon);
+            }
+            self.weapon = Some(weapon);
+        }
         if predicted
-            .is_some_and(|p| p.distance(server) <= TOLERANCE && p.grounded == server.grounded)
+            .is_some_and(|(p, _)| p.distance(server) <= TOLERANCE && p.grounded == server.grounded)
         {
             return false;
         }
         let before = Vec3::from(self.predicted.position);
-        let commands: Vec<Command> = self.history.iter().map(|(command, _)| *command).collect();
         let mut state = *server;
-        self.history.clear();
-        for command in commands {
-            state = step_in(&state, &command, dt, self.world.as_deref());
-            self.history.push_back((command, state));
+        for (command, kept, _) in &mut self.history {
+            state = step_in(&state, command, dt, self.world.as_deref());
+            *kept = state;
         }
         let shift = before - Vec3::from(state.position);
         self.predicted = state;
@@ -254,13 +303,15 @@ mod tests {
         let mut player = LocalPlayer::default();
         let mut server = player.predicted;
         let input = walking();
-        let commands: Vec<Command> = (0..10).map(|_| player.predict(&input, DT)).collect();
+        let commands: Vec<Command> = (0..10)
+            .map(|_| player.predict(&input, DT).command)
+            .collect();
         // Le serveur a traité les 6 premières, avec la même simulation.
         for command in &commands[..6] {
             server = step(&server, command, DT);
         }
         let before = player.predicted;
-        assert!(!player.reconcile(commands[5].sequence, &server, DT));
+        assert!(!player.reconcile(commands[5].sequence, &server, None, DT));
         assert_eq!(player.predicted, before);
         assert_eq!(
             player.history.len(),
@@ -273,11 +324,13 @@ mod tests {
     fn disagreement_rewinds_and_replays() {
         let mut player = LocalPlayer::default();
         let input = walking();
-        let commands: Vec<Command> = (0..10).map(|_| player.predict(&input, DT)).collect();
+        let commands: Vec<Command> = (0..10)
+            .map(|_| player.predict(&input, DT).command)
+            .collect();
         // Le serveur nous a bloqués à 1 m (un mur, par exemple) après la 6e commande.
         let mut server = player.history[5].1;
         server.position[2] = 1.0;
-        assert!(player.reconcile(commands[5].sequence, &server, DT));
+        assert!(player.reconcile(commands[5].sequence, &server, None, DT));
         let expected = replay(&server, &commands[6..], DT);
         assert_eq!(player.predicted, expected);
         assert_eq!(player.corrections, 1);
@@ -286,11 +339,42 @@ mod tests {
         assert!((shown_position(&player, 1.0) - Vec3::from(expected.position)).length() > 0.0);
     }
 
+    /// Le serveur a compté une balle de moins : le client reprend son compte
+    /// et rejoue ce qui n'est pas acquitté, sans bouger.
+    #[test]
+    fn the_weapon_follows_the_server() {
+        let mut player = LocalPlayer {
+            weapon: Some(WeaponState::full(&TRAINING_RIFLE)),
+            ..LocalPlayer::default()
+        };
+        let input = PlayerInput {
+            fire: true,
+            ..PlayerInput::default()
+        };
+        let steps: Vec<Prediction> = (0..20).map(|_| player.predict(&input, DT)).collect();
+        let fired = steps.iter().filter(|p| p.fired).count();
+        assert_eq!(fired, 3, "0, 0,12 et 0,24 s");
+        let ammo = player.weapon.unwrap().ammo;
+        assert_eq!(ammo, 27);
+        let (command, state, weapon) = player.history[9];
+        let agreed = weapon.unwrap();
+        assert!(!player.reconcile(command.sequence, &state, Some(agreed), DT));
+        assert_eq!(player.weapon.unwrap().ammo, ammo);
+        let (command, state, weapon) = player.history[0];
+        let server = WeaponState {
+            ammo: weapon.unwrap().ammo - 1,
+            ..weapon.unwrap()
+        };
+        assert!(!player.reconcile(command.sequence, &state, Some(server), DT));
+        assert_eq!(player.weapon.unwrap().ammo, ammo - 1);
+        assert_eq!(player.corrections, 0);
+    }
+
     #[test]
     fn first_server_state_places_the_player() {
         let mut player = LocalPlayer::default();
         let spawn = PlayerState::at([2.0, 0.0, -5.0]);
-        assert!(!player.reconcile(0, &spawn, DT));
+        assert!(!player.reconcile(0, &spawn, None, DT));
         assert_eq!(player.predicted, spawn);
     }
 }

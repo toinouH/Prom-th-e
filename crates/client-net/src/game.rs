@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+pub use promethee_sim::combat::{Hit, Shot, WeaponState};
 pub use promethee_sim::{Command, PlayerState};
 
 /// Identifiant d'entité attribué par le serveur.
@@ -68,5 +69,11 @@ pub enum GameEvent {
         id: EntityId,
         acknowledged: u32,
         state: PlayerState,
+        /// Son arme, si le serveur en gère une.
+        weapon: Option<WeaponState>,
     },
+    /// Points de vie d'une entité qui peut être touchée ; 0 : à terre.
+    EntityHealth { id: EntityId, health: u16, max: u16 },
+    /// Un tir jugé par le serveur (une seule fois chacun).
+    Shot(Shot),
 }

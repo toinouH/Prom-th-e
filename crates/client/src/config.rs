@@ -92,6 +92,8 @@ pub struct Preview {
     pub hero: String,
     /// Carte installée (`resources/maps/<nom>/`) ; vide = sol en damier.
     pub map: String,
+    /// Robots d'entraînement hors ligne.
+    pub bots: usize,
 }
 
 impl Default for Preview {
@@ -99,6 +101,7 @@ impl Default for Preview {
         Self {
             hero: "mannequin".to_owned(),
             map: String::new(),
+            bots: 6,
         }
     }
 }
@@ -182,7 +185,7 @@ impl Default for Graphics {
             backend: "auto".to_owned(),
             ambient_occlusion: true,
             relief: true,
-            sky_ambient: false,
+            sky_ambient: true,
             lamp_shadows: true,
             reflections: ReflectionSetting::Off,
             lighting: LightingSetting::Medium,

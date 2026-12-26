@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Protocole natif de Prométhée, version 0.
+//! Protocole natif de Prométhée, version 1 (v1 : armes, tirs, points de vie).
 //!
 //! Chaque message est un datagramme UDP autonome : l'en-tête `PRM`, la
 //! version du protocole, le type du message, puis ses champs en petit-boutiste.
-//! Rien n'est fiable ni chiffré en v0 : les messages qui comptent sont
+//! Rien n'est fiable ni chiffré : les messages qui comptent sont
 //! renvoyés (`Hello` jusqu'au `Welcome`, commandes jusqu'à leur acquittement)
-//! et chaque `Snapshot` porte l'état complet.
+//! et chaque `Snapshot` porte l'état complet, avec les derniers tirs (répétés
+//! quelques fois, numérotés).
 //!
 //! Client → serveur : [`ClientMessage`] ; serveur → client : [`ServerMessage`].
 //! Les deux côtés partagent ce code et la simulation (`promethee-sim`).
@@ -13,18 +14,21 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
 
+use promethee_sim::combat::{Hit, Shot, WeaponState};
 use promethee_sim::{Command, PlayerState};
 
 /// En-tête de chaque datagramme.
 pub const MAGIC: [u8; 3] = *b"PRM";
 /// Version du protocole ; un pair d'une autre version est refusé.
-pub const VERSION: u8 = 0;
+pub const VERSION: u8 = 1;
 /// Port UDP par défaut du serveur.
 pub const DEFAULT_PORT: u16 = 7777;
 /// Taille maximale d'un datagramme, proche d'un MTU Internet prudent.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Commandes au plus par message `Commands`.
-pub const MAX_COMMANDS: usize = 64;
+pub const MAX_COMMANDS: usize = 60;
+/// Tirs au plus par `Snapshot`.
+pub const MAX_SHOTS: usize = 8;
 /// Longueur maximale d'un nom de joueur, en octets UTF-8.
 pub const MAX_NAME: usize = 32;
 /// Longueur maximale d'un nom de héros (nom de paquet, ASCII).
@@ -59,6 +63,10 @@ pub struct EntitySnapshot {
     pub hero: String,
     pub position: [f32; 3],
     pub yaw: f32,
+    /// Points de vie ; 0 : à terre.
+    pub health: u16,
+    /// Points de vie au plus ; 0 : l'entité ne peut pas être touchée.
+    pub max_health: u16,
 }
 
 /// Message du serveur.
@@ -85,6 +93,11 @@ pub enum ServerMessage {
         acknowledged: u32,
         /// État du joueur après cette commande.
         local: PlayerState,
+        /// Arme du joueur après cette commande.
+        weapon: WeaponState,
+        /// Derniers tirs, les siens et ceux des autres (au plus
+        /// [`MAX_SHOTS`]).
+        shots: Vec<Shot>,
         entities: Vec<EntitySnapshot>,
     },
     /// Réponse à `Ping`.
@@ -187,6 +200,23 @@ impl Writer {
         self.f32(state.pitch);
         self.u8(u8::from(state.grounded));
     }
+    fn vector(&mut self, value: [f32; 3]) {
+        for v in value {
+            self.f32(v);
+        }
+    }
+    fn shot(&mut self, shot: &Shot) {
+        self.u32(shot.number);
+        self.u32(shot.shooter);
+        self.vector(shot.from);
+        self.vector(shot.to);
+        self.vector(shot.normal);
+        // Sans cible touchée, les champs suivants sont nuls.
+        let hit = shot.hit;
+        self.u8(hit.map_or(0, |h| 1 | u8::from(h.head) << 1 | u8::from(h.killed) << 2));
+        self.u32(hit.map_or(0, |h| h.target));
+        self.u16(hit.map_or(0, |h| h.damage));
+    }
     fn finish(self) -> Result<Vec<u8>, TooLarge> {
         if self.0.len() > MAX_DATAGRAM {
             Err(TooLarge { size: self.0.len() })
@@ -249,6 +279,28 @@ impl Reader<'_> {
             yaw: self.f32()?,
             pitch: self.f32()?,
             grounded: self.u8()? != 0,
+        })
+    }
+    fn vector(&mut self) -> Result<[f32; 3], DecodeError> {
+        Ok([self.f32()?, self.f32()?, self.f32()?])
+    }
+    fn shot(&mut self) -> Result<Shot, DecodeError> {
+        Ok(Shot {
+            number: self.u32()?,
+            shooter: self.u32()?,
+            from: self.vector()?,
+            to: self.vector()?,
+            normal: self.vector()?,
+            hit: {
+                let flags = self.u8()?;
+                let (target, damage) = (self.u32()?, self.u16()?);
+                (flags & 1 != 0).then_some(Hit {
+                    target,
+                    damage,
+                    head: flags & 2 != 0,
+                    killed: flags & 4 != 0,
+                })
+            },
         })
     }
     fn end(&self) -> Result<(), DecodeError> {
@@ -355,20 +407,30 @@ impl ServerMessage {
                 tick,
                 acknowledged,
                 local,
+                weapon,
+                shots,
                 entities,
             } => {
                 w = Writer::new(kind::SNAPSHOT);
                 w.u32(*tick);
                 w.u32(*acknowledged);
                 w.state(local);
+                w.u8(weapon.ammo);
+                w.f32(weapon.cooldown);
+                w.f32(weapon.reload);
+                let shots = &shots[..shots.len().min(MAX_SHOTS)];
+                w.u8(shots.len() as u8);
+                for shot in shots {
+                    w.shot(shot);
+                }
                 w.u16(u16::try_from(entities.len()).unwrap_or(u16::MAX));
                 for entity in entities.iter().take(u16::MAX as usize) {
                     w.u32(entity.id);
                     w.text(&entity.hero, MAX_HERO);
-                    for v in entity.position {
-                        w.f32(v);
-                    }
+                    w.vector(entity.position);
                     w.f32(entity.yaw);
+                    w.u16(entity.health);
+                    w.u16(entity.max_health);
                 }
             }
             Self::Pong { id } => {
@@ -399,20 +461,37 @@ impl ServerMessage {
                 let tick = r.u32()?;
                 let acknowledged = r.u32()?;
                 let local = r.state()?;
+                let weapon = WeaponState {
+                    ammo: r.u8()?,
+                    cooldown: r.f32()?,
+                    reload: r.f32()?,
+                };
+                let count = usize::from(r.u8()?);
+                if count > MAX_SHOTS {
+                    return Err(DecodeError::Malformed("trop de tirs"));
+                }
+                let mut shots = Vec::with_capacity(count);
+                for _ in 0..count {
+                    shots.push(r.shot()?);
+                }
                 let count = usize::from(r.u16()?);
-                let mut entities = Vec::with_capacity(count.min(MAX_DATAGRAM / 21));
+                let mut entities = Vec::with_capacity(count.min(MAX_DATAGRAM / 25));
                 for _ in 0..count {
                     entities.push(EntitySnapshot {
                         id: r.u32()?,
                         hero: r.text(MAX_HERO)?,
-                        position: [r.f32()?, r.f32()?, r.f32()?],
+                        position: r.vector()?,
                         yaw: r.f32()?,
+                        health: r.u16()?,
+                        max_health: r.u16()?,
                     });
                 }
                 Self::Snapshot {
                     tick,
                     acknowledged,
                     local,
+                    weapon,
+                    shots,
                     entities,
                 }
             }
@@ -427,13 +506,16 @@ impl ServerMessage {
     }
 }
 
-/// Entités qui tiennent dans un `Snapshot` (les premières de la liste), pour
-/// rester sous [`MAX_DATAGRAM`].
-pub fn fitting(entities: &[EntitySnapshot]) -> usize {
-    // En-tête 5, tick 4, acquittement 4, état 33, nombre 2.
-    let mut size = HEADER + 4 + 4 + 33 + 2;
+/// Octets d'un tir dans un `Snapshot`.
+const SHOT_SIZE: usize = 4 + 4 + 36 + 7;
+
+/// Entités qui tiennent dans un `Snapshot` avec `shots` tirs (les premières
+/// de la liste), pour rester sous [`MAX_DATAGRAM`].
+pub fn fitting(entities: &[EntitySnapshot], shots: usize) -> usize {
+    // En-tête 5, tick 4, acquittement 4, état 33, arme 9, nombres 1 et 2.
+    let mut size = HEADER + 4 + 4 + 33 + 9 + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
     for (index, entity) in entities.iter().enumerate() {
-        size += 4 + 1 + entity.hero.len().min(MAX_HERO) + 16;
+        size += 4 + 1 + entity.hero.len().min(MAX_HERO) + 20;
         if size > MAX_DATAGRAM {
             return index;
         }
@@ -453,6 +535,18 @@ mod tests {
             buttons: promethee_sim::JUMP,
             yaw: 0.5,
             pitch: -0.25,
+            seen: 0,
+        }
+    }
+
+    fn shot(number: u32, hit: Option<Hit>) -> Shot {
+        Shot {
+            number,
+            shooter: 1000,
+            from: [0.0, 1.5, 0.0],
+            to: [1.0, 2.0, 30.0],
+            normal: [0.0, 1.0, 0.0],
+            hit,
         }
     }
 
@@ -468,7 +562,7 @@ mod tests {
             ClientMessage::Bye,
         ] {
             let bytes = message.encode().unwrap();
-            assert_eq!(&bytes[..4], b"PRM\0");
+            assert_eq!(&bytes[..4], b"PRM\x01");
             assert_eq!(ClientMessage::decode(&bytes), Ok(message));
         }
     }
@@ -496,11 +590,30 @@ mod tests {
                 tick: 42,
                 acknowledged: 9,
                 local,
+                weapon: WeaponState {
+                    ammo: 12,
+                    cooldown: 0.05,
+                    reload: 0.0,
+                },
+                shots: vec![
+                    shot(1, None),
+                    shot(
+                        2,
+                        Some(Hit {
+                            target: 3,
+                            damage: 40,
+                            head: true,
+                            killed: false,
+                        }),
+                    ),
+                ],
                 entities: vec![EntitySnapshot {
                     id: 1001,
                     hero: "mannequin".into(),
                     position: [4.0, 0.0, -2.0],
                     yaw: 3.0,
+                    health: 150,
+                    max_health: 200,
                 }],
             },
             ServerMessage::Pong { id: 7 },
@@ -524,7 +637,7 @@ mod tests {
             Err(DecodeError::Version(9))
         );
         assert_eq!(
-            ServerMessage::decode(b"PRM\0\x63"),
+            ServerMessage::decode(b"PRM\x01\x63"),
             Err(DecodeError::Kind(0x63))
         );
         let mut ping = ClientMessage::Ping { id: 1 }.encode().unwrap();
@@ -568,17 +681,25 @@ mod tests {
                 hero: "soldier-76".into(),
                 position: [0.0; 3],
                 yaw: 0.0,
+                health: 200,
+                max_health: 200,
             })
             .collect();
-        let fit = fitting(&entities);
-        assert!(fit > 30 && fit < 200, "{fit}");
-        let snapshot = |count: usize| ServerMessage::Snapshot {
-            tick: 0,
-            acknowledged: 0,
-            local: PlayerState::default(),
-            entities: entities[..count].to_vec(),
-        };
-        assert!(snapshot(fit).encode().is_ok());
-        assert!(snapshot(fit + 1).encode().is_err());
+        for shots in [0, MAX_SHOTS] {
+            let fit = fitting(&entities, shots);
+            assert!(fit > 18 && fit < 200, "{fit}");
+            let snapshot = |count: usize| ServerMessage::Snapshot {
+                tick: 0,
+                acknowledged: 0,
+                local: PlayerState::default(),
+                weapon: WeaponState::default(),
+                shots: vec![shot(1, None); shots],
+                entities: entities[..count].to_vec(),
+            };
+            assert!(snapshot(fit).encode().is_ok());
+            assert!(snapshot(fit + 1).encode().is_err());
+        }
+        let full = ClientMessage::Commands((0..MAX_COMMANDS as u32).map(command).collect());
+        assert!(full.encode().is_ok());
     }
 }

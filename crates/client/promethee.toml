@@ -42,8 +42,8 @@ relief = true
 
 # Ambiance selon le ciel visible : plus sombre sous un toit que dehors, au lieu
 # d'être la même partout. Calculée pour la carte au premier usage (quelques
-# secondes, en arrière-plan). Touche G. En essai : coupée par défaut.
-sky_ambient = false
+# secondes, en arrière-plan). Touche G.
+sky_ambient = true
 
 # Ombres des lampes de la carte : elles n'éclairent plus à travers les murs.
 # Calculées pour la carte au premier usage, en arrière-plan. Les objets mobiles
@@ -90,6 +90,8 @@ hero = "mannequin"
 # Carte où jouer : nom d'un dossier de resources/maps/ (option --map <nom>).
 # Vide : sol en damier.
 map = ""
+# Robots d'entraînement hors ligne (0 à 64). En ligne, le serveur a les siens.
+bots = 6
 
 [server]
 # Serveur à rejoindre au démarrage. Vide : hors ligne.

@@ -12,6 +12,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod captures;
 mod cli;
+mod combat;
 mod config;
 mod diagnostics;
 mod frame_limit;
@@ -93,6 +94,10 @@ fn main() {
         config.graphics.max_fps = 0;
         config.debug.log_fps = true;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let measuring = captures.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let measuring = false;
     let library = if cfg!(target_arch = "wasm32") {
         Library::default()
     } else {
@@ -117,6 +122,7 @@ fn main() {
         .as_deref()
         .or(planned_map)
         .unwrap_or(&config.preview.map);
+    let connected = is_connected(&options, &config, hero);
     let filter = map_filter(
         options.map_hide.as_deref(),
         options.map_overlay.as_deref(),
@@ -128,7 +134,7 @@ fn main() {
         options.map_floor,
         options.map_uv.unwrap_or(0),
         &filter,
-        is_connected(&options, &config, hero),
+        connected,
         &mut notes,
     );
     if let Some(name) = planned_map
@@ -219,6 +225,17 @@ fn main() {
             app.insert_resource(viewer::PreviewHero(hero));
         }
         app.add_plugins(sandbox::SandboxPlugin);
+        if measuring {
+            // Images comparables d'une version à l'autre : ni robots, ni
+            // interface, et la caméra derrière le héros.
+            app.insert_resource(sandbox::View { distance: 4.0 });
+        } else {
+            if !connected {
+                app.insert_resource(combat::Offline::new(config.preview.bots));
+            }
+            app.add_plugins(combat::HudPlugin);
+            app.world_mut().resource_mut::<menu::Menu>().in_game = true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         app.add_plugins(probes::ProbesPlugin);
     }

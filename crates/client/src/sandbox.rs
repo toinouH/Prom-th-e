@@ -6,7 +6,8 @@
 //!   Échap le libère et ouvre le menu), molette pour la distance de la caméra.
 //! - **Prédiction et réconciliation** : `client_game::LocalPlayer`, nourri
 //!   ici à chaque pas de simulation ; les commandes partent au serveur.
-//! - **Caméra** à la troisième personne, derrière le héros.
+//! - **Caméra** à la première personne ; la molette recule derrière le héros.
+//! - **Tir** : clic gauche une fois la souris prise, R pour recharger.
 
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::math::Vec3;
@@ -17,18 +18,57 @@ use client_game::{Flight, PlayerInput, shown_position};
 use client_net::game::{Command, PlayerState};
 use client_render::ModelCamera;
 use promethee_sim::MAX_PITCH;
+use promethee_sim::combat::EYE_HEIGHT;
 
+use crate::combat::{Combat, Offline};
 use crate::menu::Menu;
-use crate::sim::{Game, SimulationSet};
+use crate::sim::{Game, GameInbox, SimulationSet};
 
 /// Radians par pixel de souris.
 pub const MOUSE_SENSITIVITY: f32 = 0.0025;
-/// Hauteur des yeux visés par la caméra.
-pub const EYE_HEIGHT: f32 = 1.5;
+/// Recul de la caméra derrière le héros : au plus près, au plus loin et à la
+/// sortie de la première personne.
+const NEAREST: f32 = 1.5;
+const FARTHEST: f32 = 15.0;
 
 /// Entrées du joueur, mises à jour à chaque image.
 #[derive(Resource, Debug, Default, Deref, DerefMut)]
-pub struct Input(pub PlayerInput);
+pub struct Input {
+    #[deref]
+    pub state: PlayerInput,
+    /// Un pas de simulation a lu le tir et le rechargement : une touche
+    /// relâchée peut les effacer. (Un clic plus court qu'un pas compte.)
+    read: bool,
+}
+
+/// Recul de la caméra derrière le héros, en mètres ; 0 : première personne.
+#[derive(Resource, Debug, Default)]
+pub struct View {
+    pub distance: f32,
+}
+
+impl View {
+    pub fn first_person(&self) -> bool {
+        self.distance == 0.0
+    }
+
+    /// La molette : du regard du héros à loin derrière lui, et retour.
+    fn scroll(&mut self, notches: f32) {
+        if notches == 0.0 {
+            return;
+        }
+        self.distance = if self.first_person() {
+            if notches < 0.0 { NEAREST } else { 0.0 }
+        } else {
+            let next = self.distance * 0.9f32.powf(notches);
+            if next < NEAREST {
+                0.0
+            } else {
+                next.min(FARTHEST)
+            }
+        };
+    }
+}
 
 /// Commandes à envoyer au serveur (vidées par le plugin réseau).
 #[derive(Resource, Debug, Default)]
@@ -57,6 +97,8 @@ impl Plugin for SandboxPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::menu::MenuPlugin)
             .init_resource::<Input>()
+            .init_resource::<View>()
+            .init_resource::<Combat>()
             .init_resource::<CommandOutbox>()
             .init_resource::<Game>()
             .add_systems(Startup, enter_world)
@@ -136,11 +178,21 @@ fn inspect_map(
 
 /// Sur une carte avec collision : le joueur apparaît sur son sol et s'y
 /// déplace.
-fn enter_world(world: Option<Res<MapWorld>>, mut game: ResMut<Game>) {
+fn enter_world(
+    world: Option<Res<MapWorld>>,
+    offline: Option<ResMut<Offline>>,
+    mut game: ResMut<Game>,
+) {
+    let player = &mut game.local;
+    if let Some(mut offline) = offline {
+        let (mesh, spawn) = world.as_ref().map_or((None, [0.0; 3]), |world| {
+            (Some(world.mesh.as_ref()), world.spawn)
+        });
+        player.weapon = Some(offline.enter(mesh, spawn));
+    }
     let Some(world) = world else {
         return;
     };
-    let player = &mut game.local;
     if world.online {
         // En ligne : le serveur place le joueur ; la géométrie n'est prise
         // que s'il annonce la même (voir sim::apply_game_events).
@@ -188,19 +240,40 @@ const DOUBLE_TAP: f64 = 0.3;
 fn read_input(
     time: Res<Time>,
     mut last_space: Local<f64>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, buttons): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     motion: Res<AccumulatedMouseMotion>,
     menu: Res<Menu>,
     mut input: ResMut<Input>,
+    (mut was_captured, mut trigger): (Local<bool>, Local<bool>),
 ) {
+    // Le clic qui prend la souris ne tire pas.
+    if !buttons.pressed(MouseButton::Left) || !input.captured {
+        *trigger = false;
+    }
+    if buttons.just_pressed(MouseButton::Left) && *was_captured && input.captured {
+        *trigger = true;
+        input.fire = true;
+        input.read = false;
+    }
+    *was_captured = input.captured;
     if menu.open {
         // Le clavier est au menu : le héros s'arrête, le regard reste.
-        input.0 = PlayerInput {
+        input.state = PlayerInput {
             yaw: input.yaw,
             pitch: input.pitch,
             ..default()
         };
         return;
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        input.reload = true;
+        input.read = false;
+    }
+    if input.read {
+        input.fire = *trigger;
+        input.reload = false;
+    } else {
+        input.fire |= *trigger;
     }
     let axis = |positive: KeyCode, negative: KeyCode| -> i8 {
         match (keys.pressed(positive), keys.pressed(negative)) {
@@ -233,20 +306,34 @@ fn read_input(
 }
 
 fn predict(
-    time: Res<Time>,
+    (time, real): (Res<Time>, Res<Time<Real>>),
     mut input: ResMut<Input>,
     mut game: ResMut<Game>,
     mut outbox: ResMut<CommandOutbox>,
+    mut combat: ResMut<Combat>,
+    offline: Option<ResMut<Offline>>,
+    mut inbox: ResMut<GameInbox>,
 ) {
-    let (command, flight): (Command, _) = game.local.predict_with(&input, time.delta_secs());
-    match flight {
+    let (now, dt) = (real.elapsed_secs_f64(), time.delta_secs());
+    input.seen = game.seen_at(now);
+    let done = game.local.predict(&input, dt);
+    match done.flight {
         Some(Flight::Started) => info!("vol activé"),
         Some(Flight::Stopped) => info!("vol désactivé"),
         Some(Flight::Landed) => info!("vol terminé : posé au sol"),
         None => {}
     }
     input.toggle_fly = false;
-    outbox.0.push(command);
+    input.read = true;
+    let state = game.local.predicted;
+    if done.fired {
+        combat.fired(&state, &game, now);
+    }
+    if let Some(mut offline) = offline {
+        let shot = done.fired.then_some((&state, done.command.seen));
+        offline.step(shot, dt, game.local.world.as_deref(), &mut inbox.0);
+    }
+    outbox.0.push(done.command);
 }
 
 fn follow_camera(
@@ -256,16 +343,17 @@ fn follow_camera(
     (input, menu): (Res<Input>, Res<Menu>),
     mut game: ResMut<Game>,
     mut camera: ResMut<ModelCamera>,
-    mut distance: Local<Option<f32>>,
+    mut view: ResMut<View>,
 ) {
     let notches = match scroll.unit {
         MouseScrollUnit::Line => scroll.delta.y,
         MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
     };
-    let distance = distance.get_or_insert(4.0);
     // Menu ouvert, la molette fait défiler le menu.
-    let notches = if menu.open { 0.0 } else { notches };
-    *distance = (*distance * 0.9f32.powf(notches)).clamp(1.5, 15.0);
+    if !menu.open {
+        view.scroll(notches);
+    }
+    let distance = view.distance;
 
     let player = &mut game.local;
     // Résorption de l'écart de correction.
@@ -273,20 +361,22 @@ fn follow_camera(
     player.correction *= decay;
 
     let position = shown_position(player, fixed.overstep_fraction());
-    let target = position + Vec3::Y * EYE_HEIGHT;
+    let mut target = position + Vec3::Y * EYE_HEIGHT;
     let (sin_yaw, cos_yaw) = input.yaw.sin_cos();
     let (sin_pitch, cos_pitch) = input.pitch.sin_cos();
     let look = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
     // Recul de la caméra, raccourci si un mur ou un plafond s'interpose
     // (avec la géométrie de la carte), sinon gardé au-dessus des pieds.
-    let mut reach = *distance;
+    let mut reach = distance;
     if let Some(world) = &player.world
-        && let Some(hit) = world.raycast(target.to_array(), (-look).to_array(), *distance)
+        && let Some(hit) = world.raycast(target.to_array(), (-look).to_array(), distance)
     {
         reach = (hit.distance - CAMERA_MARGIN).max(0.1);
     }
     let mut eye = target - look * reach;
-    if player.world.is_none() {
+    if view.first_person() {
+        (eye, target) = (target, target + look);
+    } else if player.world.is_none() {
         eye.y = eye.y.max(position.y + 0.2);
     }
     let next = ModelCamera {
@@ -303,3 +393,25 @@ fn follow_camera(
 
 /// Distance gardée entre la caméra et un mur qui la raccourcit.
 const CAMERA_MARGIN: f32 = 0.2;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wheel_goes_in_and_out_of_the_first_person() {
+        let mut view = View::default();
+        view.scroll(1.0);
+        assert!(view.first_person());
+        view.scroll(-1.0);
+        assert_eq!(view.distance, NEAREST);
+        for _ in 0..100 {
+            view.scroll(-1.0);
+        }
+        assert_eq!(view.distance, FARTHEST);
+        for _ in 0..100 {
+            view.scroll(1.0);
+        }
+        assert!(view.first_person());
+    }
+}

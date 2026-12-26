@@ -271,6 +271,7 @@ fn bouchon_moves_the_player_like_the_client_predicts() {
                     id,
                     acknowledged,
                     state,
+                    ..
                 })) if wanted(acknowledged) => break (id, state),
                 Ok(NetEvent::Ended { error }) => panic!("session terminée : {error:?}"),
                 _ => {}
@@ -289,6 +290,7 @@ fn bouchon_moves_the_player_like_the_client_predicts() {
             buttons: u8::from(sequence == 30),
             yaw: 0.7,
             pitch: 0.0,
+            seen: 0,
         })
         .collect();
     for command in &commands {

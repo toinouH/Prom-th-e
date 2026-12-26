@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! `promethee-server` : serveur de partie de Prométhée (protocole natif v0).
+//! `promethee-server` : serveur de partie de Prométhée (protocole natif).
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use promethee_server::{Config, Event, Server};
 
 const USAGE: &str = "\
-promethee-server : serveur de Prométhée (protocole natif v0, UDP)
+promethee-server : serveur de Prométhée (protocole natif, UDP)
 
 Usage : promethee-server [options]
 
@@ -20,11 +20,15 @@ Usage : promethee-server [options]
   --collision <fichier>    géométrie de collision (collision.bin) ; sans carte : sol plat
   --tick-hz <hz>           pas de simulation (défaut 62,5)
   --max-players <n>        joueurs au plus (défaut 16)
+  --bots <n>               robots d'entraînement (défaut 6, au plus 64)
 
 Aucune donnée d'Overwatch n'est lue : la carte vient de l'export de celui qui héberge.";
 
 fn parse() -> Result<Option<Config>, String> {
-    let mut config = Config::default();
+    let mut config = Config {
+        bots: 6,
+        ..Config::default()
+    };
     let mut resources: Option<std::path::PathBuf> = None;
     let mut collision: Option<String> = None;
     let mut args = std::env::args().skip(1);
@@ -58,6 +62,11 @@ fn parse() -> Result<Option<Config>, String> {
                 config.max_players = value("--max-players")?
                     .parse()
                     .map_err(|e| format!("--max-players : {e}"))?;
+            }
+            "--bots" => {
+                config.bots = value("--bots")?
+                    .parse()
+                    .map_err(|e| format!("--bots : {e}"))?;
             }
             other => return Err(format!("option inconnue : {other}")),
         }

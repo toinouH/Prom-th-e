@@ -13,7 +13,9 @@
 //! verticale : il se pose sur les sols, monte les marches, glisse le long
 //! des murs et se cogne aux plafonds.
 
+pub mod arena;
 pub mod collision;
+pub mod combat;
 
 /// Vitesse de déplacement au sol, en m/s (celle de la plupart des héros).
 pub const MOVE_SPEED: f32 = 5.5;
@@ -67,11 +69,15 @@ pub struct Command {
     /// Orientation de la vue au moment de la commande, en radians.
     pub yaw: f32,
     pub pitch: f32,
+    /// Instant du serveur affiché au joueur, en ticks × 256
+    /// ([`arena::SEEN_UNIT`]) : un tir est jugé selon ce qu'il voyait. 0 :
+    /// inconnu.
+    pub seen: u32,
 }
 
 impl Command {
     /// Taille d'une commande dans le format binaire.
-    pub const SIZE: usize = 15;
+    pub const SIZE: usize = 19;
 
     pub fn to_bytes(&self) -> [u8; Self::SIZE] {
         let mut bytes = [0; Self::SIZE];
@@ -81,6 +87,7 @@ impl Command {
         bytes[6] = self.buttons;
         bytes[7..11].copy_from_slice(&self.yaw.to_le_bytes());
         bytes[11..15].copy_from_slice(&self.pitch.to_le_bytes());
+        bytes[15..19].copy_from_slice(&self.seen.to_le_bytes());
         bytes
     }
 
@@ -94,6 +101,7 @@ impl Command {
             buttons: bytes[6],
             yaw: f32_at(7),
             pitch: f32_at(11),
+            seen: u32::from_le_bytes(bytes[15..19].try_into().expect("4")),
         };
         (command.yaw.is_finite() && command.pitch.is_finite()).then_some(command)
     }
@@ -483,6 +491,7 @@ mod tests {
                 buttons: if i % 50 == 0 { JUMP } else { 0 },
                 yaw: i as f32 * 0.01,
                 pitch: 0.2,
+                seen: 0,
             })
             .collect();
         let start = PlayerState::at([1.0, 0.0, -2.0]);
@@ -734,6 +743,7 @@ mod tests {
                 buttons: if i % 60 == 0 { JUMP } else { 0 },
                 yaw: i as f32 * 0.02,
                 pitch: 0.0,
+                seen: 0,
             })
             .collect();
         let start = PlayerState::at([0.0, 0.0, 0.0]);
@@ -752,6 +762,7 @@ mod tests {
             buttons: JUMP,
             yaw: -1.5,
             pitch: 0.25,
+            seen: 70_000,
         };
         assert_eq!(Command::from_bytes(&original.to_bytes()), Some(original));
         let mut broken = original.to_bytes();

@@ -22,6 +22,10 @@ pub struct RemoteEntity {
     pub appearance: Appearance,
     /// États reçus, par tick croissant.
     pub history: VecDeque<(u32, EntityState)>,
+    /// Points de vie et leur maximum, si l'entité peut être touchée.
+    pub health: Option<(u16, u16)>,
+    /// Instant local (s) où elle est tombée, tant qu'elle est à terre.
+    pub fell: Option<f64>,
 }
 
 impl RemoteEntity {
@@ -117,6 +121,8 @@ mod tests {
                 skin: None,
             },
             history: VecDeque::new(),
+            health: None,
+            fell: None,
         };
         for tick in [3, 1, 2, 2, 5] {
             entity.record(tick, at(tick as f32, 0.0));
