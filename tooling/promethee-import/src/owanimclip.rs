@@ -109,12 +109,12 @@ fn read_bone(r: &mut Reader<'_>, frames: usize) -> ReadResult<BoneTracks> {
     Ok(bone)
 }
 
-fn keys<T>(
-    r: &mut Reader<'_>,
+fn keys<'a, T>(
+    r: &mut Reader<'a>,
     count: usize,
     components: usize,
     frames: usize,
-    value: impl Fn(&mut Reader<'_>) -> ReadResult<T>,
+    value: impl Fn(&mut Reader<'a>) -> ReadResult<T>,
 ) -> ReadResult<Vec<(u32, T)>> {
     r.ensure(count, 4 + 4 * components, "clés")?;
     let mut keys = Vec::with_capacity(count);
