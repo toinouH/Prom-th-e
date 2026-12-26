@@ -654,7 +654,7 @@ fn build_scene(
             if let (Some(weapon), Some(combat)) = (posed.weapon, combat) {
                 instances.push(combat.rifle(transform * weapon));
             }
-            instance.pose = Some(Arc::new(posed.pose));
+            instance.pose = Some(posed.pose);
         }
         instances.push(instance);
     };

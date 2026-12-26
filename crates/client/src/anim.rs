@@ -8,6 +8,7 @@
 //! glissent pas, quelle que soit l'allure ou la direction.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use client_assets::rig::{ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
@@ -20,7 +21,7 @@ const LEG_LENGTH: f32 = 0.9;
 const JUMP_CUT: f32 = 40.0;
 
 /// Ce que fait un personnage à cette image.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
     pub position: Vec3,
     pub yaw: f32,
@@ -34,8 +35,12 @@ pub struct Motion {
     pub kick: f32,
 }
 
+/// Sans rien de neuf, la pose est refaite à cet intervalle, en secondes (elle
+/// finit de se stabiliser).
+const REFRESH: f64 = 1.0 / 30.0;
+
 /// Allure d'un personnage, suivie d'une image à l'autre.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Animator {
     last: Option<(Vec3, f64)>,
     /// Vitesse lissée dans le repère du personnage (x : gauche, z : avant).
@@ -45,18 +50,34 @@ pub struct Animator {
     /// Passage en l'air et à la course, de 0 à 1.
     air: f32,
     run: f32,
+    /// Dernière pose, et ce dont elle vient.
+    shown: Option<(Motion, Posed)>,
 }
 
 /// Une pose, et la place de l'arme (repère du personnage) s'il en tient une.
 #[derive(Clone, Debug)]
 pub struct Posed {
-    pub pose: Pose,
+    pub pose: Arc<Pose>,
     pub weapon: Option<Mat4>,
 }
 
 impl Animator {
-    /// Avance jusqu'à `now` et calcule la pose.
+    /// Avance jusqu'à `now` et calcule la pose. Les autres personnages ne
+    /// bougent pas à chaque image quand elles sont rapides : leur pose, et
+    /// donc leur ombre, ne sont alors pas refaites.
     pub fn update(&mut self, rig: &Rig, motion: &Motion, now: f64) -> Posed {
+        if let (Some((from, posed)), Some((_, at))) = (&self.shown, self.last)
+            && from == motion
+            && now - at < REFRESH
+        {
+            return posed.clone();
+        }
+        let posed = self.advance(rig, motion, now);
+        self.shown = Some((*motion, posed.clone()));
+        posed
+    }
+
+    fn advance(&mut self, rig: &Rig, motion: &Motion, now: f64) -> Posed {
         let size = rig.leg_length() / LEG_LENGTH;
         let (from, at) = self
             .last
@@ -126,7 +147,7 @@ impl Animator {
             None
         };
         Posed {
-            pose: skeleton.pose(),
+            pose: Arc::new(skeleton.pose()),
             weapon,
         }
     }
