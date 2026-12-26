@@ -513,6 +513,9 @@ impl GpuLamps {
     }
 }
 
+/// Limites des bandes d'éloignement pour l'ordre de dessin, en mètres.
+const BANDS: [f32; 5] = [0.0, 4.0, 12.0, 30.0, 80.0];
+
 /// Vrai si les deux options citent le même objet, ou sont vides.
 fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
     match (a, b) {
@@ -1741,13 +1744,31 @@ fn upload_scene(
     );
     let visible = |entry: &Entry| frustum.sees(entry.center, entry.radius);
 
-    // Lots opaques et superposés : carte et mobiles, par (passe, tableau,
-    // maillage, partie) pour changer de tableau aussi rarement que possible.
-    let mut keys: Vec<(GroupKey, u8)> = fixed
+    // Lots opaques et superposés : carte et mobiles, par (passe, éloignement,
+    // tableau, maillage, partie). Le plus proche d'abord : ce qu'il cache n'est
+    // pas éclairé pour rien. L'éloignement est compté par bandes, pour changer
+    // de tableau aussi rarement que possible dans chacune.
+    let band = |key: &GroupKey, entries: &[Entry]| {
+        if key.0 > 0 {
+            return 0;
+        }
+        let nearest = entries
+            .iter()
+            .filter(|e| visible(e))
+            .map(|e| e.center.distance(camera.eye) - e.radius)
+            .fold(f32::INFINITY, f32::min);
+        BANDS.iter().filter(|limit| nearest > **limit).count()
+    };
+    let mut keys: Vec<(u32, usize, GroupKey, u8)> = fixed
         .batches
-        .keys()
-        .map(|k| (*k, 0))
-        .chain(mobile.batches.keys().map(|k| (*k, 1)))
+        .iter()
+        .map(|(k, e)| (u32::from(k.0 > 0), band(k, e), *k, 0))
+        .chain(
+            mobile
+                .batches
+                .iter()
+                .map(|(k, e)| (u32::from(k.0 > 0), band(k, e), *k, 1)),
+        )
         .collect();
     keys.sort_unstable();
     let mut batches = Vec::with_capacity(keys.len());
@@ -1776,7 +1797,7 @@ fn upload_scene(
                 });
             }
         };
-    for (key, source) in keys {
+    for (_, _, key, source) in keys {
         let entries = if source == 0 {
             &fixed.batches[&key]
         } else {
