@@ -104,7 +104,11 @@ promethee --connect 127.0.0.1 --map practice-range --hero soldier-76
 
 ### Mouvements des personnages
 
-Marche, course, saut, visée : tout est calculé par [`anim.rs`](crates/client/src/anim.rs), sans aucun fichier d'animation. Le squelette du modèle est réduit à 15 segments reconnus par leur géométrie ([`rig.rs`](crates/client-assets/src/rig.rs)), donc le même code anime n'importe quel humanoïde importé ; un modèle non reconnu garde sa pose de référence. Les pieds et les mains sont placés, les membres s'y plient, et un pied posé ne glisse pas. La carte graphique déforme le maillage ([`pose.slang`](crates/client-shaders/shaders/modules/pose.slang)), pour 20 personnages au plus à la fois. Pas de mouvement avec `--captures` ni `--orbit`.
+Un héros importé avec ses animations les joue sur son squelette complet : arrêt, course dans huit directions, sprint, en l'air, mêlés selon la vitesse ([`anim.rs`](crates/client/src/anim.rs), [`skeleton.rs`](crates/client-assets/src/skeleton.rs)). Elles viennent de l'installation du joueur, comme les modèles : extraire le héros avec DataTool **sans** `--skip-animations`, puis l'importer ; [`animations.toml`](tooling/promethee-import/data/animations.toml) dit quel fichier est la course, le sprint… (`promethee-import --clips` aide à les reconnaître).
+
+Sans animations, les mouvements sont calculés, sur un squelette réduit à 15 segments reconnus par leur géométrie ([`rig.rs`](crates/client-assets/src/rig.rs)) : cela marche avec n'importe quel humanoïde, et un pied posé ne glisse pas. Un modèle non reconnu garde sa pose de référence.
+
+La carte graphique déforme le maillage ([`pose.slang`](crates/client-shaders/shaders/modules/pose.slang)) : jusqu'à 1 024 os par personnage, et autant de personnages que nécessaire. Pas de mouvement avec `--captures` ni `--orbit`.
 
 ### Tir et robots d'entraînement
 

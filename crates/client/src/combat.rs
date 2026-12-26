@@ -620,7 +620,7 @@ impl Shape {
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let corner = center + (normal + u * a + v * b) * half;
                     self.mesh.vertices.push(Vertex {
-                        uv1: rig::pack([(self.segment as u8, 1.0)]),
+                        uv1: rig::pack([(self.segment as u16, 1.0)]),
                         ..vertex(corner, normal, color, 1.0)
                     });
                 }

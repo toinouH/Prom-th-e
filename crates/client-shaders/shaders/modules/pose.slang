@@ -17,13 +17,18 @@ public struct PoseWeights
 // `packed` : rangé par `rig::pack` ; `slot` : numéro du personnage.
 public PoseWeights poseWeights(float2 packed, float slot)
 {
-    int matrices = int(packed.x + 0.5);
-    int weights = int(packed.y + 0.5);
+    // Entiers exacts, transmis sans interpolation : pas d'arrondi à ajouter
+    // (au-delà de 2^23, ajouter 0,5 changerait la valeur).
+    int matrices = int(packed.x);
+    int weights = int(packed.y);
     PoseWeights result;
-    result.columns = int3(matrices % 256, (matrices / 256) % 256, matrices / 65536) * 3;
+    result.columns = int3(
+        matrices % 1024,
+        (matrices / 1024) % 1024,
+        matrices / 1048576 + (weights / 65536) * 16) * 3;
     result.row = int(slot + 0.5);
     float first = float(weights % 256) / 255.0;
-    float second = float(weights / 256) / 255.0;
+    float second = float((weights / 256) % 256) / 255.0;
     result.weights = float3(first, second, 1.0 - first - second);
     return result;
 }

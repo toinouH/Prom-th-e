@@ -130,11 +130,6 @@ pub struct PartMaterial {
 /// repère du modèle.
 pub type Pose = [Mat4];
 
-/// Personnages animés au plus dans une image ; les suivants gardent leur
-/// pose de référence.
-pub const MAX_POSES: usize = 32;
-/// Matrices au plus par personnage (un sommet les désigne sur 8 bits).
-const MAX_MATRICES: usize = 256;
 /// Texels par matrice : trois lignes de quatre flottants.
 const POSE_TEXELS: usize = 3;
 
@@ -989,23 +984,9 @@ fn init_model_pipeline(
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let poses = device.create_texture(&TextureDescriptor {
-        label: Some("model_poses"),
-        size: Extent3d {
-            width: (MAX_MATRICES * POSE_TEXELS) as u32,
-            height: MAX_POSES as u32,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba32Float,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let poses_view = poses.create_view(&TextureViewDescriptor::default());
+    let poses = pose_texture(&device, [1, 1]);
     commands.insert_resource(ModelPipeline {
-        poses: (poses, poses_view),
+        poses,
         pose_bytes: Vec::new(),
         layout,
         textures_layout,
@@ -1485,6 +1466,8 @@ type GroupKey = (u8, usize, usize, (usize, usize), usize, usize);
 struct Groups {
     /// Poses des personnages animés, prêtes à envoyer.
     poses: Vec<Arc<Pose>>,
+    /// Poses, et texels par pose, au plus.
+    pose_limit: usize,
     batches: BTreeMap<GroupKey, Vec<Entry>>,
     /// Une entrée par instance translucide : triées à chaque image.
     translucent: Vec<(GroupKey, Entry)>,
@@ -1584,8 +1567,8 @@ fn group(
             .pose
             .as_ref()
             .filter(|_| instance.mesh.rig.is_some())
-            && groups.poses.len() < MAX_POSES
-            && pose.len() <= MAX_MATRICES
+            .filter(|pose| pose.len() * POSE_TEXELS <= groups.pose_limit)
+            .filter(|_| groups.poses.len() < groups.pose_limit)
         {
             groups.poses.push(pose.clone());
             record[3] = groups.poses.len() as f32;
@@ -1828,9 +1811,14 @@ fn upload_scene(
         });
         pipeline.stats.rebuilds += 1;
     }
-    let mut mobile = Groups::default();
+    // Ce que la texture des poses peut contenir sur cette carte graphique :
+    // au moins 2 048 personnages, de 682 os. Au-delà, pose de référence.
+    let mut mobile = Groups {
+        pose_limit: device.limits().max_texture_dimension_2d as usize,
+        ..Groups::default()
+    };
     group(&scene.instances, arrays, opacity, &mut mobile);
-    upload_poses(queue, pipeline, &mobile.poses);
+    upload_poses(device, queue, pipeline, &mobile.poses);
     let fixed = &pipeline.fixed.as_ref().expect("lots de la carte").groups;
 
     // Ce que la caméra peut voir.
@@ -2046,8 +2034,37 @@ fn upload_scene(
     stats.longest = stats.longest.max(elapsed);
 }
 
+/// Texture des poses : trois texels par matrice, une ligne par personnage.
+fn pose_texture(
+    device: &RenderDevice,
+    [width, height]: [u32; 2],
+) -> (bevy::render::render_resource::Texture, TextureView) {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("model_poses"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba32Float,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&TextureViewDescriptor::default());
+    (texture, view)
+}
+
 /// Écrit les poses dans leur texture, en un seul envoi, si elles ont changé.
-fn upload_poses(queue: &RenderQueue, pipeline: &mut ModelPipeline, poses: &[Arc<Pose>]) {
+/// La texture grandit avec le nombre de personnages et d'os.
+fn upload_poses(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    pipeline: &mut ModelPipeline,
+    poses: &[Arc<Pose>],
+) {
     let width = poses.iter().map(|pose| pose.len()).max().unwrap_or(0) * POSE_TEXELS;
     let mut bytes = Vec::with_capacity(poses.len() * width * 16);
     for (row, pose) in poses.iter().enumerate() {
@@ -2059,6 +2076,20 @@ fn upload_poses(queue: &RenderQueue, pipeline: &mut ModelPipeline, poses: &[Arc<
     }
     if bytes.is_empty() || bytes == pipeline.pose_bytes {
         return;
+    }
+    let limit = device.limits().max_texture_dimension_2d;
+    let size = pipeline.poses.0.size();
+    let (columns, rows) = (width as u32, poses.len() as u32);
+    if size.width < columns || size.height < rows {
+        let grown = |now: u32, needed: u32| now.max(needed.next_power_of_two()).min(limit);
+        let size = [grown(size.width, columns), grown(size.height, rows)];
+        pipeline.poses = pose_texture(device, size);
+        // Les groupes qui la lisent sont à refaire.
+        pipeline.frame_stale = true;
+        pipeline.shadow_bind_groups.clear();
+        for zone in &mut pipeline.shadow_zones {
+            *zone.mobile_stale.get_mut() = true;
+        }
     }
     queue.write_texture(
         pipeline.poses.0.as_image_copy(),

@@ -347,15 +347,15 @@ fn bevy_pass_bends_posed_characters() {
     });
     for vertex in &mut mesh.vertices {
         vertex.uv1 = if vertex.position[1] > 0.0 {
-            pack([(2, 0.5), (200, 0.5)])
+            pack([(2, 0.5), (600, 0.5)])
         } else {
             pack([(0, 1.0)])
         };
     }
     let mesh = Arc::new(mesh);
-    let raised: [&[usize]; 3] = [&[], &[2], &[2, 200]];
+    let raised: [&[usize]; 3] = [&[], &[2], &[2, 600]];
     let instances = raised.iter().enumerate().map(|(i, raised)| {
-        let mut pose = [Mat4::IDENTITY; 201];
+        let mut pose = [Mat4::IDENTITY; 601];
         for segment in *raised {
             pose[*segment] = Mat4::from_translation(Vec3::Y);
         }
@@ -365,8 +365,14 @@ fn bevy_pass_bends_posed_characters() {
             ..ModelInstance::new(mesh.clone(), place)
         }
     });
+    // Bien plus de personnages que ces trois-là, derrière la caméra : la
+    // texture des poses grandit, et chacun garde la sienne.
+    let crowd = (0..70).map(|_| ModelInstance {
+        pose: Some(Arc::from([Mat4::from_translation(Vec3::Y * 9.0); 601])),
+        ..ModelInstance::new(mesh.clone(), Mat4::from_translation(Vec3::Z * 50.0))
+    });
     let scene = ModelScene {
-        instances: instances.collect(),
+        instances: crowd.chain(instances).collect(),
         ..ModelScene::default()
     };
     let camera = ModelCamera {

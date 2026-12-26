@@ -163,12 +163,16 @@ impl Rig {
     }
 }
 
-/// Matrices d'un sommet et leurs poids, dans deux flottants (entiers exacts) :
-/// `m0 + 256 m1 + 65536 m2`, et `p0 + 256 p1` en 255es ; le troisième poids
-/// est le reste. Une matrice est un segment, ou un os du squelette complet
+/// Matrices au plus par personnage : un sommet les désigne sur 10 bits.
+pub const MAX_MATRICES: usize = 1024;
+
+/// Matrices d'un sommet et leurs poids, dans deux flottants (entiers exacts
+/// sur 24 bits) : `m0 + 1024 m1 + 2^20 (m2 % 16)`, et
+/// `p0 + 256 p1 + 65536 (m2 / 16)`, poids en 255es ; le troisième poids est le
+/// reste. Une matrice est un segment, ou un os du squelette complet
 /// ([`crate::skeleton`]). Lu par `modules/pose.slang`.
-pub fn pack(influences: impl IntoIterator<Item = (u8, f32)>) -> [f32; 2] {
-    let mut sums: Vec<(u8, f32)> = Vec::with_capacity(4);
+pub fn pack(influences: impl IntoIterator<Item = (u16, f32)>) -> [f32; 2] {
+    let mut sums: Vec<(u16, f32)> = Vec::with_capacity(4);
     for (matrix, weight) in influences {
         if weight > 0.0 {
             match sums.iter_mut().find(|(known, _)| *known == matrix) {
@@ -183,10 +187,13 @@ pub fn pack(influences: impl IntoIterator<Item = (u8, f32)>) -> [f32; 2] {
     if total <= 0.0 {
         return [0.0, 255.0];
     }
-    let [a, b, c] = [0, 1, 2].map(|k| u32::from(sums[k].0));
-    let first = (sums[0].1 / total * 255.0).round();
-    let second = (sums[1].1 / total * 255.0).round().min(255.0 - first);
-    [(a + 256 * b + 65536 * c) as f32, first + 256.0 * second]
+    let [a, b, c] = [0, 1, 2].map(|k| u32::from(sums[k].0) % MAX_MATRICES as u32);
+    let first = (sums[0].1 / total * 255.0).round() as u32;
+    let second = ((sums[1].1 / total * 255.0).round() as u32).min(255 - first);
+    [
+        (a + (b << 10) + ((c % 16) << 20)) as f32,
+        (first + (second << 8) + ((c / 16) << 16)) as f32,
+    ]
 }
 
 #[cfg(test)]
@@ -252,17 +259,18 @@ mod tests {
 
     #[test]
     fn weights_are_packed_exactly() {
-        assert_eq!(pack([(4, 1.0)])[1], 255.0);
-        assert_eq!(pack([(4, 1.0)])[0] as u32 % 256, 4);
-        assert_eq!(
-            pack([(255, 0.4), (254, 0.35), (253, 0.25)])[0],
-            16_645_887.0
-        );
-        let [segments, weights] = pack([(1, 0.25), (9, 0.5), (1, 0.05), (0, 0.2)]);
-        let (segments, weights) = (segments as u32, weights as u32);
-        let parts = [segments % 256, segments / 256 % 256, segments / 65536];
-        assert_eq!(parts, [9, 1, 0]);
-        assert_eq!((weights % 256, weights / 256), (128, 77));
+        // Comme le shader.
+        let unpack = |[x, y]: [f32; 2]| {
+            let (x, y) = (x as u32, y as u32);
+            let matrices = [x % 1024, x / 1024 % 1024, x / 1_048_576 + y / 65536 * 16];
+            (matrices, [y % 256, y / 256 % 256])
+        };
+        assert_eq!(unpack(pack([(4, 1.0)])), ([4, 0, 0], [255, 0]));
+        let packed = pack([(1, 0.25), (9, 0.5), (1, 0.05), (0, 0.2)]);
+        assert_eq!(unpack(packed), ([9, 1, 0], [128, 77]));
+        // Derniers os possibles, poids presque égaux : toujours exact.
+        let packed = pack([(1023, 0.34), (1022, 0.33), (1021, 0.33)]);
+        assert_eq!(unpack(packed), ([1023, 1022, 1021], [87, 84]));
         assert_eq!(pack([]), [0.0, 255.0]);
     }
 }

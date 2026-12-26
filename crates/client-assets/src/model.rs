@@ -164,20 +164,20 @@ pub fn load_glb_textured(
             })
             .collect();
         let (mut rig, segments) = Rig::find(&joints)?;
-        // Au-delà de 256 os, un sommet ne peut pas désigner le sien.
-        let whole = u8::try_from(joints.len().saturating_sub(1))
-            .ok()
-            .and_then(|_| skeleton(document, blob, &globals, &nodes, &joints, &segments));
-        let segments = match whole {
+        // Au-delà, un sommet ne pourrait pas désigner son os.
+        let whole = (joints.len() <= rig::MAX_MATRICES)
+            .then(|| skeleton(document, blob, &globals, &nodes, &joints, &segments))
+            .flatten();
+        let matrices: Vec<u16> = match whole {
             Some(skeleton) => {
                 rig.skeleton = Some(skeleton);
-                (0..=u8::MAX).take(joints.len()).collect()
+                (0..).take(joints.len()).collect()
             }
-            None => segments,
+            None => segments.into_iter().map(u16::from).collect(),
         };
         mesh.rig = Some(rig);
-        let segments: std::collections::HashMap<usize, u8> =
-            nodes.into_iter().zip(segments).collect();
+        let segments: std::collections::HashMap<usize, u16> =
+            nodes.into_iter().zip(matrices).collect();
         Some(segments)
     });
 
@@ -215,7 +215,7 @@ pub fn load_glb_textured(
                 0,
             )?;
             if let Some(segments) = &rigged {
-                let of_joint: Vec<u8> = node.skin().map_or_else(Vec::new, |skin| {
+                let of_joint: Vec<u16> = node.skin().map_or_else(Vec::new, |skin| {
                     let segment = |joint: gltf::Node<'_>| segments.get(&joint.index()).copied();
                     skin.joints().map(|j| segment(j).unwrap_or(0)).collect()
                 });
@@ -968,7 +968,7 @@ fn bind(
     vertices: &mut [Vertex],
     primitive: &gltf::Primitive<'_>,
     blob: Option<&[u8]>,
-    of_joint: &[u8],
+    of_joint: &[u16],
 ) {
     let reader = primitive.reader(|buffer| buffer_data(buffer, blob));
     let joints = reader.read_joints(0).map(|j| j.into_u16().collect());
