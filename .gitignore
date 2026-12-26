@@ -3,3 +3,15 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Contenu du jeu importé par chaque joueur : jamais dans le dépôt.
+**/resources/heroes/
+**/resources/maps/
+*.owmdl
+*.owmat
+*.owmap
+*.owentity
+*.owanimclip
+/assets/**/*.dds
+weapon.glb
+arms.glb
