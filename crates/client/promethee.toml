@@ -47,8 +47,8 @@ sky_ambient = false
 
 # Ombres des lampes de la carte : elles n'éclairent plus à travers les murs.
 # Calculées pour la carte au premier usage, en arrière-plan. Les objets mobiles
-# n'en projettent pas. Touche L. En essai : coupées par défaut.
-lamp_shadows = false
+# n'en projettent pas. Touche L.
+lamp_shadows = true
 
 # Reflets des surfaces brillantes et métalliques, si la carte importée en a les
 # textures : "off", "simple" (soleil, ciel et sol) ou "medium" (+ les lumières

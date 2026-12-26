@@ -183,7 +183,7 @@ impl Default for Graphics {
             ambient_occlusion: true,
             relief: true,
             sky_ambient: false,
-            lamp_shadows: false,
+            lamp_shadows: true,
             reflections: ReflectionSetting::Off,
             lighting: LightingSetting::Medium,
             shadows: ShadowSetting::Medium,

@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use bevy::prelude::*;
 use client_render::lamps::SIDE;
-use client_render::{LampFrame, LampMaps, LampShadows, Lighting, MapLight};
+use client_render::{LampFrame, LampMaps, LampShadows, Lighting, LightingLevel, MapLight};
 use half::f16;
 use promethee_sim::collision::CollisionMesh;
 
@@ -41,6 +41,12 @@ const TEXELS: usize = SIDE * SIDE;
 #[derive(Resource)]
 pub struct Baking(Arc<Mutex<Option<LampMaps>>>);
 
+/// Vrai si l'éclairage se sert des ombres des lampes (aucune lampe au niveau
+/// bas : rien à calculer sur une petite machine).
+pub fn wanted(lighting: &Lighting) -> bool {
+    lighting.lamp_shadows && lighting.level > LightingLevel::Low
+}
+
 pub fn start(
     mut commands: Commands,
     lighting: Res<Lighting>,
@@ -48,7 +54,7 @@ pub fn start(
     map: Option<Res<MapScene>>,
     baking: Option<Res<Baking>>,
 ) {
-    let (true, Some(world), Some(map), None) = (lighting.lamp_shadows, world, map, baking) else {
+    let (true, Some(world), Some(map), None) = (wanted(&lighting), world, map, baking) else {
         return;
     };
     let result = Arc::new(Mutex::new(None));

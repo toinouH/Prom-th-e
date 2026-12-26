@@ -93,7 +93,7 @@ impl Row {
             Self::Reflections => "Reflets",
             Self::Occlusion => "Occlusion ambiante",
             Self::SkyAmbient => "Ombre des toits (essai)",
-            Self::LampShadows => "Ombres des lampes (essai)",
+            Self::LampShadows => "Ombres des lampes",
             Self::MaxFps => "Images par seconde",
             Self::Vsync => "Synchronisation verticale",
             Self::Backend => "Moteur (au redémarrage)",

@@ -58,7 +58,7 @@ impl Baked<'_> {
     pub fn missing(&self, lighting: &Lighting) -> bool {
         self.world.is_some()
             && (lighting.sky && self.probes.grid.is_none()
-                || lighting.lamp_shadows && self.lamps.maps.is_none())
+                || lamps::wanted(lighting) && self.lamps.maps.is_none())
     }
 }
 

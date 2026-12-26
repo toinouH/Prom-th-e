@@ -14,6 +14,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[view]]
 name = "pilier-ombres"
@@ -35,6 +36,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[view]]
 name = "mur-ombres"
@@ -56,6 +58,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[view]]
 name = "ensemble-ombres"
@@ -77,6 +80,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[view]]
 name = "plot-ombres"
@@ -98,6 +102,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[view]]
 name = "pad-ombres"
@@ -120,6 +125,7 @@ shadows = "high"
 reflections = "off"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[path]]
 name = "moyenne-mat-ombres"
@@ -143,6 +149,7 @@ shadows = "high"
 reflections = "off"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[path]]
 name = "ultra-mat-ombres"
@@ -166,6 +173,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[path]]
 name = "ultra-reflets-ombres"
@@ -189,6 +197,7 @@ shadows = "high"
 reflections = "medium"
 relief = true
 ambient_occlusion = true
+lamp_shadows = false
 
 [[path]]
 name = "haute-reflets-ombres"
