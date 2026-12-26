@@ -156,6 +156,8 @@ pub struct Graphics {
     pub relief: bool,
     /// Ambiance selon la part de ciel visible.
     pub sky_ambient: bool,
+    /// Lampes de la carte cachées par la géométrie.
+    pub lamp_shadows: bool,
     /// Reflets des surfaces brillantes et métalliques.
     pub reflections: ReflectionSetting,
     /// Niveau d'éclairage.
@@ -181,6 +183,7 @@ impl Default for Graphics {
             ambient_occlusion: true,
             relief: true,
             sky_ambient: false,
+            lamp_shadows: false,
             reflections: ReflectionSetting::Off,
             lighting: LightingSetting::Medium,
             shadows: ShadowSetting::Medium,
@@ -322,6 +325,7 @@ impl Graphics {
             occlusion: self.ambient_occlusion,
             relief: self.relief,
             sky: self.sky_ambient,
+            lamp_shadows: self.lamp_shadows,
             reflections: self.reflections.into(),
             level: self.lighting.into(),
             light_scale: if self.light_scale.is_finite() {

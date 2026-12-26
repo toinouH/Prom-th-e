@@ -24,6 +24,7 @@ bevy = { workspace = true, features = [
 client-shaders = { workspace = true }
 client-assets = { workspace = true }
 glam = { workspace = true }
+half = { workspace = true }
 thiserror = { workspace = true }
 # Même version que Bevy : pour le type RenderPass, qu'il ne réexporte pas.
 wgpu = { workspace = true }

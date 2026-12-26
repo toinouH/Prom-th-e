@@ -41,6 +41,7 @@ use client_assets::texture::TextureData;
 use client_shaders::{MODEL, SHADOW, Stage, model, shadow};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
 
+use crate::lamps::{self, LampMaps, LampShadows};
 use crate::lighting::{self, Lighting, MapLight, Reflections};
 use crate::resolution::{self, Reduced, Resolution};
 use crate::sky::{SkyGrid, SkyProbes};
@@ -281,11 +282,13 @@ pub(crate) fn build(
         .init_resource::<Lighting>()
         .init_resource::<Resolution>()
         .init_resource::<SkyProbes>()
+        .init_resource::<LampShadows>()
         .add_systems(PostUpdate, resolution::apply_antialiasing)
         .add_plugins((
             ExtractResourcePlugin::<Lighting>::default(),
             ExtractResourcePlugin::<Resolution>::default(),
             ExtractResourcePlugin::<SkyProbes>::default(),
+            ExtractResourcePlugin::<LampShadows>::default(),
             ExtractResourcePlugin::<ModelScene>::default(),
             ExtractResourcePlugin::<ModelCamera>::default(),
             ExtractResourcePlugin::<DecalLift>::default(),
@@ -349,6 +352,10 @@ struct ModelPipeline {
     light_grid: Option<GpuLightGrid>,
     /// Sondes de ciel (ou une seule, ignorée, tant qu'il n'y en a pas).
     sky: GpuSky,
+    /// Cartes d'ombre des lampes (une vide tant qu'il n'y en a pas).
+    lamps: GpuLamps,
+    /// Celles reçues, gardées même si [`GpuLamps`] les a refusées.
+    lamps_source: Option<Arc<LampMaps>>,
     /// Carte d'ombre du soleil (ou une carte vide d'un texel sans ombre).
     shadow: ShadowTarget,
     /// Ombre de la carte gardée à part de celle des mobiles : demande de
@@ -399,10 +406,13 @@ struct Projections {
     layers: Vec<Option<u32>>,
 }
 
+/// Adresse du vecteur de lumières, échelle (bits), niveau et adresse des
+/// cartes d'ombre des lampes (0 : aucune).
+type GridKey = (usize, u32, lighting::LightingLevel, usize);
+
 /// Grille des lumières dans sa texture, et ce qui l'a produite.
 struct GpuLightGrid {
-    /// Adresse du vecteur de lumières, échelle (bits) et niveau.
-    key: (usize, u32, lighting::LightingLevel),
+    key: GridKey,
     grid: lighting::LightGrid,
     view: TextureView,
 }
@@ -448,6 +458,66 @@ impl GpuSky {
             grid,
             view: texture.create_view(&TextureViewDescriptor::default()),
         }
+    }
+}
+
+/// Cartes d'ombre des lampes dans leur texture.
+struct GpuLamps {
+    maps: Option<Arc<LampMaps>>,
+    rows: usize,
+    view: TextureView,
+}
+
+impl GpuLamps {
+    fn new(device: &RenderDevice, queue: &RenderQueue, maps: Option<Arc<LampMaps>>) -> Self {
+        // Trop de lampes pour une texture : pas d'ombre plutôt qu'une erreur.
+        let limit = device.limits().max_texture_dimension_2d as usize / lamps::SIDE;
+        let maps = maps.filter(|maps| maps.len().div_ceil(lamps::COLUMNS) <= limit);
+        let (bytes, width, rows) = match &maps {
+            Some(maps) => {
+                let (bytes, rows) = maps.atlas();
+                (bytes, lamps::COLUMNS * lamps::SIDE, rows)
+            }
+            None => (vec![0; 2 * lamps::SIDE], 1, 1),
+        };
+        let size = Extent3d {
+            width: width as u32,
+            height: (rows * lamps::SIDE) as u32,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&TextureDescriptor {
+            label: Some("model_lamp_shadows"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R16Float,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            &bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 2),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+        Self {
+            maps,
+            rows,
+            view: texture.create_view(&TextureViewDescriptor::default()),
+        }
+    }
+}
+
+/// Vrai si les deux options citent le même objet, ou sont vides.
+fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
     }
 }
 
@@ -788,6 +858,16 @@ fn init_model_pipeline(
                 },
                 count: None,
             },
+            BindGroupLayoutEntry {
+                binding: model::lamp_shadows::BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: true },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     );
     let shadow_layout = BindGroupLayoutDescriptor::new(
@@ -877,6 +957,8 @@ fn init_model_pipeline(
         projections: None,
         light_grid: None,
         sky: GpuSky::new(&device, &queue, None),
+        lamps: GpuLamps::new(&device, &queue, None),
+        lamps_source: None,
         shadow: shadow_target(&device, None, false),
         split_shadows: adapter.backend != wgpu::Backend::Gl,
         shadow_sampler: device.create_sampler(&SamplerDescriptor {
@@ -1248,12 +1330,13 @@ fn build_projections(
 fn build_light_grid(
     device: &RenderDevice,
     queue: &RenderQueue,
-    key: (usize, u32, lighting::LightingLevel),
+    key: GridKey,
     lights: &[MapLight],
     layers: &[Option<u32>],
+    shadows: Option<&LampMaps>,
     lighting: &Lighting,
 ) -> GpuLightGrid {
-    let mut grid = lighting::LightGrid::build(lights, layers, lighting);
+    let mut grid = lighting::LightGrid::build(lights, layers, shadows, lighting);
     let width = lighting::DATA_WIDTH;
     let height = grid.texels.len().div_ceil(width).max(1);
     grid.texels.resize(width * height, [0.0; 4]);
@@ -1804,7 +1887,17 @@ fn upload_scene(
         pipeline.projections = Some(build_projections(device, queue, &scene.lights));
         pipeline.frame_stale = true;
     }
-    let grid_key = (lights_key, lighting.light_scale.to_bits(), lighting.level);
+    let maps = pipeline
+        .lamps
+        .maps
+        .clone()
+        .filter(|_| lighting.lamp_shadows);
+    let grid_key = (
+        lights_key,
+        lighting.light_scale.to_bits(),
+        lighting.level,
+        maps.as_ref().map_or(0, |maps| Arc::as_ptr(maps) as usize),
+    );
     if pipeline
         .light_grid
         .as_ref()
@@ -1817,6 +1910,7 @@ fn upload_scene(
             grid_key,
             &scene.lights,
             layers,
+            maps.as_deref(),
             lighting,
         ));
         pipeline.frame_stale = true;
@@ -1865,7 +1959,7 @@ fn prepare_model(
     mut pipeline: ResMut<ModelPipeline>,
     queue: Res<RenderQueue>,
     scene: Res<ModelScene>,
-    (camera, opacity, log, pending, lighting, resolution, shader, sky): (
+    (camera, opacity, log, pending, lighting, resolution, shader, sky, lamp_shadows): (
         Res<ModelCamera>,
         Res<TranslucentOpacity>,
         Res<RenderStatsLog>,
@@ -1874,6 +1968,7 @@ fn prepare_model(
         Res<Resolution>,
         Res<ModelShader>,
         Res<SkyProbes>,
+        Res<LampShadows>,
     ),
     views: Query<(Entity, &ViewTarget, &Msaa, Option<&ModelView>)>,
 ) {
@@ -1883,12 +1978,13 @@ fn prepare_model(
         pipeline.aspect = size.width as f32 / size.height.max(1) as f32;
     }
     let aspect = pipeline.aspect;
-    let same = match (&pipeline.sky.grid, &sky.grid) {
-        (Some(old), Some(new)) => Arc::ptr_eq(old, new),
-        (old, new) => old.is_none() && new.is_none(),
-    };
-    if !same {
+    if !same_arc(&pipeline.sky.grid, &sky.grid) {
         pipeline.sky = GpuSky::new(&device, &queue, sky.grid.clone());
+        pipeline.frame_stale = true;
+    }
+    if !same_arc(&pipeline.lamps_source, &lamp_shadows.maps) {
+        pipeline.lamps = GpuLamps::new(&device, &queue, lamp_shadows.maps.clone());
+        pipeline.lamps_source = lamp_shadows.maps.clone();
         pipeline.frame_stale = true;
     }
     upload_scene(
@@ -1973,6 +2069,10 @@ fn prepare_model(
                     BindGroupEntry {
                         binding: model::sky_probes::BINDING,
                         resource: BindingResource::TextureView(&pipeline.sky.view),
+                    },
+                    BindGroupEntry {
+                        binding: model::lamp_shadows::BINDING,
+                        resource: BindingResource::TextureView(&pipeline.lamps.view),
                     },
                 ],
             ),
@@ -2229,7 +2329,7 @@ fn draw_model(
         shadowed = true;
     }
 
-    let params = frame_params(
+    let mut params = frame_params(
         &camera,
         view_projection,
         pipeline.light_grid.as_ref().map(|g| &g.grid),
@@ -2246,6 +2346,7 @@ fn draw_model(
             .map(|matrices| (matrices, pipeline.shadow.resolution)),
         lift.map_or(DecalLift::default().0, |l| l.0),
     );
+    params.settings[1] = 1.0 / pipeline.lamps.rows as f32;
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 

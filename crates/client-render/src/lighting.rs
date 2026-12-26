@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::lamps::{LampFrame, LampMaps};
 use bevy::math::{Mat4, Quat, Vec3};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -26,6 +27,10 @@ pub const DATA_WIDTH: usize = 1024;
 const MIN_CELL: f32 = 2.0;
 /// Cases par axe, au plus (la case grandit avec la carte).
 const MAX_CELLS: f32 = 96.0;
+
+/// Couches de projection au plus ; au-delà, le même nombre porte le numéro de
+/// la carte d'ombre de la lampe (`LAYER_LIMIT` de `model.slang`).
+const LAYER_LIMIT: f32 = 256.0;
 
 /// Seuil sous lequel une lumière ne compte plus : sa portée est la distance
 /// où couleur × intensité / distance² tombe à cette valeur. Choisi à l'œil.
@@ -111,7 +116,7 @@ impl MapLight {
 }
 
 /// Demi-angle accepté pour un cône (sa tangente et son cosinus servent).
-fn clamp_cone(half: f32) -> f32 {
+pub(crate) fn clamp_cone(half: f32) -> f32 {
     half.clamp(1e-3, 1.5)
 }
 
@@ -254,6 +259,8 @@ pub struct Lighting {
     pub relief: bool,
     /// Ambiance selon la part de ciel visible (voir [`crate::sky`]).
     pub sky: bool,
+    /// Lampes de la carte cachées par la géométrie (voir [`crate::lamps`]).
+    pub lamp_shadows: bool,
     pub reflections: Reflections,
     pub level: LightingLevel,
     /// Facteur appliqué à couleur × intensité des lumières de la carte
@@ -271,6 +278,7 @@ impl Default for Lighting {
             occlusion: true,
             relief: true,
             sky: false,
+            lamp_shadows: false,
             reflections: Reflections::Off,
             level: LightingLevel::default(),
             light_scale: 1.0,
@@ -310,7 +318,14 @@ pub struct LightGrid {
 
 impl LightGrid {
     /// `layers` : couche de la texture de projection de chaque lumière.
-    pub fn build(lights: &[MapLight], layers: &[Option<u32>], lighting: &Lighting) -> Self {
+    /// `shadows` : cartes d'ombre des lampes, dans le même ordre.
+    pub fn build(
+        lights: &[MapLight],
+        layers: &[Option<u32>],
+        shadows: Option<&LampMaps>,
+        lighting: &Lighting,
+    ) -> Self {
+        let shadows = shadows.filter(|maps| maps.len() == lights.len());
         let scale = lighting.light_scale.max(0.0);
         let threshold = lighting.level.threshold();
         let kept: Vec<(usize, &MapLight, f32)> = lights
@@ -345,7 +360,13 @@ impl LightGrid {
             };
             texels.extend([
                 light.position.extend(1.0 / (range * range)).to_array(),
-                [r, g, b, layer.map_or(0.0, |l| l as f32 + 1.0)],
+                [
+                    r,
+                    g,
+                    b,
+                    layer.map_or(0.0, |l| l as f32 + 1.0)
+                        + shadows.map_or(0.0, |_| (*i as f32 + 1.0) * LAYER_LIMIT),
+                ],
                 forward.to_array(),
                 up.to_array(),
             ]);
@@ -360,7 +381,8 @@ impl LightGrid {
         texels.resize(first_cell + cells, [0.0; 4]);
         // Chaque lumière ne visite que les cases de sa boîte.
         let mut lists: Vec<Vec<u16>> = vec![Vec::new(); cells];
-        for (slot, (_, light, range)) in kept.iter().enumerate() {
+        for (slot, (i, light, range)) in kept.iter().enumerate() {
+            let frame = LampFrame::new(light);
             let limit = |p: Vec3| ((p - low) / cell).floor().max(Vec3::ZERO).to_array();
             let (from, to) = (
                 limit(light.position - *range),
@@ -371,7 +393,10 @@ impl LightGrid {
                 for y in y.clone() {
                     for x in x.clone() {
                         let corner = low + Vec3::new(x as f32, y as f32, z as f32) * cell;
-                        if light.reaches(*range, corner, corner + cell) {
+                        if light.reaches(*range, corner, corner + cell)
+                            && shadows
+                                .is_none_or(|maps| maps.reaches(*i, &frame, corner, corner + cell))
+                        {
                             lists[x + size[0] * (y + size[1] * z)].push(slot as u16);
                         }
                     }
@@ -498,7 +523,7 @@ mod tests {
             level: LightingLevel::Medium,
             ..Lighting::default()
         };
-        let grid = LightGrid::build(&lights, &[], &lighting);
+        let grid = LightGrid::build(&lights, &[], None, &lighting);
         assert_eq!(grid.lights, 60);
         assert!(grid.busiest > 32, "{}", grid.busiest);
         for step in 0..400 {
@@ -520,7 +545,8 @@ mod tests {
             let mut spot = light(0.0, 8.0);
             spot.cone = Some(half);
             spot.rotation = Quat::from_euler(EulerRot::XYZ, 0.7, 0.4, 0.0);
-            let grid = LightGrid::build(std::slice::from_ref(&spot), &[], &Lighting::default());
+            let grid =
+                LightGrid::build(std::slice::from_ref(&spot), &[], None, &Lighting::default());
             let range = spot.range(1.0, LIGHT_THRESHOLD);
             let mut skipped = 0;
             for i in 0..20_000 {
@@ -546,7 +572,7 @@ mod tests {
                 level,
                 ..Lighting::default()
             };
-            LightGrid::build(&lights, &[], &lighting).lights
+            LightGrid::build(&lights, &[], None, &lighting).lights
         };
         assert_eq!(LightingLevel::ALL.map(kept), [0, 1, 2, 2]);
     }

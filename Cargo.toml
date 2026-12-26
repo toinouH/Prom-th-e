@@ -65,6 +65,8 @@ thiserror = "2"
 toml = "1"
 # Réécrit promethee.toml sans perdre ses commentaires.
 toml_edit = "0.25"
+# Distances des ombres de lampes (textures R16 flottantes).
+half = "2.7"
 
 client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }

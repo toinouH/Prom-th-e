@@ -19,6 +19,7 @@
 //! ambient_occlusion = true  # facultatif
 //! relief = true             # facultatif
 //! sky_ambient = true        # facultatif
+//! lamp_shadows = true       # facultatif
 //! reflections = "medium"    # facultatif
 //! sun = [30.0, 50.0]        # facultatif : azimut et hauteur, en degrés
 //! render_scale = 0.75       # facultatif
@@ -50,13 +51,13 @@ use bevy::render::renderer::RenderAdapter;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use client_net::game::PlayerState;
 use client_render::resolution::MIN_SCALE;
-use client_render::{Lighting, ModelCamera, RenderPending, Resolution, SkyProbes, Sun};
+use client_render::{Lighting, ModelCamera, RenderPending, Resolution, Sun};
 use serde::Deserialize;
 
 use crate::config::{LightingSetting, ReflectionSetting, ShadowSetting};
 use crate::menu::Menu;
-use crate::probes;
-use crate::sandbox::{Input, MapWorld};
+use crate::probes::Baked;
+use crate::sandbox::Input;
 use crate::sim::Game;
 
 /// Taille de la fenêtre par défaut, donc des images, en pixels.
@@ -112,6 +113,7 @@ struct Settings {
     ambient_occlusion: Option<bool>,
     relief: Option<bool>,
     sky_ambient: Option<bool>,
+    lamp_shadows: Option<bool>,
     reflections: Option<ReflectionSetting>,
     sun: Option<[f32; 2]>,
     render_scale: Option<f32>,
@@ -135,6 +137,9 @@ impl Settings {
         }
         if let Some(sky) = self.sky_ambient {
             wanted.sky = sky;
+        }
+        if let Some(shadows) = self.lamp_shadows {
+            wanted.lamp_shadows = shadows;
         }
         if let Some(reflections) = self.reflections {
             wanted.reflections = reflections.into();
@@ -367,7 +372,7 @@ fn advance(
     mut progress: ResMut<Progress>,
     mut camera: ResMut<ModelCamera>,
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
-    (pending, probes, world): (Res<RenderPending>, Res<SkyProbes>, Option<Res<MapWorld>>),
+    (pending, baked): (Res<RenderPending>, Baked),
     menu: Option<ResMut<Menu>>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -391,7 +396,7 @@ fn advance(
     }
     // Shader en compilation ou sondes en calcul : l'image montrerait encore
     // l'ancien réglage.
-    if pending.get() || probes::missing(&lighting, &probes, world.as_deref()) {
+    if pending.get() || baked.missing(&lighting) {
         progress.wait = progress.wait.max(SETTLE);
         return;
     }
@@ -466,7 +471,7 @@ fn travel(
     (mut lighting, mut resolution): (ResMut<Lighting>, ResMut<Resolution>),
     (game, input): (Option<ResMut<Game>>, Option<ResMut<Input>>),
     (adapter, pending): (Option<Res<RenderAdapter>>, Res<RenderPending>),
-    (probes, world): (Res<SkyProbes>, Option<Res<MapWorld>>),
+    baked: Baked,
     mut exit: MessageWriter<AppExit>,
 ) {
     let progress = &mut *progress;
@@ -499,7 +504,7 @@ fn travel(
     input.yaw = yaw;
     input.pitch = 0.0;
     let Some(run) = &mut progress.run else {
-        if pending.get() || probes::missing(&lighting, &probes, world.as_deref()) {
+        if pending.get() || baked.missing(&lighting) {
             progress.wait = progress.wait.max(SETTLE);
         } else if progress.wait > 0 {
             progress.wait -= 1;

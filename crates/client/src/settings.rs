@@ -24,6 +24,7 @@ pub enum Row {
     Reflections,
     Occlusion,
     SkyAmbient,
+    LampShadows,
     MaxFps,
     Vsync,
     Backend,
@@ -71,6 +72,7 @@ impl Row {
                 Self::Reflections,
                 Self::Occlusion,
                 Self::SkyAmbient,
+                Self::LampShadows,
             ],
         ),
         ("Affichage", &[Self::MaxFps, Self::Vsync, Self::Backend]),
@@ -91,6 +93,7 @@ impl Row {
             Self::Reflections => "Reflets",
             Self::Occlusion => "Occlusion ambiante",
             Self::SkyAmbient => "Ombre des toits (essai)",
+            Self::LampShadows => "Ombres des lampes (essai)",
             Self::MaxFps => "Images par seconde",
             Self::Vsync => "Synchronisation verticale",
             Self::Backend => "Moteur (au redémarrage)",
@@ -114,6 +117,7 @@ impl Row {
             | Self::Relief
             | Self::Occlusion
             | Self::SkyAmbient
+            | Self::LampShadows
             | Self::Vsync => &ON_OFF,
             Self::LightScale | Self::SunAzimuth | Self::SunElevation => &[],
         }
@@ -153,6 +157,7 @@ impl Row {
             },
             Self::Occlusion => Some(usize::from(g.ambient_occlusion)),
             Self::SkyAmbient => Some(usize::from(g.sky_ambient)),
+            Self::LampShadows => Some(usize::from(g.lamp_shadows)),
             Self::MaxFps => LIMITS.iter().position(|l| *l == g.max_fps),
             Self::Vsync => Some(usize::from(g.vsync)),
             Self::Backend => {
@@ -208,6 +213,7 @@ impl Row {
             }
             Self::Occlusion => g.ambient_occlusion = on,
             Self::SkyAmbient => g.sky_ambient = on,
+            Self::LampShadows => g.lamp_shadows = on,
             Self::MaxFps => g.max_fps = LIMITS[index],
             Self::Vsync => g.vsync = on,
             Self::Backend => g.backend = BACKENDS.0[index].to_owned(),
@@ -282,7 +288,8 @@ impl Row {
 }
 
 /// Raccourcis de jeu : la touche passe au choix suivant.
-const SHORTCUTS: [(KeyCode, &str, Row); 8] = [
+const SHORTCUTS: [(KeyCode, &str, Row); 9] = [
+    (KeyCode::KeyL, "L", Row::LampShadows),
     (KeyCode::KeyG, "G", Row::SkyAmbient),
     (KeyCode::F6, "F6", Row::Occlusion),
     (KeyCode::F7, "F7", Row::Lighting),

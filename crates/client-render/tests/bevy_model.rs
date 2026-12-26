@@ -22,9 +22,11 @@ use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::winit::WinitPlugin;
 use client_assets::model::{MeshPart, ModelMesh, Vertex, load_glb};
 use client_assets::texture::{Format, TextureData, testing::solid_dds};
+use client_render::lamps::SIDE;
 use client_render::{
-    Lighting, LightingLevel, MapLight, ModelCamera, ModelInstance, ModelScene, PartMaterial,
-    PrometheeRenderPlugin, Reflections, Resolution, ShadowQuality, SkyGrid, SkyProbes, Sun,
+    LampFrame, LampMaps, LampShadows, Lighting, LightingLevel, MapLight, ModelCamera,
+    ModelInstance, ModelScene, PartMaterial, PrometheeRenderPlugin, Reflections, Resolution,
+    ShadowQuality, SkyGrid, SkyProbes, Sun,
 };
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
@@ -152,6 +154,7 @@ fn render_switching(
     .insert_resource(lighting)
     .insert_resource(resolution)
     .insert_resource(half_open_sky())
+    .insert_resource(half_blocked_lamps(&scene.lights))
     .insert_resource(captured.clone())
     .add_systems(Startup, setup);
     let mut wanted = Some((scene, camera));
@@ -1188,6 +1191,79 @@ fn half_open_sky() -> SkyProbes {
     SkyProbes {
         grid: Some(Arc::new(SkyGrid::new(origin, 2.0, size, values))),
         offset: 3.0,
+    }
+}
+
+/// Ombres de lampes de tous les rendus de ce fichier : un obstacle à 10 cm
+/// de chaque lampe du côté +X, rien ailleurs. Sans effet si
+/// `Lighting::lamp_shadows` est faux.
+fn half_blocked_lamps(lights: &[MapLight]) -> LampShadows {
+    let texels = lights
+        .iter()
+        .flat_map(|light| {
+            let frame = LampFrame::new(light);
+            (0..SIDE * SIDE).map(move |i| {
+                let blocked = frame.direction(i % SIDE, i / SIDE).x > 0.0;
+                half::f16::from_f32(if blocked { 0.1 } else { 64.0 })
+            })
+        })
+        .collect();
+    LampShadows {
+        maps: LampMaps::new(texels).map(Arc::new),
+    }
+}
+
+/// Ombres des lampes : le côté caché ne reçoit plus rien, l'autre ne change
+/// pas ; pour une lampe ponctuelle, un cône étroit et un cône large.
+#[test]
+fn bevy_pass_hides_lamps_behind_obstacles() {
+    let mesh = Arc::new(textured_quad());
+    let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let lamp = |position: Vec3, radiance: f32, cone: Option<f32>| MapLight {
+        position,
+        rotation: down,
+        radiance: [radiance; 3],
+        cone,
+        projected: false,
+        projection: None,
+    };
+    for cone in [None, Some(0.95), Some(1.3)] {
+        for reflections in [Reflections::Off, Reflections::Medium] {
+            let shot = |lamp_shadows: bool| {
+                let scene = ModelScene {
+                    instances: vec![floor(&mesh, Vec3::ZERO, 12.0, 0.3, None)],
+                    // Une première lampe, éteinte : la seconde lit la sienne.
+                    lights: Arc::new(vec![
+                        lamp(Vec3::new(0.0, 9.0, 0.0), 0.0, None),
+                        lamp(Vec3::new(0.0, 2.0, 0.0), 6.0, cone),
+                    ]),
+                    ..ModelScene::default()
+                };
+                let lighting = Lighting {
+                    lamp_shadows,
+                    reflections,
+                    ..Lighting::default()
+                };
+                let dump = format!("lampes-{cone:?}-{reflections:?}-{lamp_shadows}");
+                render_with(
+                    scene,
+                    camera_above(8.0),
+                    &dump,
+                    WgpuFeatures::empty(),
+                    lighting,
+                )
+            };
+            let Some(with) = shot(true) else {
+                return;
+            };
+            let without = shot(false).expect("adaptateur");
+            let at = |image: &[[u8; 4]], x| luminance(pixel(image, column(x, 8.0), SIZE / 2));
+            let (open, hidden) = (at(&with, -1.2), at(&with, 1.2));
+            let (open_before, hidden_before) = (at(&without, -1.2), at(&without, 1.2));
+            eprintln!("{cone:?} : {open_before} → {open} / {hidden_before} → {hidden}");
+            assert!(open.abs_diff(open_before) <= 3, "{open_before} → {open}");
+            assert!(hidden + 40 < hidden_before, "{hidden_before} → {hidden}");
+        }
     }
 }
 

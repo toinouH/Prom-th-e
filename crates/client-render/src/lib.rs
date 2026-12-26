@@ -7,6 +7,7 @@
 //! enregistrement des shaders compilés et premières passes de rendu.
 
 pub mod backend;
+pub mod lamps;
 pub mod lighting;
 pub mod model;
 pub mod quality;
@@ -27,6 +28,7 @@ use bevy::shader::Shader;
 use client_shaders::{MODEL, SHADOW, TRIANGLE, UPSCALE};
 
 pub use backend::GraphicsBackend;
+pub use lamps::{LampFrame, LampMaps, LampShadows};
 pub use lighting::{Lighting, LightingLevel, MapLight, Reflections, ShadowQuality, Sun};
 pub use model::{
     DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, RenderPending, RenderStatsLog,

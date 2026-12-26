@@ -15,6 +15,8 @@ mod cli;
 mod config;
 mod diagnostics;
 mod frame_limit;
+#[cfg(not(target_arch = "wasm32"))]
+mod lamps;
 mod menu;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;

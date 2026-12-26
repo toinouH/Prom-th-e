@@ -15,10 +15,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use client_render::{Lighting, SkyGrid, SkyProbes};
+use client_render::{LampShadows, Lighting, SkyGrid, SkyProbes};
 use promethee_sim::collision::{Aabb, CollisionMesh};
 
+use crate::lamps;
 use crate::sandbox::MapWorld;
 use crate::sim::MapScene;
 
@@ -39,13 +41,25 @@ pub struct ProbesPlugin;
 
 impl Plugin for ProbesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (start, follow));
+        app.add_systems(Update, (start, follow, lamps::start, lamps::follow));
     }
 }
 
-/// Vrai si l'éclairage demande des sondes qui ne sont pas encore prêtes.
-pub fn missing(lighting: &Lighting, probes: &SkyProbes, world: Option<&MapWorld>) -> bool {
-    lighting.sky && world.is_some() && probes.grid.is_none()
+/// Ce qui se calcule en arrière-plan pour l'éclairage de la carte.
+#[derive(SystemParam)]
+pub struct Baked<'w> {
+    probes: Res<'w, SkyProbes>,
+    lamps: Res<'w, LampShadows>,
+    world: Option<Res<'w, MapWorld>>,
+}
+
+impl Baked<'_> {
+    /// Vrai si l'éclairage demande un calcul qui n'est pas encore fini.
+    pub fn missing(&self, lighting: &Lighting) -> bool {
+        self.world.is_some()
+            && (lighting.sky && self.probes.grid.is_none()
+                || lighting.lamp_shadows && self.lamps.maps.is_none())
+    }
 }
 
 /// Calcul en cours : rempli par le fil d'arrière-plan.
@@ -166,7 +180,7 @@ impl Key {
 }
 
 /// Écrit à côté puis remplace : une coupure ne laisse pas un fichier tronqué.
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -216,12 +230,10 @@ fn look_up(mesh: &CollisionMesh, point: Vec3, directions: &[Vec3; RAYS]) -> Opti
         let hidden = if index % PROBING == 0 {
             probing += 1;
             let hit = mesh.raycast(from, toward, FAR);
-            if let Some(hit) = hit {
-                let [a, b, c] = mesh.triangles()[hit.triangle as usize]
-                    .map(|v| Vec3::from(mesh.vertices()[v as usize]));
-                if (b - a).cross(c - a).dot(*direction) > 0.0 {
-                    behind += 1;
-                }
+            if let Some(hit) = hit
+                && seen_from_behind(mesh, hit.triangle, *direction)
+            {
+                behind += 1;
             }
             hit.is_some()
         } else {
@@ -234,8 +246,20 @@ fn look_up(mesh: &CollisionMesh, point: Vec3, directions: &[Vec3; RAYS]) -> Opti
     (behind * 2 <= probing).then_some(open / RAYS as f32)
 }
 
+/// Vrai si un rayon touche l'envers d'un triangle.
+pub fn seen_from_behind(mesh: &CollisionMesh, triangle: u32, direction: Vec3) -> bool {
+    let [a, b, c] =
+        mesh.triangles()[triangle as usize].map(|v| Vec3::from(mesh.vertices()[v as usize]));
+    (b - a).cross(c - a).dot(direction) > 0.0
+}
+
+/// Fils de calcul : la moitié des cœurs, le jeu tourne pendant ce temps.
+pub fn workers() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1))
+}
+
 /// La carte sans ses volumes invisibles.
-fn visible(mesh: &CollisionMesh) -> CollisionMesh {
+pub fn visible(mesh: &CollisionMesh) -> CollisionMesh {
     let triangles = mesh
         .triangles()
         .iter()
@@ -264,15 +288,13 @@ pub fn bake(mesh: &CollisionMesh, center: Vec3) -> Option<SkyGrid> {
     let [w, h, d] = size.to_array().map(|n| n as usize);
     let directions = sky_directions();
     let mut values: Vec<Option<Vec4>> = vec![None; w * h * d];
-    // La moitié des cœurs : le jeu tourne pendant ce temps.
-    let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
     let slices: Vec<_> = values
         .chunks_mut(w * h)
         .map(std::sync::Mutex::new)
         .collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for _ in 0..workers {
+        for _ in 0..workers() {
             scope.spawn(|| {
                 while let Some((z, slice)) = {
                     let z = next.fetch_add(1, Ordering::Relaxed);

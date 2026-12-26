@@ -14,6 +14,13 @@
 
 // Largeur de la texture des lumières (`DATA_WIDTH` de `lighting.rs`).
 static const int LIGHT_DATA_WIDTH = 1024;
+// Le dernier nombre de la couleur d'une lumière : couche + 1 de projection,
+// plus LAYER_LIMIT × (numéro + 1 de sa carte d'ombre).
+static const float LAYER_LIMIT = 256.0;
+// Cartes d'ombre des lampes (`SIDE`, `COLUMNS` et `WIDE` de `lamps.rs`).
+static const float LAMP_SIDE = 128.0;
+static const float LAMP_COLUMNS = 16.0;
+static const float LAMP_WIDE = 0.57735;
 
 struct FrameParams
 {
@@ -32,7 +39,8 @@ struct FrameParams
     // mètres.
     float4 eye;
     // x = force de l'occlusion ambiante (0 : ignorée), z = taille d'un texel
-    // de la carte d'ombre (0..1) ; y, w réservés.
+    // de la carte d'ombre (0..1), y = 1 / rangées de cartes d'ombre des
+    // lampes ; w réservé.
     float4 settings;
     // Par zone d'ombre, de la plus proche à la plus large : décalage le long
     // de la normale contre l'acné d'ombre, en mètres.
@@ -71,6 +79,10 @@ struct FrameParams
 // Sondes de ciel (voir `sky.rs`) : direction moyenne (xyz) et part (w) des
 // rayons libres vers le ciel.
 [[vk::binding(6, 0)]] Texture3D<float4> skyProbes;
+
+// Ombres des lampes (voir `lamps.rs`) : distance au premier obstacle, une
+// carte par lampe, côte à côte.
+[[vk::binding(7, 0)]] Texture2D<float> lampShadows;
 
 // Tableau de textures de couleur du lot (groupe 1).
 [[vk::binding(0, 1)]] Texture2DArray<float4> baseColors;
@@ -324,6 +336,28 @@ float3 ambientReflectance(float3 f0, float rough, float facing)
     return f0 * scale.x + scale.y;
 }
 
+// Place (-1 à 1) d'une direction depuis une lampe, dépliée sur un octaèdre :
+// le bas au centre (`fold` de `lamps.rs`).
+float2 lampFold(float3 d)
+{
+    d /= abs(d.x) + abs(d.y) + abs(d.z);
+    float2 side = float2(d.x < 0.0 ? -1.0 : 1.0, d.z < 0.0 ? -1.0 : 1.0);
+    return d.y > 0.0 ? (1.0 - abs(d.zx)) * side : d.xz;
+}
+
+// Part d'une lampe qui atteint un point à `distance`, vu à la place `spot`
+// (-1 à 1) de sa carte d'ombre `map`. Une seule lecture lissée : la marge,
+// d'un texel vu de biais, adoucit aussi le bord.
+float lampVisibility(float map, float2 spot, float distance, float facing)
+{
+    float2 uv = clamp(spot * 0.5 + 0.5, 0.5 / LAMP_SIDE, 1.0 - 0.5 / LAMP_SIDE);
+    float row = floor(map / LAMP_COLUMNS);
+    float2 place = (float2(map - row * LAMP_COLUMNS, row) + uv) * float2(1.0 / LAMP_COLUMNS, frame.settings.y);
+    float reach = lampShadows.SampleLevel(projectionSampler, place, 0.0);
+    float slack = 0.06 + distance * 0.03 / max(facing, 0.2);
+    return saturate((reach - distance) / slack + 1.0);
+}
+
 // Lumières de la carte reçues par `world` : toutes celles dont la portée
 // touche la case du point, où que soit la caméra.
 float3 mapLights<let MODE : int>(float3 world, float3 normal, float3 view, float rough)
@@ -364,17 +398,30 @@ float3 mapLights<let MODE : int>(float3 world, float3 normal, float3 view, float
             if (cone > 0.0)
             {
                 float4 colorLayer = lightTexel(light + 1);
-                float3 arrived = colorLayer.rgb * (facing * cone * fade * fade / max(distance2, 0.01));
-                if (forward.w > 0.0 && colorLayer.w > 0.5 && along > 0.0)
+                float map = floor(colorLayer.w / LAYER_LIMIT);
+                float layer = colorLayer.w - map * LAYER_LIMIT;
+                // Place dans le cône, de -1 à 1.
+                float2 spot = float2(0.0, 0.0);
+                if (forward.w > 0.0 && along > 0.0)
                 {
                     float3 right = cross(forward.xyz, up.xyz);
-                    float3 local = -direction / along;
-                    float2 uv = float2(dot(local, right), -dot(local, up.xyz)) * forward.w * 0.5 + 0.5;
-                    arrived *= projections.SampleLevel(projectionSampler, float3(uv, colorLayer.w - 1.0), 0.0).rgb;
+                    spot = float2(-dot(direction, right), dot(direction, up.xyz)) * forward.w / along;
                 }
-                lightSum += arrived;
-                if (MODE >= REFLECT_MEDIUM)
-                    lightGloss += arrived * glossLobe<MODE>(normal, view, direction, rough);
+                float seen = 1.0;
+                if (map > 0.5)
+                {
+                    float2 place = forward.w > LAMP_WIDE ? spot : lampFold(-direction);
+                    seen = lampVisibility(map - 1.0, place, sqrt(distance2), facing);
+                }
+                if (seen > 0.0)
+                {
+                    float3 arrived = colorLayer.rgb * (seen * facing * cone * fade * fade / max(distance2, 0.01));
+                    if (forward.w > 0.0 && layer > 0.5 && along > 0.0)
+                        arrived *= projections.SampleLevel(projectionSampler, float3(spot * 0.5 + 0.5, layer - 1.0), 0.0).rgb;
+                    lightSum += arrived;
+                    if (MODE >= REFLECT_MEDIUM)
+                        lightGloss += arrived * glossLobe<MODE>(normal, view, direction, rough);
+                }
             }
         }
     }
