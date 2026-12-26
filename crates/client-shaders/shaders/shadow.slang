@@ -3,6 +3,8 @@
 // depuis le soleil. Mêmes tampons de sommets et d'instances que
 // `model.slang` (seuls la position et la matrice modèle servent).
 
+import pose;
+
 struct ShadowParams
 {
     // Vue-projection du soleil, en colonnes.
@@ -13,6 +15,8 @@ struct ShadowParams
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ShadowParams> sun;
+// Poses des personnages animés.
+[[vk::binding(1, 0)]] ConstantBuffer<PoseParams> pose;
 
 struct VertexInput
 {
@@ -21,15 +25,34 @@ struct VertexInput
     [[vk::location(5)]] float4 modelCol1 : MODEL1;
     [[vk::location(6)]] float4 modelCol2 : MODEL2;
     [[vk::location(7)]] float4 modelCol3 : MODEL3;
+    // Segments et poids d'un personnage animé.
+    [[vk::location(12)]] float2 uv1 : TEXCOORD1;
 };
 
 [shader("vertex")]
 float4 vertexMain(VertexInput input) : SV_Position
 {
-    float4 world = input.modelCol0 * input.position.x
-        + input.modelCol1 * input.position.y
-        + input.modelCol2 * input.position.z
-        + input.modelCol3;
+    float3 position = input.position;
+    // Personnage animé : numéro de sa pose + 1.
+    if (input.modelCol0.w > 0.5)
+    {
+        PoseWeights p = poseWeights(input.uv1, input.modelCol0.w - 1.0);
+        float4 row0 = pose.rows[p.rows.x] * p.weights.x
+            + pose.rows[p.rows.y] * p.weights.y
+            + pose.rows[p.rows.z] * p.weights.z;
+        float4 row1 = pose.rows[p.rows.x + 1] * p.weights.x
+            + pose.rows[p.rows.y + 1] * p.weights.y
+            + pose.rows[p.rows.z + 1] * p.weights.z;
+        float4 row2 = pose.rows[p.rows.x + 2] * p.weights.x
+            + pose.rows[p.rows.y + 2] * p.weights.y
+            + pose.rows[p.rows.z + 2] * p.weights.z;
+        float4 at = float4(position, 1.0);
+        position = float3(dot(row0, at), dot(row1, at), dot(row2, at));
+    }
+    float4 world = float4(input.modelCol0.xyz * position.x
+        + input.modelCol1.xyz * position.y
+        + input.modelCol2.xyz * position.z
+        + input.modelCol3.xyz, 1.0);
     float4 place = sun.viewProjCol0 * world.x
         + sun.viewProjCol1 * world.y
         + sun.viewProjCol2 * world.z

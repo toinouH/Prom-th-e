@@ -12,11 +12,14 @@
 //! ses sommets. Une carte ([`load_glb_scene`]) garde ses matériaux à part :
 //! une même géométrie peut y être habillée différemment d'une instance à
 //! l'autre, et les textures de couleur (DDS) sont lues avec elle.
-//! Pas encore d'animation.
+//!
+//! Un héros humanoïde garde un squelette simplifié ([`crate::rig`]), qui sert
+//! à l'animer ; les animations du fichier ne sont pas lues.
 
 use glam::{Mat3, Mat4, Vec3};
 use gltf::Gltf;
 
+use crate::rig::{self, Joint, Rig};
 use crate::texture::{DDS_MIME, TextureData};
 
 /// Sommet tel qu'envoyé au GPU : 14 `f32` et 4 octets signés, 60 octets.
@@ -62,6 +65,9 @@ pub struct ModelMesh {
     pub parts: Vec<MeshPart>,
     /// Boîte englobante : coins minimum et maximum.
     pub bounds: [[f32; 3]; 2],
+    /// Squelette simplifié d'un humanoïde ; [`Vertex::uv1`] porte alors les
+    /// segments et poids de chaque sommet ([`rig::pack`]).
+    pub rig: Option<Rig>,
 }
 
 impl ModelMesh {
@@ -138,6 +144,29 @@ pub fn load_glb_textured(
     let mut textures = Vec::new();
     let mut cache = std::collections::HashMap::new();
 
+    // Squelette simplifié : celui de la première peau.
+    let rigged = document.skins().next().and_then(|skin| {
+        let nodes: Vec<usize> = skin.joints().map(|joint| joint.index()).collect();
+        let mut parents = std::collections::HashMap::new();
+        for node in document.nodes() {
+            parents.extend(node.children().map(|child| (child.index(), node.index())));
+        }
+        let joints: Vec<Joint> = nodes
+            .iter()
+            .map(|node| Joint {
+                parent: parents
+                    .get(node)
+                    .and_then(|parent| nodes.iter().position(|n| n == parent)),
+                position: globals[*node].transform_point3(Vec3::ZERO),
+            })
+            .collect();
+        let (rig, segments) = Rig::find(&joints)?;
+        mesh.rig = Some(rig);
+        let segments: std::collections::HashMap<usize, u8> =
+            nodes.into_iter().zip(segments).collect();
+        Some(segments)
+    });
+
     for node in document.nodes() {
         let Some(node_mesh) = node.mesh() else {
             continue;
@@ -160,7 +189,7 @@ pub fn load_glb_textured(
         let node_matrix = globals[node.index()];
 
         for primitive in node_mesh.primitives() {
-            let parts = mesh.parts.len();
+            let (parts, first) = (mesh.parts.len(), mesh.vertices.len());
             push_primitive(
                 &mut mesh,
                 &primitive,
@@ -171,6 +200,13 @@ pub fn load_glb_textured(
                 None,
                 0,
             )?;
+            if let Some(segments) = &rigged {
+                let of_joint: Vec<u8> = node.skin().map_or_else(Vec::new, |skin| {
+                    let segment = |joint: gltf::Node<'_>| segments.get(&joint.index()).copied();
+                    skin.joints().map(|j| segment(j).unwrap_or(0)).collect()
+                });
+                bind(&mut mesh.vertices[first..], &primitive, blob, &of_joint);
+            }
             if mesh.parts.len() > parts {
                 textures.push(base_color_texture(&primitive.material(), blob, &mut cache));
             }
@@ -849,6 +885,31 @@ fn push_primitive(
     Ok(())
 }
 
+/// Note dans chaque sommet ses segments et leurs poids ; `of_joint` : le
+/// segment de chaque os de la peau.
+fn bind(
+    vertices: &mut [Vertex],
+    primitive: &gltf::Primitive<'_>,
+    blob: Option<&[u8]>,
+    of_joint: &[u8],
+) {
+    let reader = primitive.reader(|buffer| buffer_data(buffer, blob));
+    let joints = reader.read_joints(0).map(|j| j.into_u16().collect());
+    let weights = reader.read_weights(0).map(|w| w.into_f32().collect());
+    let joints: Vec<[u16; 4]> = joints.unwrap_or_default();
+    let weights: Vec<[f32; 4]> = weights.unwrap_or_default();
+    for (index, vertex) in vertices.iter_mut().enumerate() {
+        let influences = joints.get(index).zip(weights.get(index));
+        vertex.uv1 = rig::pack(influences.into_iter().flat_map(|(joints, weights)| {
+            let segment = |joint: u16| of_joint.get(usize::from(joint)).copied().unwrap_or(0);
+            joints
+                .iter()
+                .zip(weights)
+                .map(move |(j, w)| (segment(*j), *w))
+        }));
+    }
+}
+
 fn buffer_data<'a>(buffer: gltf::Buffer<'_>, blob: Option<&'a [u8]>) -> Option<&'a [u8]> {
     match buffer.source() {
         gltf::buffer::Source::Bin => blob,
@@ -1005,6 +1066,7 @@ mod tests {
     #[test]
     fn finds_the_ground_under_a_point() {
         let floor = |y: f32| ModelMesh {
+            rig: None,
             vertices: [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
                 .map(|[x, z]| Vertex {
                     position: [x, y, z],

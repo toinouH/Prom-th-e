@@ -21,10 +21,11 @@ use bevy::prelude::*;
 use client_assets::library::Category;
 use client_assets::model::{self, ModelMesh};
 use client_game::{Change, GameWorld, shown_position};
-use client_net::game::{EntityState, GameEvent, LEGACY_TICK};
+use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
 use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
 
 use crate::ContentLibrary;
+use crate::anim::{Animator, Motion};
 use crate::combat::{self, Combat, fallen};
 use crate::sandbox::{Input, View};
 use crate::viewer::{Orbit, PreviewHero};
@@ -429,6 +430,7 @@ impl MapScene {
                 .instances
                 .into_iter()
                 .map(|(look, transform)| ModelInstance {
+                    pose: None,
                     mesh: looks[look].0.clone(),
                     transform: shift * transform,
                     materials: Some(looks[look].1.clone()),
@@ -494,6 +496,7 @@ impl HeroModel {
 
     pub fn instance(&self, transform: Mat4) -> ModelInstance {
         ModelInstance {
+            pose: None,
             mesh: self.mesh.clone(),
             transform,
             materials: self.materials.clone(),
@@ -613,6 +616,11 @@ fn apply_game_events(
     }
 }
 
+/// Allure de chaque personnage (`None` : celui du joueur). Sans cette
+/// ressource (mesures, visionneuse), ils gardent leur pose de référence.
+#[derive(Resource, Default)]
+pub struct Animators(HashMap<Option<EntityId>, Animator>);
+
 #[expect(clippy::too_many_arguments, reason = "système Bevy")]
 fn build_scene(
     library: Option<Res<ContentLibrary>>,
@@ -626,11 +634,30 @@ fn build_scene(
     (mut ground, mut robot): (Local<Option<Arc<ModelMesh>>>, Local<Option<HeroModel>>),
     map: Option<Res<MapScene>>,
     (view, camera): (Option<Res<View>>, Option<Res<ModelCamera>>),
-    combat: Option<ResMut<Combat>>,
+    mut combat: Option<ResMut<Combat>>,
+    mut animators: Option<ResMut<Animators>>,
 ) {
     let now = real.elapsed_secs_f64();
     let first_person = view.is_some_and(|view| view.first_person());
     let mut instances = Vec::new();
+    // Personnage dans sa pose, et son arme s'il en tient une.
+    let mut place = |who: Option<EntityId>,
+                     model: &HeroModel,
+                     transform: Mat4,
+                     motion: Motion,
+                     combat: Option<&mut Combat>,
+                     instances: &mut Vec<ModelInstance>| {
+        let mut instance = model.instance(transform);
+        if let (Some(animators), Some(rig)) = (animators.as_mut(), &model.mesh.rig) {
+            let animator = animators.0.entry(who).or_default();
+            let posed = animator.update(rig, &motion, now);
+            if let (Some(weapon), Some(combat)) = (posed.weapon, combat) {
+                instances.push(combat.rifle(transform * weapon));
+            }
+            instance.pose = Some(Arc::new(posed.pose));
+        }
+        instances.push(instance);
+    };
     let map_instances = map
         .as_ref()
         .map_or_else(|| Arc::new(Vec::new()), |map| map.instances.clone());
@@ -657,10 +684,19 @@ fn build_scene(
             if let Some(preview) = preview.as_ref().filter(|_| !first_person) {
                 let yaw = input.yaw;
                 let position = shown_position(local, fixed.overstep_fraction());
-                instances.push(preview.0.instance(Mat4::from_rotation_translation(
-                    Quat::from_rotation_y(yaw),
+                let transform =
+                    Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), position);
+                let motion = Motion {
                     position,
-                )));
+                    yaw,
+                    pitch: input.pitch,
+                    airborne: Some(!local.predicted.grounded),
+                    sprinting: local.sprinting,
+                    armed: local.weapon.is_some(),
+                    kick: combat.as_ref().map_or(0.0, |combat| combat.kick(now)),
+                };
+                let combat = combat.as_deref_mut();
+                place(None, &preview.0, transform, motion, combat, &mut instances);
             }
         }
         // Visionneuse : le héros à l'origine.
@@ -677,17 +713,37 @@ fn build_scene(
             .clone()
             .or_else(|| preview.as_ref().map(|p| p.0.clone()))
             .unwrap_or_else(|| robot.get_or_insert_with(combat::robot).clone());
-        let Some(place) = (match remote.fell {
+        let Some(transform) = (match remote.fell {
             Some(at) => fallen(transform(&shown), now - at),
             None => Some(transform(&shown)),
         }) else {
             continue;
         };
         reach = reach.max(Vec3::from(shown.position).length() + model.mesh.bounding_sphere().1);
-        instances.push(model.instance(place));
+        // Seules les cibles ont des points de vie, et elles sont sans arme.
+        // (Un serveur sans tir n'arme personne.)
+        let motion = Motion {
+            position: shown.position.into(),
+            yaw: shown.yaw,
+            armed: remote.health.is_none() && game.local.weapon.is_some(),
+            ..default()
+        };
+        let combat = combat.as_deref_mut();
+        place(
+            Some(remote.id),
+            &model,
+            transform,
+            motion,
+            combat,
+            &mut instances,
+        );
     }
     if let (Some(mut combat), Some(camera)) = (combat, camera) {
         combat.instances(&camera, &game.local, first_person, now, &mut instances);
+    }
+    if let Some(animators) = &mut animators {
+        let known = |who: &Option<EntityId>| who.is_none_or(|id| game.remotes.contains_key(&id));
+        animators.0.retain(|who, _| known(who));
     }
     // Visionneuse : la caméra recule pour garder les entités dans le cadre.
     if let Some(orbit) = orbit.as_mut()
@@ -698,6 +754,7 @@ fn build_scene(
     if scene.instances.len() != instances.len()
         || scene.instances.iter().zip(&instances).any(|(a, b)| {
             a.transform != b.transform
+                || a.pose != b.pose
                 || !Arc::ptr_eq(&a.mesh, &b.mesh)
                 || match (&a.materials, &b.materials) {
                     (Some(x), Some(y)) => !Arc::ptr_eq(x, y),
@@ -865,6 +922,7 @@ mod pick_tests {
     /// Carrés de demi-côté `half`, centrés en `x`, un par partie.
     fn quads(spec: &[(f32, f32)]) -> ModelMesh {
         let mut mesh = ModelMesh {
+            rig: None,
             vertices: Vec::new(),
             indices: Vec::new(),
             parts: Vec::new(),
@@ -916,6 +974,7 @@ mod pick_tests {
     fn wall_model(volume: u8) -> SceneModel {
         let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let mesh = ModelMesh {
+            rig: None,
             vertices: corners
                 .iter()
                 .map(|&[x, y]| Vertex {

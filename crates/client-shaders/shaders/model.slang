@@ -12,6 +12,8 @@
 // lire dans le tableau lié pour son lot. Une partie sans texture lit une
 // couche blanche.
 
+import pose;
+
 // Largeur de la texture des lumières (`DATA_WIDTH` de `lighting.rs`).
 static const int LIGHT_DATA_WIDTH = 1024;
 // Le dernier nombre de la couleur d'une lumière : couche + 1 de projection,
@@ -109,6 +111,9 @@ static const int REFLECT_MEDIUM = 2;
 // Comme le précédent avec la formule de Blinn-Phong, pour comparer.
 static const int REFLECT_BLINN = 3;
 
+// Poses des personnages animés.
+[[vk::binding(8, 0)]] ConstantBuffer<PoseParams> pose;
+
 struct VertexInput
 {
     [[vk::location(0)]] float3 position : POSITION;
@@ -117,11 +122,13 @@ struct VertexInput
     [[vk::location(3)]] float2 uv : TEXCOORD0;
     // Alpha de la couleur de sommets : poids d'une couche superposée.
     [[vk::location(9)]] float weight : WEIGHT;
-    // Second jeu de coordonnées (occlusion de certains matériaux).
+    // Second jeu de coordonnées (occlusion de certains matériaux), ou
+    // segments et poids d'un personnage animé.
     [[vk::location(12)]] float2 uv1 : TEXCOORD1;
     // Tangente (xyz) et sens de la bitangente (w) ; nulle : pas de relief.
     [[vk::location(13)]] float4 tangent : TANGENT;
-    // Par instance : matrice modèle en colonnes (sans échelle non uniforme),
+    // Par instance : matrice modèle en colonnes (sans échelle non uniforme ;
+    // le w de la première : numéro de pose + 1 d'un personnage animé),
     // couleur du matériau et couche de sa texture.
     [[vk::location(4)]] float4 modelCol0 : MODEL0;
     [[vk::location(5)]] float4 modelCol1 : MODEL1;
@@ -169,18 +176,38 @@ struct VertexOutput
 VertexOutput vertexMain(VertexInput input)
 {
     VertexOutput output;
-    float4 world = input.modelCol0 * input.position.x
-        + input.modelCol1 * input.position.y
-        + input.modelCol2 * input.position.z
-        + input.modelCol3;
-    output.normal = input.modelCol0.xyz * input.normal.x
-        + input.modelCol1.xyz * input.normal.y
-        + input.modelCol2.xyz * input.normal.z;
+    float3 position = input.position;
+    float3 normal = input.normal;
+    float3 tangent = input.tangent.xyz;
+    if (input.modelCol0.w > 0.5)
+    {
+        PoseWeights p = poseWeights(input.uv1, input.modelCol0.w - 1.0);
+        float4 row0 = pose.rows[p.rows.x] * p.weights.x
+            + pose.rows[p.rows.y] * p.weights.y
+            + pose.rows[p.rows.z] * p.weights.z;
+        float4 row1 = pose.rows[p.rows.x + 1] * p.weights.x
+            + pose.rows[p.rows.y + 1] * p.weights.y
+            + pose.rows[p.rows.z + 1] * p.weights.z;
+        float4 row2 = pose.rows[p.rows.x + 2] * p.weights.x
+            + pose.rows[p.rows.y + 2] * p.weights.y
+            + pose.rows[p.rows.z + 2] * p.weights.z;
+        float4 at = float4(position, 1.0);
+        position = float3(dot(row0, at), dot(row1, at), dot(row2, at));
+        normal = float3(dot(row0.xyz, normal), dot(row1.xyz, normal), dot(row2.xyz, normal));
+        tangent = float3(dot(row0.xyz, tangent), dot(row1.xyz, tangent), dot(row2.xyz, tangent));
+    }
+    float4 world = float4(input.modelCol0.xyz * position.x
+        + input.modelCol1.xyz * position.y
+        + input.modelCol2.xyz * position.z
+        + input.modelCol3.xyz, 1.0);
+    output.normal = input.modelCol0.xyz * normal.x
+        + input.modelCol1.xyz * normal.y
+        + input.modelCol2.xyz * normal.z;
     // Une instance en miroir retourne la bitangente.
     float mirror = dot(cross(input.modelCol0.xyz, input.modelCol1.xyz), input.modelCol2.xyz) < 0.0 ? -1.0 : 1.0;
-    output.tangent = float4(input.modelCol0.xyz * input.tangent.x
-        + input.modelCol1.xyz * input.tangent.y
-        + input.modelCol2.xyz * input.tangent.z, input.tangent.w * mirror);
+    output.tangent = float4(input.modelCol0.xyz * tangent.x
+        + input.modelCol1.xyz * tangent.y
+        + input.modelCol2.xyz * tangent.z, input.tangent.w * mirror);
     // Position éclairée : celle de la surface, avant l'avancée des
     // décalques (qui ne change que leur profondeur).
     output.world = world.xyz;

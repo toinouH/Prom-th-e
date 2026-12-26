@@ -312,6 +312,7 @@ fn bevy_pass_draws_instances_side_by_side() {
 fn textured_quad() -> ModelMesh {
     let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
     ModelMesh {
+        rig: None,
         vertices: corners
             .iter()
             .map(|&[x, y]| Vertex {
@@ -330,6 +331,60 @@ fn textured_quad() -> ModelMesh {
             index_count: 6,
         }],
         bounds: [[-0.5, -0.5, 0.0], [0.5, 0.5, 0.0]],
+    }
+}
+
+/// Trois carrés animés du même maillage, dont le haut suit deux segments à
+/// parts égales : aucun ne bouge, un seul monte d'un mètre, les deux montent.
+/// Chaque instance lit sa pose, et les poids se mêlent.
+#[test]
+fn bevy_pass_bends_posed_characters() {
+    use client_assets::rig::{Rig, SEGMENTS, pack};
+    let mut mesh = textured_quad();
+    mesh.rig = Some(Rig {
+        pivots: [Vec3::ZERO; SEGMENTS],
+    });
+    for vertex in &mut mesh.vertices {
+        vertex.uv1 = if vertex.position[1] > 0.0 {
+            pack([(2, 0.5), (14, 0.5)])
+        } else {
+            pack([(0, 1.0)])
+        };
+    }
+    let mesh = Arc::new(mesh);
+    let raised: [&[usize]; 3] = [&[], &[2], &[2, 14]];
+    let instances = raised.iter().enumerate().map(|(i, raised)| {
+        let mut pose = [Mat4::IDENTITY; SEGMENTS];
+        for segment in *raised {
+            pose[*segment] = Mat4::from_translation(Vec3::Y);
+        }
+        let place = Mat4::from_translation(Vec3::new(i as f32 * 1.4 - 1.4, -0.5, 0.0));
+        ModelInstance {
+            pose: Some(Arc::new(pose)),
+            ..ModelInstance::new(mesh.clone(), place)
+        }
+    });
+    let scene = ModelScene {
+        instances: instances.collect(),
+        ..ModelScene::default()
+    };
+    let camera = ModelCamera {
+        eye: Vec3::new(0.0, 0.0, 6.0),
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let Some(pixels) = render(scene, camera, "poses") else {
+        return;
+    };
+    let half = 6.0 * 20f32.to_radians().tan();
+    let place = |v: f32| ((v / half * 0.5 + 0.5) * SIZE as f32) as u32;
+    let background = pixel(&pixels, 2, 2);
+    // Hauteur atteinte par chaque carré : 0, 0,5 puis 1 m.
+    for (i, top) in [0.0f32, 0.5, 1.0].into_iter().enumerate() {
+        let column = place(i as f32 * 1.4 - 1.4);
+        let filled = |y: f32| pixel(&pixels, column, place(-y)) != background;
+        assert!(filled(top - 0.15), "carré {i} : trop bas");
+        assert!(!filled(top + 0.15), "carré {i} : trop haut");
     }
 }
 
@@ -369,6 +424,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
             .into_iter()
             .enumerate()
             .map(|(i, (base_color, color))| ModelInstance {
+                pose: None,
                 mesh: mesh.clone(),
                 transform: Mat4::from_translation(Vec3::new(i as f32 * 1.2 - 1.8, 0.0, 0.0)),
                 materials: Some(Arc::from([PartMaterial {
@@ -461,6 +517,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
     let faded = Arc::new(faded);
     let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
     let instance = |mesh: &Arc<ModelMesh>, x, materials| ModelInstance {
+        pose: None,
         mesh: mesh.clone(),
         transform: at(x),
         materials,
@@ -529,11 +586,13 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
     let scene = ModelScene {
         instances: vec![
             ModelInstance {
+                pose: None,
                 mesh: quad.clone(),
                 transform: Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)),
                 materials: material([255, 0, 0]),
             },
             ModelInstance {
+                pose: None,
                 mesh: quad.clone(),
                 transform: Mat4::from_scale_rotation_translation(
                     Vec3::splat(8.0),
@@ -588,6 +647,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
         Vec3::ZERO,
     );
     let instance = |base_color: &Arc<TextureData>, transform, hidden| ModelInstance {
+        pose: None,
         mesh: floor.clone(),
         transform,
         materials: Some(Arc::from([PartMaterial {
@@ -672,6 +732,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
         Mat4::from_translation(Vec3::new(x, 0.0, z)) * Mat4::from_scale(Vec3::splat(scale))
     };
     let instance = |texture, transform| ModelInstance {
+        pose: None,
         mesh: mesh.clone(),
         transform,
         materials: part(texture),
@@ -738,16 +799,19 @@ fn bevy_pass_blends_glass_and_adds_glows() {
     let scene = ModelScene {
         instances: vec![
             ModelInstance {
+                pose: None,
                 mesh: mesh.clone(),
                 transform: at(0.0, -1.0, 4.0),
                 materials: part(solid([255, 0, 0]), None, false),
             },
             ModelInstance {
+                pose: None,
                 mesh: mesh.clone(),
                 transform: at(-1.0, 0.0, 1.0),
                 materials: part(solid([0, 0, 255]), Some(0.5), false),
             },
             ModelInstance {
+                pose: None,
                 mesh: mesh.clone(),
                 transform: at(1.0, 0.0, 1.0),
                 materials: part(solid([0, 255, 0]), None, true),
@@ -801,6 +865,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
     }
     let scene = ModelScene {
         instances: vec![ModelInstance {
+            pose: None,
             mesh: Arc::new(quad),
             transform: Mat4::from_scale(Vec3::splat(4.0)),
             materials: Some(Arc::from([PartMaterial {
@@ -864,6 +929,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
     );
     let mesh = Arc::new(textured_quad());
     let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        pose: None,
         mesh: mesh.clone(),
         transform,
         materials: Some(Arc::from([PartMaterial {
@@ -948,6 +1014,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
     }
     let decal_mesh = Arc::new(flat);
     let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        pose: None,
         mesh: mesh.clone(),
         transform,
         materials: Some(Arc::from([PartMaterial {
@@ -974,6 +1041,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
                     * Mat4::from_scale(Vec3::splat(4.0)),
             ),
             ModelInstance {
+                pose: None,
                 mesh: decal_mesh,
                 ..instance(&decal, true, Mat4::from_scale(Vec3::splat(2.0)))
             },
@@ -1023,6 +1091,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
     );
     let mesh = Arc::new(textured_quad());
     let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        pose: None,
         mesh: mesh.clone(),
         transform,
         materials: Some(Arc::from([PartMaterial {
@@ -1085,6 +1154,7 @@ fn floor(
     let white =
         Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 8, [255; 3])).unwrap());
     ModelInstance {
+        pose: None,
         mesh: mesh.clone(),
         transform: Mat4::from_translation(at)
             * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)

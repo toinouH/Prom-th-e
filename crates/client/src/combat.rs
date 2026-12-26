@@ -12,6 +12,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::text::FontSize;
 use client_assets::model::{MeshPart, ModelMesh, Vertex};
+use client_assets::rig::{self, ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
 use client_game::{GameWorld, LocalPlayer, Prediction};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial};
@@ -189,6 +190,17 @@ pub struct Combat {
 }
 
 impl Combat {
+    /// Recul de l'arme du joueur, de 1 (coup parti) à 0.
+    pub fn kick(&self, now: f64) -> f32 {
+        self.fired_at
+            .map_or(0.0, |at| (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0))
+    }
+
+    /// L'arme d'un personnage, posée en `place`.
+    pub fn rifle(&mut self, place: Mat4) -> ModelInstance {
+        self.models.get_or_insert_with(Models::new).rifle.at(place)
+    }
+
     /// Une balle du joueur part de `state` : effets immédiats, d'après ce
     /// que montre l'écran.
     pub fn fired(&mut self, state: &PlayerState, game: &GameWorld, now: f64) {
@@ -298,6 +310,7 @@ impl Combat {
         now: f64,
         out: &mut Vec<ModelInstance>,
     ) {
+        let kick = self.kick(now);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
         self.blasts.retain(|(_, at)| now - at < BLAST);
@@ -378,9 +391,6 @@ impl Combat {
             return;
         };
         let look = (camera.target - camera.eye).normalize_or(Vec3::Z);
-        let kick = self
-            .fired_at
-            .map_or(0.0, |at| (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0));
         // Rechargement : l'arme s'abaisse puis revient.
         let half = player.kit.weapon.reload * 0.5;
         let lowered = if weapon.reload > 0.0 {
@@ -445,6 +455,7 @@ struct Model {
 impl Model {
     fn at(&self, transform: Mat4) -> ModelInstance {
         ModelInstance {
+            pose: None,
             mesh: self.mesh.clone(),
             transform,
             materials: Some(self.materials.clone()),
@@ -526,21 +537,46 @@ impl Models {
 pub fn robot() -> HeroModel {
     let (body, joint, head) = ([0.55, 0.57, 0.6], [0.1, 0.11, 0.13], [0.85, 0.35, 0.08]);
     let mut shape = Shape::default();
-    for (low, high, color) in [
-        ([-0.26, 0.75, -0.16], [0.26, 1.38, 0.16], body),
-        ([-0.2, 0.62, -0.12], [0.2, 0.75, 0.12], joint),
-        ([-0.22, 0.0, -0.1], [-0.05, 0.62, 0.1], body),
-        ([0.05, 0.0, -0.1], [0.22, 0.62, 0.1], body),
-        ([-0.36, 0.7, -0.08], [-0.28, 1.34, 0.08], joint),
-        ([0.28, 0.7, -0.08], [0.36, 1.34, 0.08], joint),
-        ([-0.05, 1.38, -0.05], [0.05, 1.46, 0.05], joint),
-        ([-0.14, 1.46, -0.14], [0.14, 1.78, 0.14], head),
-        ([-0.1, 1.6, 0.14], [0.1, 1.67, 0.16], joint),
-    ] {
+    let mut block = |segment, low: [f32; 3], high: [f32; 3], color| {
+        shape.segment = segment;
         shape.block(low.into(), high.into(), color);
+    };
+    block(TORSO, [-0.26, 0.98, -0.16], [0.26, 1.38, 0.16], body);
+    block(TORSO, [-0.05, 1.38, -0.05], [0.05, 1.46, 0.05], joint);
+    block(PELVIS, [-0.2, 0.8, -0.12], [0.2, 0.98, 0.12], joint);
+    block(HEAD, [-0.14, 1.46, -0.14], [0.14, 1.78, 0.14], head);
+    block(HEAD, [-0.1, 1.6, 0.14], [0.1, 1.67, 0.16], joint);
+    let mut pivots = [Vec3::ZERO; SEGMENTS];
+    (pivots[PELVIS], pivots[TORSO], pivots[HEAD]) = (Vec3::Y * 0.9, Vec3::Y * 0.98, Vec3::Y * 1.44);
+    for (side, x) in [(0, 1.0), (1, -1.0)] {
+        // Pavé centré sur `at`, entre deux hauteurs, décalé vers l'avant.
+        let mut limb = |segment, at: f32, [low, high]: [f32; 2], half: f32, front: f32, color| {
+            let (at, back) = (at * x, -half);
+            let (low, high) = ([at - half, low, back], [at + half, high, half + front]);
+            block(segment, low, high, color);
+        };
+        let (arm, leg) = (ARM + side * 3, LEG + side * 3);
+        limb(arm, 0.32, [1.08, 1.36], 0.05, 0.0, joint);
+        limb(arm + 1, 0.32, [0.83, 1.08], 0.045, 0.0, body);
+        limb(arm + 2, 0.32, [0.74, 0.83], 0.05, 0.0, joint);
+        limb(leg, 0.13, [0.48, 0.86], 0.085, 0.0, body);
+        limb(leg + 1, 0.13, [0.1, 0.48], 0.07, 0.0, body);
+        limb(leg + 2, 0.13, [0.0, 0.1], 0.075, 0.1, joint);
+        for (segment, at, height) in [
+            (arm, 0.32, 1.33),
+            (arm + 1, 0.32, 1.08),
+            (arm + 2, 0.32, 0.83),
+            (leg, 0.13, 0.86),
+            (leg + 1, 0.13, 0.48),
+            (leg + 2, 0.13, 0.08),
+        ] {
+            pivots[segment] = Vec3::new(at * x, height, 0.0);
+        }
     }
+    let mut mesh = shape.finish();
+    mesh.rig = Some(Rig { pivots });
     HeroModel {
-        mesh: Arc::new(shape.finish()),
+        mesh: Arc::new(mesh),
         materials: None,
     }
 }
@@ -558,7 +594,11 @@ fn vertex(position: Vec3, normal: Vec3, color: [f32; 3], weight: f32) -> Vertex 
 }
 
 #[derive(Default)]
-struct Shape(ModelMesh);
+struct Shape {
+    mesh: ModelMesh,
+    /// Segment du squelette que suivent les pavés suivants.
+    segment: usize,
+}
 
 impl Shape {
     /// Pavé aux faces planes.
@@ -573,12 +613,15 @@ impl Shape {
                     f32::from(u8::from(k == (axis + 1) % 3))
                 }));
                 let v = normal.cross(u);
-                let first = self.0.vertices.len() as u32;
+                let first = self.mesh.vertices.len() as u32;
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let corner = center + (normal + u * a + v * b) * half;
-                    self.0.vertices.push(vertex(corner, normal, color, 1.0));
+                    self.mesh.vertices.push(Vertex {
+                        uv1: rig::pack([(self.segment as u8, 1.0)]),
+                        ..vertex(corner, normal, color, 1.0)
+                    });
                 }
-                self.0
+                self.mesh
                     .indices
                     .extend([0, 1, 2, 0, 2, 3].map(|index| first + index));
             }
@@ -586,7 +629,7 @@ impl Shape {
     }
 
     fn finish(self) -> ModelMesh {
-        finish(self.0)
+        finish(self.mesh)
     }
 }
 

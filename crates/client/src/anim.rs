@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: MIT
+//! Mouvements des personnages, calculés à chaque image : aucun fichier
+//! d'animation, ni du jeu ni d'ailleurs. Une pose place les pieds et les
+//! mains, et chaque membre s'y plie ; le même code anime tout humanoïde dont
+//! `client_assets::rig` a reconnu le squelette.
+//!
+//! Les pieds au sol reculent exactement à la vitesse de déplacement : ils ne
+//! glissent pas, quelle que soit l'allure ou la direction.
+
+use std::f32::consts::{PI, TAU};
+
+use bevy::prelude::*;
+use client_assets::rig::{ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
+use client_render::Pose;
+
+/// Taille pour laquelle les distances de ce fichier sont écrites, en mètres
+/// (longueur de jambe) : elles suivent celle du personnage.
+const LEG_LENGTH: f32 = 0.9;
+/// Au-delà, un déplacement est une téléportation, en m/s.
+const JUMP_CUT: f32 = 40.0;
+
+/// Ce que fait un personnage à cette image.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Motion {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    /// En l'air ; `None` : à deviner d'après la vitesse verticale.
+    pub airborne: Option<bool>,
+    pub sprinting: bool,
+    /// Tient une arme à deux mains.
+    pub armed: bool,
+    /// Recul de l'arme, de 0 à 1.
+    pub kick: f32,
+}
+
+/// Allure d'un personnage, suivie d'une image à l'autre.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Animator {
+    last: Option<(Vec3, f64)>,
+    /// Vitesse lissée dans le repère du personnage (x : gauche, z : avant).
+    velocity: Vec3,
+    /// Avancée du cycle de marche, de 0 à 1.
+    phase: f32,
+    /// Passage en l'air et à la course, de 0 à 1.
+    air: f32,
+    run: f32,
+}
+
+/// Une pose, et la place de l'arme (repère du personnage) s'il en tient une.
+#[derive(Clone, Debug)]
+pub struct Posed {
+    pub pose: Pose,
+    pub weapon: Option<Mat4>,
+}
+
+impl Animator {
+    /// Avance jusqu'à `now` et calcule la pose.
+    pub fn update(&mut self, rig: &Rig, motion: &Motion, now: f64) -> Posed {
+        let size = rig.leg_length() / LEG_LENGTH;
+        let (from, at) = self
+            .last
+            .replace((motion.position, now))
+            .unwrap_or((motion.position, now));
+        let dt = (now - at).clamp(0.0, 0.25) as f32;
+        if dt > 0.0 {
+            let moved = (motion.position - from) / dt;
+            let local = Quat::from_rotation_y(-motion.yaw) * moved;
+            let local = if local.length() > JUMP_CUT {
+                Vec3::ZERO
+            } else {
+                local
+            };
+            let ease = |rate: f32| 1.0 - (-rate * dt).exp();
+            self.velocity += (local - self.velocity) * ease(12.0);
+            let airborne = motion.airborne.unwrap_or(self.velocity.y.abs() > 2.5);
+            self.air += (f32::from(u8::from(airborne)) - self.air) * ease(12.0);
+            self.run += (f32::from(u8::from(motion.sprinting)) - self.run) * ease(10.0);
+            let flat = self.velocity.with_y(0.0) / size;
+            let cycle = stride(flat.length(), flat.normalize_or(Vec3::Z));
+            self.phase = (self.phase + flat.length() * dt / cycle).fract();
+        }
+        self.pose(rig, motion, size)
+    }
+
+    fn pose(&self, rig: &Rig, motion: &Motion, size: f32) -> Posed {
+        let flat = self.velocity.with_y(0.0) / size;
+        let speed = flat.length();
+        let heading = flat.normalize_or(Vec3::Z);
+        // De l'arrêt à la marche, sans à-coup.
+        let moving = smooth(speed / 0.8) * (1.0 - self.air);
+        let beat = (self.phase * TAU * 2.0).cos();
+
+        let mut skeleton = Skeleton::new(rig);
+        let bob = -0.05 * moving + 0.025 * beat * moving - 0.06 * self.air;
+        let twist = (self.phase * TAU).cos() * 0.12 * moving * heading.z;
+        skeleton.turn(PELVIS, Vec3::Y * bob * size, Quat::from_rotation_y(-twist));
+
+        // Buste : penché vers où l'on va, et vers où l'on vise.
+        let lean = Quat::from_rotation_x(
+            (0.1 + 0.16 * self.run) * moving * heading.z * (speed / 5.5).min(1.5),
+        ) * Quat::from_rotation_z(-0.06 * moving * heading.x);
+        let bend = Quat::from_rotation_x(-motion.pitch * 0.35);
+        let shoulders = Quat::from_rotation_y(if motion.armed { 0.0 } else { twist * 1.5 });
+        skeleton.follow(TORSO, PELVIS, shoulders * lean * bend);
+        skeleton.follow(HEAD, TORSO, Quat::from_rotation_x(-motion.pitch * 0.8));
+
+        for side in 0..2 {
+            self.leg(&mut skeleton, side, heading, speed, moving, size);
+        }
+        let weapon = if motion.armed {
+            Some(self.hold(&mut skeleton, motion, beat * moving, size))
+        } else {
+            for side in 0..2 {
+                self.swing(&mut skeleton, side, moving, speed, size);
+            }
+            None
+        };
+        Posed {
+            pose: skeleton.pose(),
+            weapon,
+        }
+    }
+
+    /// Une jambe : le pied au sol recule avec lui, puis revient en l'air.
+    fn leg(
+        &self,
+        skeleton: &mut Skeleton,
+        side: usize,
+        heading: Vec3,
+        speed: f32,
+        moving: f32,
+        size: f32,
+    ) {
+        let segment = LEG + side * 3;
+        let rest = skeleton.rig.pivots[segment + 2];
+        let (along, lift, tip) = step(
+            (self.phase + side as f32 * 0.5).fract(),
+            speed,
+            stride(speed, heading),
+        );
+        // En l'air : une jambe en avant, l'autre en arrière, repliées.
+        let tuck = if side == 0 {
+            Vec3::new(0.0, 0.26, 0.16)
+        } else {
+            Vec3::new(0.0, 0.14, -0.2)
+        };
+        let offset = (heading * along + Vec3::Y * lift) * moving + tuck * self.air;
+        skeleton.reach(segment, PELVIS, rest + offset * size, Vec3::Z);
+        let tip = tip * moving * heading.z + 0.35 * self.air;
+        skeleton.follow(segment + 2, segment + 1, Quat::from_rotation_x(tip));
+    }
+
+    /// Bras ballants, à l'opposé des jambes.
+    fn swing(&self, skeleton: &mut Skeleton, side: usize, moving: f32, speed: f32, size: f32) {
+        let segment = ARM + side * 3;
+        let shoulder = skeleton.place(segment, TORSO);
+        let outward = if side == 0 { 1.0 } else { -1.0 };
+        let wave = -((self.phase + side as f32 * 0.5) * TAU).cos() * moving;
+        let effort = (speed / 5.5).min(1.4);
+        let length = skeleton.length(segment);
+        let hand = Vec3::new(
+            outward * 0.1,
+            -0.9 + 0.3 * moving * effort,
+            0.1 + (0.45 * wave + 0.12 * moving) * effort,
+        );
+        let spread = Vec3::new(outward * 0.25, 0.25, 0.0) * self.air * size;
+        skeleton.reach(
+            segment,
+            TORSO,
+            shoulder + hand * length + spread,
+            Vec3::new(outward * 0.3, 0.0, -1.0),
+        );
+        skeleton.follow_rigid(segment + 2, segment + 1);
+    }
+
+    /// Arme tenue à deux mains : épaulée, ou en travers du corps en course.
+    fn hold(&self, skeleton: &mut Skeleton, motion: &Motion, beat: f32, size: f32) -> Mat4 {
+        let [left, right] = [ARM, ARM + 3].map(|segment| skeleton.place(segment, TORSO));
+        let chest = (left + right) * 0.5;
+        let aim = Quat::from_rotation_x(-motion.pitch);
+        let turn =
+            aim * Quat::from_rotation_y(0.9 * self.run) * Quat::from_rotation_x(0.35 * self.run);
+        let raised = aim * Vec3::new(-0.13, -0.13, 0.2 - 0.04 * motion.kick);
+        let across = Vec3::new(-0.17, -0.3, 0.2);
+        let grip = chest + (raised.lerp(across, self.run) + Vec3::Y * 0.012 * beat) * size;
+        let fore = grip + turn * Vec3::new(0.0, 0.03, 0.24) * size;
+        for (segment, hand, outward) in [(ARM + 3, grip, -1.0), (ARM, fore, 1.0)] {
+            // Le poignet est un peu avant la paume.
+            let shoulder = skeleton.place(segment, TORSO);
+            let wrist = hand - (hand - shoulder).normalize_or_zero() * 0.07 * size;
+            skeleton.reach(segment, TORSO, wrist, Vec3::new(outward * 0.7, -1.0, -0.3));
+            skeleton.follow_rigid(segment + 2, segment + 1);
+        }
+        Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, grip - turn * GRIP * size)
+    }
+}
+
+/// Poignée de l'arme, dans le repère de son modèle.
+const GRIP: Vec3 = Vec3::new(0.0, -0.07, -0.05);
+
+/// Longueur d'un cycle (deux pas) à cette vitesse, en mètres ; plus courte de
+/// côté, où les jambes se croisent.
+fn stride(speed: f32, heading: Vec3) -> f32 {
+    (1.0 + 0.31 * speed) * (1.0 - 0.35 * heading.x.abs())
+}
+
+/// Place d'un pied dans son cycle : distance vers l'avant, hauteur, et
+/// bascule de la pointe vers le bas.
+fn step(phase: f32, speed: f32, stride: f32) -> (f32, f32, f32) {
+    // Part du cycle passée au sol : plus on va vite, moins il y en a.
+    let ground = (0.62 - 0.04 * speed).clamp(0.3, 0.6);
+    let reach = stride * ground;
+    if phase < ground {
+        return (reach * (0.5 - phase / ground), 0.0, 0.0);
+    }
+    let part = (phase - ground) / (1.0 - ground);
+    let height = 0.08 + 0.035 * speed.min(9.0);
+    let lift = (part * PI).sin() * height;
+    // Talon levé au départ, pointe relevée à l'arrivée.
+    let tip = (part * PI).sin() * (1.0 - 1.6 * part) * (0.3 + 0.12 * speed.min(6.0));
+    (reach * (smooth(part) - 0.5), lift, tip)
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Articulations en cours de placement : pour chaque segment, où est son
+/// point de rotation et de combien il a tourné.
+struct Skeleton<'a> {
+    rig: &'a Rig,
+    places: [Vec3; SEGMENTS],
+    turns: [Quat; SEGMENTS],
+}
+
+impl<'a> Skeleton<'a> {
+    fn new(rig: &'a Rig) -> Self {
+        Self {
+            rig,
+            places: rig.pivots,
+            turns: [Quat::IDENTITY; SEGMENTS],
+        }
+    }
+
+    fn turn(&mut self, segment: usize, shift: Vec3, turn: Quat) {
+        self.places[segment] = self.rig.pivots[segment] + shift;
+        self.turns[segment] = turn;
+    }
+
+    /// Place d'un segment porté par `parent`.
+    fn place(&self, segment: usize, parent: usize) -> Vec3 {
+        let arm = self.rig.pivots[segment] - self.rig.pivots[parent];
+        self.places[parent] + self.turns[parent] * arm
+    }
+
+    /// Porté par `parent`, avec sa propre orientation (repère du personnage).
+    fn follow(&mut self, segment: usize, parent: usize, turn: Quat) {
+        self.places[segment] = self.place(segment, parent);
+        self.turns[segment] = turn;
+    }
+
+    /// Porté par `parent`, et orienté comme lui.
+    fn follow_rigid(&mut self, segment: usize, parent: usize) {
+        self.follow(segment, parent, self.turns[parent]);
+    }
+
+    /// Longueur d'un membre.
+    fn length(&self, upper: usize) -> f32 {
+        let [a, b, c] = [0, 1, 2].map(|part| self.rig.pivots[upper + part]);
+        a.distance(b) + b.distance(c)
+    }
+
+    /// Plie un membre porté par `parent` pour amener son extrémité en
+    /// `target`, le coude ou le genou vers `pole`.
+    fn reach(&mut self, upper: usize, parent: usize, target: Vec3, pole: Vec3) {
+        let [a, b, c] = [0, 1, 2].map(|part| self.rig.pivots[upper + part]);
+        let root = self.place(upper, parent);
+        let (first, second) = (a.distance(b), b.distance(c));
+        let to = target - root;
+        let distance = to
+            .length()
+            .clamp((first - second).abs() + 1e-3, (first + second) * 0.999);
+        let along = to.normalize_or(Vec3::NEG_Y);
+        let side = (pole - along * pole.dot(along)).normalize_or(along.any_orthonormal_vector());
+        // Loi des cosinus : avancée puis écart du coude.
+        let ahead = (first * first - second * second + distance * distance) / (2.0 * distance);
+        let aside = (first * first - ahead * ahead).max(0.0).sqrt();
+        let middle = root + along * ahead + side * aside;
+        let end = root + along * distance;
+        let upper_turn = turn_between(b - a, middle - root);
+        let lower = upper_turn * (c - b);
+        self.places[upper] = root;
+        self.turns[upper] = upper_turn;
+        self.places[upper + 1] = middle;
+        self.turns[upper + 1] = turn_between(lower, end - middle) * upper_turn;
+        self.places[upper + 2] = end;
+    }
+
+    fn pose(&self) -> Pose {
+        std::array::from_fn(|segment| {
+            Mat4::from_rotation_translation(self.turns[segment], self.places[segment])
+                * Mat4::from_translation(-self.rig.pivots[segment])
+        })
+    }
+}
+
+fn turn_between(from: Vec3, to: Vec3) -> Quat {
+    Quat::from_rotation_arc(from.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::robot;
+
+    const DT: f64 = 1.0 / 120.0;
+
+    fn rig() -> Rig {
+        robot().mesh.rig.clone().expect("le robot a un squelette")
+    }
+
+    /// Place d'une articulation dans une pose.
+    fn joint(rig: &Rig, pose: &Pose, segment: usize) -> Vec3 {
+        pose[segment].transform_point3(rig.pivots[segment])
+    }
+
+    #[test]
+    fn standing_still_keeps_the_feet_in_place() {
+        let rig = rig();
+        let mut animator = Animator::default();
+        for index in 0..60 {
+            let posed = animator.update(&rig, &Motion::default(), f64::from(index) * DT);
+            for foot in [LEG + 2, LEG + 5] {
+                assert!(joint(&rig, &posed.pose, foot).distance(rig.pivots[foot]) < 0.01);
+            }
+        }
+    }
+
+    /// Dans toutes les directions et à toutes les allures, un pied posé ne
+    /// glisse pas sur le sol.
+    #[test]
+    fn planted_feet_do_not_slide() {
+        let rig = rig();
+        for (speed, direction) in [
+            (1.5, 0.0f32),
+            (5.5, 0.0),
+            (5.5, 1.57),
+            (5.5, PI),
+            (8.25, 0.0),
+        ] {
+            let mut animator = Animator::default();
+            let velocity = Vec3::new(direction.sin(), 0.0, direction.cos()) * speed;
+            let (mut last, mut planted, mut slid) = ([None; 2], 0, 0.0f32);
+            for index in 0..600u32 {
+                let now = f64::from(index) * DT;
+                let motion = Motion {
+                    position: velocity * now as f32,
+                    ..default()
+                };
+                let posed = animator.update(&rig, &motion, now);
+                for (side, last) in last.iter_mut().enumerate() {
+                    let foot = LEG + side * 3 + 2;
+                    let local = joint(&rig, &posed.pose, foot);
+                    let world = motion.position + local;
+                    let low = local.y < rig.pivots[foot].y + 0.0005;
+                    if let Some(before) = last.filter(|_| low && index > 120) {
+                        planted += 1;
+                        slid = slid.max(world.distance(before));
+                    }
+                    *last = low.then_some(world);
+                }
+            }
+            assert!(planted > 100, "{speed} m/s : {planted}");
+            // Moins du quart du chemin parcouru en une image.
+            assert!(slid < speed * DT as f32 * 0.25, "{speed} m/s : {slid}");
+        }
+    }
+
+    /// Les membres gardent leur longueur, quoi que fasse le personnage.
+    #[test]
+    fn limbs_keep_their_length() {
+        let rig = rig();
+        let mut animator = Animator::default();
+        for index in 0..400u32 {
+            let t = index as f32 * 0.02;
+            let motion = Motion {
+                position: Vec3::new(t.sin() * 3.0, (t * 2.0).sin().max(0.0), t * 5.0),
+                yaw: t,
+                pitch: (t * 1.7).sin() * 1.5,
+                sprinting: index % 100 > 50,
+                armed: index % 80 > 40,
+                ..default()
+            };
+            let posed = animator.update(&rig, &motion, f64::from(index) * 0.02);
+            assert_eq!(posed.weapon.is_some(), motion.armed);
+            for limb in [ARM, ARM + 3, LEG, LEG + 3] {
+                for part in 0..2 {
+                    let place = |segment| joint(&rig, &posed.pose, segment);
+                    let length = place(limb + part).distance(place(limb + part + 1));
+                    let rest = rig.pivots[limb + part].distance(rig.pivots[limb + part + 1]);
+                    assert!((length - rest).abs() < 1e-3, "{limb} {part}");
+                }
+            }
+            assert!(posed.pose.iter().all(|m| m.is_finite()));
+        }
+    }
+
+    /// Arme en joue : les deux mains la tiennent, dans l'axe du regard.
+    #[test]
+    fn the_weapon_points_where_the_character_looks() {
+        let rig = rig();
+        for pitch in [-0.8f32, 0.0, 0.8] {
+            let motion = Motion {
+                pitch,
+                armed: true,
+                ..default()
+            };
+            let posed = Animator::default().update(&rig, &motion, 0.0);
+            let weapon = posed.weapon.unwrap();
+            let barrel = weapon.transform_vector3(Vec3::Z).normalize();
+            assert!((barrel.y - pitch.sin()).abs() < 1e-3);
+            let grip = weapon.transform_point3(GRIP);
+            let hand = joint(&rig, &posed.pose, ARM + 5);
+            assert!(
+                hand.distance(grip) < 0.12,
+                "{pitch} : {}",
+                hand.distance(grip)
+            );
+        }
+    }
+}

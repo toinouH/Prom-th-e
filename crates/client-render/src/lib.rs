@@ -31,8 +31,8 @@ pub use backend::GraphicsBackend;
 pub use lamps::{LampFrame, LampMaps, LampShadows};
 pub use lighting::{Lighting, LightingLevel, MapLight, Reflections, ShadowQuality, Sun};
 pub use model::{
-    DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, RenderPending, RenderStatsLog,
-    TranslucentOpacity,
+    DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, Pose, RenderPending,
+    RenderStatsLog, TranslucentOpacity,
 };
 pub use quality::{GpuCapabilities, QualityTier};
 pub use resolution::Resolution;

@@ -11,6 +11,7 @@
 
 pub mod library;
 pub mod model;
+pub mod rig;
 pub mod texture;
 
 use std::collections::HashSet;

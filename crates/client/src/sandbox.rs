@@ -19,6 +19,7 @@ use client_game::{Flight, PlayerInput, shown_position};
 use client_net::game::{Command, PlayerState};
 use client_render::ModelCamera;
 use promethee_sim::MAX_PITCH;
+use promethee_sim::collision::flags;
 use promethee_sim::combat::EYE_HEIGHT;
 
 use crate::combat::{Combat, Offline};
@@ -46,6 +47,9 @@ pub struct Input {
 #[derive(Resource, Debug, Default)]
 pub struct View {
     pub distance: f32,
+    /// Décalage vers l'épaule droite, pour voir ce que l'on vise ; 0 dans
+    /// les mesures, comparables d'une version à l'autre.
+    pub shoulder: f32,
 }
 
 impl View {
@@ -359,13 +363,14 @@ fn predict(
 }
 
 fn follow_camera(
-    time: Res<Time>,
-    fixed: Res<Time<Fixed>>,
+    (time, fixed): (Res<Time>, Res<Time<Fixed>>),
     (scroll, keys): (Res<AccumulatedMouseScroll>, Res<ButtonInput<KeyCode>>),
     (input, menu): (Res<Input>, Res<Menu>),
     mut game: ResMut<Game>,
     mut camera: ResMut<ModelCamera>,
     mut view: ResMut<View>,
+    // Inverse de la distance visée, lissé.
+    mut focus: Local<f32>,
 ) {
     let notches = match scroll.unit {
         MouseScrollUnit::Line => scroll.delta.y,
@@ -392,13 +397,32 @@ fn follow_camera(
     let look = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);
     // Recul de la caméra, raccourci si un mur ou un plafond s'interpose
     // (avec la géométrie de la carte), sinon gardé au-dessus des pieds.
-    let mut reach = distance;
-    if let Some(world) = &player.world
-        && let Some(hit) = world.raycast(target.to_array(), (-look).to_array(), distance)
-    {
-        reach = (hit.distance - CAMERA_MARGIN).max(0.1);
+    let clear = |from: Vec3, direction: Vec3, length: f32| {
+        let world = player.world.as_ref();
+        world
+            .and_then(|world| world.raycast(from.to_array(), direction.to_array(), length))
+            .map_or(length, |hit| (hit.distance - CAMERA_MARGIN).max(0.1))
+    };
+    let mut from = target;
+    if view.shoulder > 0.0 && !view.first_person() {
+        let right = Vec3::new(-cos_yaw, 0.0, sin_yaw);
+        from += right * clear(target, right, view.shoulder);
+        // La caméra vise le point que toucherait une balle : le réticule
+        // reste juste malgré le décalage.
+        let aimed = player.world.as_ref().and_then(|world| {
+            world.raycast_past(
+                target.to_array(),
+                look.to_array(),
+                200.0,
+                flags::PLAYER_ONLY,
+            )
+        });
+        let aimed = aimed.map_or(200.0, |hit| hit.distance.max(3.0));
+        let ease = 1.0 - (-SMOOTHING * time.delta_secs()).exp();
+        *focus += (1.0 / aimed - *focus) * ease;
+        target += look / focus.max(1.0 / 200.0);
     }
-    let mut eye = target - look * reach;
+    let mut eye = from - look * clear(from, -look, distance);
     if view.first_person() {
         (eye, target) = (target, target + look);
     } else if player.world.is_none() {

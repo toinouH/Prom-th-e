@@ -192,10 +192,15 @@ fn write_struct(
                 code,
                 "                for (c, value) in element.iter().enumerate() {{"
             );
+            // Pas de « 0 + » dans le code généré (clippy).
+            let base = match field.offset {
+                0 => String::new(),
+                offset => format!("{offset} + "),
+            };
             let _ = writeln!(
                 code,
-                "                    let start = {} + i * {element_stride} + c * {};",
-                field.offset, field.stride
+                "                    let start = {base}i * {element_stride} + c * {};",
+                field.stride
             );
             let _ = writeln!(
                 code,

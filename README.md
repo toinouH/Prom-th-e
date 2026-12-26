@@ -89,7 +89,7 @@ Dans RustRover, les configurations partagées `Promethee (carte)` et `Tests` son
 
 Les héros et les maps se rangent à côté de l'exécutable, dans `resources/heroes/<nom>/` et `resources/maps/<nom>/`. Chaque paquet a un `manifest.json` (tailles, empreintes SHA-256) ; au démarrage, le client vérifie tout et ignore les paquets invalides en le signalant dans le journal. Les paquets se créent avec [`promethee-pack`](tooling/) ; les snapshots de bureau contiennent déjà le mannequin de test (`heroes/mannequin`, CC0, voir [`assets/test/`](assets/test/)).
 
-Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) sur un sol en damier, dans sa pose de référence, avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang), et on le pilote : clic pour capturer la souris (Échap la libère et ouvre le menu des réglages graphiques), ZQSD en AZERTY ou WASD en QWERTY (touches physiques), espace pour sauter, souris pour regarder, clic gauche pour tirer, R pour recharger, V ou molette pour passer de la première à la troisième personne. `--orbit` revient à la simple visionneuse (rotation automatique, clic gauche maintenu pour tourner autour). Pas encore de textures ni d'animations : chaque partie prend la couleur de base de son matériau (blanc pour les imports DataTool, en attendant la lecture des `.owmat`). Un héros absent ou illisible est signalé dans le journal, et un robot de secours, fait de pavés, prend sa place.
+Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee --hero soldier-76`) sur un sol en damier, animé (voir plus bas), avec le shader Slang [`model.slang`](crates/client-shaders/shaders/model.slang), et on le pilote : clic pour capturer la souris (Échap la libère et ouvre le menu des réglages graphiques), ZQSD en AZERTY ou WASD en QWERTY (touches physiques), espace pour sauter, souris pour regarder, clic gauche pour tirer, R pour recharger, V ou molette pour passer de la première à la troisième personne. `--orbit` revient à la simple visionneuse (rotation automatique, clic gauche maintenu pour tourner autour). Une partie sans texture prend la couleur de base de son matériau. Un héros absent ou illisible est signalé dans le journal, et un robot de secours, fait de pavés, prend sa place.
 
 ## Jouer en réseau : le serveur de Prométhée
 
@@ -101,6 +101,10 @@ promethee --connect 127.0.0.1 --map practice-range --hero soldier-76
 ```
 
 `--protocol promethee` est le défaut (`[server] protocol` dans `promethee.toml`). Sous Windows, `essai-serveur.bat [backend] [héros] [carte] [joueurs]` lance le serveur et un ou plusieurs clients. En v2 : entrée en partie (`Hello` / `Welcome`), commandes renvoyées jusqu'à leur acquittement, état complet à chaque pas (`Snapshot`), tirs, ping ; ni chiffrement ni authentification encore. Le plan est dans le document de conception (section « Serveur natif Prométhée »).
+
+### Mouvements des personnages
+
+Marche, course, saut, visée : tout est calculé par [`anim.rs`](crates/client/src/anim.rs), sans aucun fichier d'animation. Le squelette du modèle est réduit à 15 segments reconnus par leur géométrie ([`rig.rs`](crates/client-assets/src/rig.rs)), donc le même code anime n'importe quel humanoïde importé ; un modèle non reconnu garde sa pose de référence. Les pieds et les mains sont placés, les membres s'y plient, et un pied posé ne glisse pas. La carte graphique déforme le maillage ([`pose.slang`](crates/client-shaders/shaders/modules/pose.slang)), pour 20 personnages au plus à la fois. Pas de mouvement avec `--captures` ni `--orbit`.
 
 ### Tir et robots d'entraînement
 

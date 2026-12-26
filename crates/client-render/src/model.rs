@@ -37,6 +37,7 @@ use bevy::render::view::{Msaa, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use client_assets::model::{ModelMesh, Vertex};
+use client_assets::rig::SEGMENTS;
 use client_assets::texture::TextureData;
 use client_shaders::{MODEL, SHADOW, Stage, model, shadow};
 use glam::camera::rh::{proj::directx::perspective, view::look_at_mat4};
@@ -123,6 +124,17 @@ pub struct PartMaterial {
     pub surface: Option<Arc<TextureData>>,
 }
 
+/// Pose d'un personnage : déplacement de chaque segment (`client_assets::rig`)
+/// depuis la pose de référence, dans le repère du modèle.
+pub type Pose = [Mat4; SEGMENTS];
+
+/// Personnages animés au plus dans une image ; les suivants gardent leur
+/// pose de référence (`MAX_POSES` de `pose.slang`).
+pub const MAX_POSES: usize = model::PoseParams::SIZE / POSE_SIZE;
+/// Taille d'une pose : trois lignes de quatre flottants par segment.
+const POSE_SIZE: usize = SEGMENTS * 48;
+const _: () = assert!(MAX_POSES == 20 && shadow::PoseParams::SIZE == model::PoseParams::SIZE);
+
 /// Un modèle placé dans la scène.
 #[derive(Clone, Debug)]
 pub struct ModelInstance {
@@ -132,6 +144,8 @@ pub struct ModelInstance {
     /// Matériau de chaque partie du maillage. `None`, ou une partie sans
     /// entrée : couleur des sommets seule.
     pub materials: Option<Arc<[PartMaterial]>>,
+    /// Pose, pour un maillage qui a un squelette (`ModelMesh::rig`).
+    pub pose: Option<Arc<Pose>>,
 }
 
 impl ModelInstance {
@@ -141,6 +155,7 @@ impl ModelInstance {
             mesh,
             transform,
             materials: None,
+            pose: None,
         }
     }
 }
@@ -366,6 +381,9 @@ struct ModelPipeline {
     shadow_layout: BindGroupLayoutDescriptor,
     shadow_shader: Handle<Shader>,
     shadow_uniform: Buffer,
+    /// Poses des personnages animés, et ce qui y est écrit.
+    poses: Buffer,
+    pose_bytes: Vec<u8>,
     /// Un groupe par zone (vide : pas encore créés).
     shadow_bind_groups: Vec<BindGroup>,
     /// Vue-projection du soleil pour chaque zone à cette image (ombre active).
@@ -576,8 +594,10 @@ impl Casters {
                 for value in &entry.record[..16] {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
-                // Le reste de la fiche ne sert pas à l'ombre.
-                bytes.resize(bytes.len() + (INSTANCE_FLOATS - 16) * 4, 0);
+                // Le reste de la fiche ne sert pas à l'ombre ; la pose y est
+                // notée pour redessiner l'ombre quand elle change.
+                bytes.extend_from_slice(&entry.pose.to_le_bytes());
+                bytes.resize(bytes.len() + (INSTANCE_FLOATS - 17) * 4, 0);
                 next += 1;
             }
             if next > start {
@@ -807,6 +827,16 @@ fn init_model_pipeline(
                 count: None,
             },
             BindGroupLayoutEntry {
+                binding: model::pose::BINDING,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            BindGroupLayoutEntry {
                 binding: model::projections::BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Texture {
@@ -872,16 +902,28 @@ fn init_model_pipeline(
     );
     let shadow_layout = BindGroupLayoutDescriptor::new(
         "model_shadow",
-        &[BindGroupLayoutEntry {
-            binding: shadow::sun::BINDING,
-            visibility: ShaderStages::VERTEX,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
+        &[
+            BindGroupLayoutEntry {
+                binding: shadow::sun::BINDING,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            BindGroupLayoutEntry {
+                binding: shadow::pose::BINDING,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
     );
     let textures_layout = BindGroupLayoutDescriptor::new(
         "model_base_colors",
@@ -939,7 +981,15 @@ fn init_model_pipeline(
         usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let poses = device.create_buffer(&BufferDescriptor {
+        label: Some("model_poses"),
+        size: model::PoseParams::SIZE as u64,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(ModelPipeline {
+        poses,
+        pose_bytes: Vec::new(),
         layout,
         textures_layout,
         shader: shader.model.clone(),
@@ -1126,11 +1176,18 @@ fn shadow_pipeline_descriptor(pipeline: &ModelPipeline) -> RenderPipelineDescrip
                 VertexBufferLayout {
                     array_stride: Vertex::SIZE as u64,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: vec![VertexAttribute {
-                        format: VertexFormat::Float32x3,
-                        offset: 0,
-                        shader_location: 0,
-                    }],
+                    attributes: vec![
+                        VertexAttribute {
+                            format: VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        VertexAttribute {
+                            format: VertexFormat::Float32x2,
+                            offset: 48,
+                            shader_location: 12,
+                        },
+                    ],
                 },
                 VertexBufferLayout {
                     array_stride: INSTANCE_SIZE,
@@ -1397,6 +1454,8 @@ struct Entry {
     record: [f32; INSTANCE_FLOATS],
     center: Vec3,
     radius: f32,
+    /// Empreinte de la pose (0 : aucune).
+    pose: u32,
 }
 
 /// Clé d'un lot : (passe, tableaux de couleur et d'occlusion, de relief et de
@@ -1407,6 +1466,8 @@ type GroupKey = (u8, usize, usize, (usize, usize), usize, usize);
 /// Instances rangées par lot.
 #[derive(Default)]
 struct Groups {
+    /// Poses des personnages animés, prêtes à envoyer.
+    poses: Vec<u8>,
     batches: BTreeMap<GroupKey, Vec<Entry>>,
     /// Une entrée par instance translucide : triées à chaque image.
     translucent: Vec<(GroupKey, Entry)>,
@@ -1500,7 +1561,32 @@ fn group(
     for instance in instances {
         let mut record = [0f32; INSTANCE_FLOATS];
         record[..16].copy_from_slice(&instance.transform.to_cols_array());
-        let (center, radius) = bounding_sphere(instance);
+        let (center, mut radius) = bounding_sphere(instance);
+        let mut print = 0;
+        if let Some(pose) = instance
+            .pose
+            .as_ref()
+            .filter(|_| instance.mesh.rig.is_some())
+            && groups.poses.len() < MAX_POSES * POSE_SIZE
+        {
+            let start = groups.poses.len();
+            for matrix in pose.iter() {
+                let rows = matrix.transpose().to_cols_array();
+                groups
+                    .poses
+                    .extend(rows[..12].iter().flat_map(|v| v.to_le_bytes()));
+            }
+            record[3] = (start / POSE_SIZE) as f32 + 1.0;
+            print = groups.poses[start..]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .fold(1u32, |sum, v| {
+                    sum.rotate_left(5) ^ u32::from_le_bytes(*v).wrapping_mul(0x9E37_79B1)
+                });
+            // Bras et jambes sortent de la boîte de la pose de référence.
+            radius *= 1.4;
+        }
         for part in 0..instance.mesh.parts.len() {
             let material = instance
                 .materials
@@ -1578,6 +1664,7 @@ fn group(
                 record,
                 center,
                 radius,
+                pose: print,
             };
             let key = (
                 pass,
@@ -1731,6 +1818,10 @@ fn upload_scene(
     }
     let mut mobile = Groups::default();
     group(&scene.instances, arrays, opacity, &mut mobile);
+    if !mobile.poses.is_empty() && mobile.poses != pipeline.pose_bytes {
+        queue.write_buffer(&pipeline.poses, 0, &mobile.poses);
+        pipeline.pose_bytes = std::mem::take(&mut mobile.poses);
+    }
     let fixed = &pipeline.fixed.as_ref().expect("lots de la carte").groups;
 
     // Ce que la caméra peut voir.
@@ -2041,6 +2132,10 @@ fn prepare_model(
                         resource: pipeline.uniform.as_entire_binding(),
                     },
                     BindGroupEntry {
+                        binding: model::pose::BINDING,
+                        resource: pipeline.poses.as_entire_binding(),
+                    },
+                    BindGroupEntry {
                         binding: model::projections::BINDING,
                         resource: BindingResource::TextureView(projections),
                     },
@@ -2086,14 +2181,20 @@ fn prepare_model(
                 device.create_bind_group(
                     "model_shadow",
                     &layout,
-                    &[BindGroupEntry {
-                        binding: shadow::sun::BINDING,
-                        resource: BindingResource::Buffer(BufferBinding {
-                            buffer: &pipeline.shadow_uniform,
-                            offset: zone * SHADOW_STRIDE,
-                            size: std::num::NonZeroU64::new(shadow::ShadowParams::SIZE as u64),
-                        }),
-                    }],
+                    &[
+                        BindGroupEntry {
+                            binding: shadow::sun::BINDING,
+                            resource: BindingResource::Buffer(BufferBinding {
+                                buffer: &pipeline.shadow_uniform,
+                                offset: zone * SHADOW_STRIDE,
+                                size: std::num::NonZeroU64::new(shadow::ShadowParams::SIZE as u64),
+                            }),
+                        },
+                        BindGroupEntry {
+                            binding: shadow::pose::BINDING,
+                            resource: pipeline.poses.as_entire_binding(),
+                        },
+                    ],
                 )
             })
             .collect();

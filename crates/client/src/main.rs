@@ -9,6 +9,7 @@
 //! la variable `WGPU_BACKEND`, puis le fichier, puis le défaut de la
 //! plateforme (voir `client_render::backend`).
 
+mod anim;
 #[cfg(not(target_arch = "wasm32"))]
 mod captures;
 mod cli;
@@ -231,11 +232,19 @@ fn main() {
         if measuring {
             // Images comparables d'une version à l'autre : ni robots, ni
             // interface, et la caméra derrière le héros.
-            app.insert_resource(sandbox::View { distance: 4.0 });
+            app.insert_resource(sandbox::View {
+                distance: 4.0,
+                ..default()
+            });
         } else {
             if !connected {
                 app.insert_resource(combat::Offline::new(config.preview.bots));
             }
+            app.insert_resource(sandbox::View {
+                shoulder: 0.5,
+                ..default()
+            });
+            app.insert_resource(sim::Animators::default());
             app.add_plugins(combat::HudPlugin);
             app.world_mut().resource_mut::<menu::Menu>().in_game = true;
         }
