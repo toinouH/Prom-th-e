@@ -25,6 +25,8 @@ const LEG_LENGTH: f32 = 0.9;
 /// Part des poses de saut par direction à la vitesse de base. Choisie à l'œil :
 /// les fichiers ne disent pas à quelle vitesse elles servent en entier.
 const TRAIL: f32 = 0.4;
+/// Passage de l'envol à la pose de chute, en secondes.
+const LANDING: f32 = 0.15;
 /// Au-delà, un déplacement est une téléportation, en m/s.
 const JUMP_CUT: f32 = 40.0;
 
@@ -80,6 +82,8 @@ pub struct Animator {
     /// Passage en l'air et à la course, de 0 à 1.
     air: f32,
     run: f32,
+    /// Début du saut en cours.
+    leap: Option<f64>,
     /// Dernière pose, et ce dont elle vient.
     shown: Option<(Motion, Posed)>,
 }
@@ -127,6 +131,11 @@ impl Animator {
             let ease = |rate: f32| 1.0 - (-rate * dt).exp();
             self.velocity += (local - self.velocity) * ease(12.0);
             let airborne = motion.airborne.unwrap_or(self.velocity.y.abs() > 2.5);
+            // Tomber d'un rebord n'est pas sauter.
+            self.leap = self
+                .leap
+                .or((local.y > 2.0).then_some(now))
+                .filter(|_| airborne);
             self.air += (f32::from(u8::from(airborne)) - self.air) * ease(12.0);
             self.run += (f32::from(u8::from(motion.sprinting)) - self.run) * ease(10.0);
             // À l'arrêt, une pose exactement fixe : rien à renvoyer au GPU.
@@ -214,7 +223,15 @@ impl Animator {
         ]
         .map(|(name, part)| (name, if known(name) { part.max(0.0) } else { 0.0 }));
         let total: f32 = sides.iter().map(|(_, part)| part).sum();
-        let rest = self.air * (1.0 - hop);
+        // Un saut commence par l'envol : jambes tendues, puis repliées.
+        let leap = self.leap.zip(full.clips.get("jump"));
+        let leap = leap.map_or((0.0, 0.0), |(start, clip)| {
+            let since = (now - start) as f32;
+            let left = clip.duration() - since;
+            (since / clip.duration(), smooth(left / LANDING))
+        });
+        add("jump", leap.0.min(1.0), self.air * (1.0 - hop) * leap.1);
+        let rest = self.air * (1.0 - hop) * (1.0 - leap.1);
         for (name, part) in sides {
             add(name, still(name), rest * part / total.max(1.0));
         }

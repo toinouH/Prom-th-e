@@ -14,6 +14,7 @@ pub mod owentity;
 pub mod owmap;
 pub mod owmat;
 pub mod owmdl;
+pub mod ramp;
 mod reader;
 pub mod recognize;
 pub mod to_gltf;

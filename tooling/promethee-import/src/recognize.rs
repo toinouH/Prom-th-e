@@ -237,12 +237,12 @@ fn body_roles(body: &Subject) -> Roles {
     let Some(marks) = Landmarks::find(&body.model) else {
         return roles;
     };
-    let rest = Clip {
+    let still = Clip {
         fps: 30.0,
         frames: 1,
         bones: Vec::new(),
     };
-    let rest = Motion::of(&body.model, &rest, &marks);
+    let rest = Motion::of(&body.model, &still, &marks);
     let (height, ankle) = (rest.pelvis, rest.ground);
     const UP: [f32; 2] = [0.82, 1.08];
     const LOW: [f32; 2] = [0.4, 0.72];
@@ -344,6 +344,36 @@ fn body_roles(body: &Subject) -> Roles {
     ] {
         add(&mut roles, name, toward(wanted), Use::Whole);
     }
+    // Envol : les jambes, d'abord tendues au-delà de leur longueur, se replient
+    // sous le corps. Les variantes par direction les lancent de côté.
+    let reach = {
+        let own = Player::new(&body.model, &still).world(0.0);
+        (at(&own[marks.feet[0]]) - at(&own[marks.pelvis])).length()
+    };
+    let legs = |seen: &Seen| -> Vec<[Vec3; 2]> {
+        let player = Player::new(&body.model, &seen.clip);
+        let frames = (0..seen.clip.frames).map(|frame| {
+            let world = player.world(frame as f32);
+            marks
+                .feet
+                .map(|foot| at(&world[foot]) - at(&world[marks.pelvis]))
+        });
+        frames.collect()
+    };
+    let leaps = body.whole().filter(|seen| {
+        let brief = (0.3..0.6).contains(&seen.length()) && seen.aimed();
+        brief && {
+            let legs = legs(seen);
+            let straight = legs[0].iter().all(|leg| leg.length() > reach * 1.15);
+            let folded = |legs: &[Vec3; 2]| legs.iter().all(|leg| leg.length() < reach * 0.8);
+            straight && legs.iter().any(folded)
+        }
+    });
+    let leap = best(leaps, |seen| {
+        let [left, right] = legs(seen)[0];
+        (left + right).with_y(0.0).length()
+    });
+    add(&mut roles, "jump", leap, Use::Whole);
     if let Some(sprint) = find(body, &roles, "sprint_0") {
         let leaning = body.whole().filter(|seen| {
             seen.still() && seen.aim.dot(sprint.aim) > 0.98 && between(seen, height, UP).is_some()

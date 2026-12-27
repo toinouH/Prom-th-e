@@ -221,23 +221,25 @@ impl LampMaps {
             .any(|(from, to)| goes_beyond(levels, from, to, needed))
     }
 
-    /// Octets de la texture (R16 flottant) et nombre de rangées.
+    /// Octets de la texture (RGBA16 flottant) et nombre de rangées. Chaque
+    /// texel porte aussi ses voisins de droite et du dessous : le shader en
+    /// lit seize en quatre lectures, sans fonction propre à certains pilotes.
     pub(crate) fn atlas(&self) -> (Vec<u8>, usize) {
         let rows = self.len().div_ceil(COLUMNS).max(1);
         let width = COLUMNS * SIDE;
-        let mut bytes = vec![0; width * rows * SIDE * 2];
-        for (index, map) in self
-            .texels
-            .as_chunks::<{ SIDE * SIDE }>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            for (y, line) in map.as_chunks::<SIDE>().0.iter().enumerate() {
+        let mut bytes = vec![0; width * rows * SIDE * TEXEL];
+        let maps = self.texels.as_chunks::<{ SIDE * SIDE }>().0;
+        for (index, map) in maps.iter().enumerate() {
+            let at = |x: usize, y: usize| map[y.min(SIDE - 1) * SIDE + x.min(SIDE - 1)];
+            for y in 0..SIDE {
                 let row = index / COLUMNS * SIDE + y;
-                let start = (row * width + index % COLUMNS * SIDE) * 2;
-                for (out, value) in bytes[start..].as_chunks_mut::<2>().0.iter_mut().zip(line) {
-                    *out = value.to_le_bytes();
+                let start = (row * width + index % COLUMNS * SIDE) * TEXEL;
+                let line = bytes[start..].as_chunks_mut::<TEXEL>().0;
+                for (x, out) in line.iter_mut().take(SIDE).enumerate() {
+                    let near = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+                    for (out, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(near) {
+                        *out = value.to_le_bytes();
+                    }
                 }
             }
         }
@@ -245,13 +247,16 @@ impl LampMaps {
     }
 }
 
+/// Octets d'un texel de la texture.
+pub(crate) const TEXEL: usize = 8;
+
 /// Faux si aucune distance d'un rectangle (0 à 1) d'une carte n'atteint
 /// `needed` ; dans le doute, vrai.
 fn goes_beyond(levels: &[Vec<f32>], from: Vec2, to: Vec2, needed: f32) -> bool {
-    // Un texel de plus de chaque côté : la lecture est lissée.
+    // La lecture est lissée sur quatre texels.
     let side = SIDE as f32;
-    let from = (from * side - 1.0).max(Vec2::ZERO).as_uvec2();
-    let to = (to * side + 1.0).min(Vec2::splat(side - 1.0)).as_uvec2();
+    let from = (from * side - 1.5).max(Vec2::ZERO).as_uvec2();
+    let to = (to * side + 1.5).min(Vec2::splat(side - 1.0)).as_uvec2();
     // Des blocs bien plus petits que le rectangle : de gros blocs
     // déborderaient sur des directions dégagées, et rien ne serait caché.
     let span = (to - from).max_element().max(1);
@@ -363,7 +368,7 @@ mod tests {
             }
             // Le reste est gardé par prudence, surtout au loin.
             assert!(
-                hidden * 10 > behind * 6,
+                hidden * 100 > behind * 55,
                 "{cone:?} {toward} : {hidden} / {behind}"
             );
         }

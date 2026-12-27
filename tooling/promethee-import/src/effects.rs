@@ -9,6 +9,7 @@ use client_assets::texture::{Format, TextureData};
 use serde::Deserialize;
 
 use crate::owmat::{self, Owmat};
+use crate::ramp;
 
 const DEFAULT: &str = include_str!("../data/effects.toml");
 /// Dossier des textures d'effets dans le paquet.
@@ -46,6 +47,8 @@ pub struct Hero {
 #[serde(deny_unknown_fields)]
 struct Sprite {
     texture: String,
+    /// Rampe qui colore une image grise.
+    ramp: Option<String>,
 }
 
 impl Table {
@@ -129,16 +132,38 @@ fn texture_folders(body: &Path) -> Vec<PathBuf> {
 
 impl Sprite {
     fn build(&self, folders: &[PathBuf]) -> Result<Vec<u8>, String> {
-        let id = &self.texture;
-        let mut paths = folders
-            .iter()
-            .map(|folder| folder.join(format!("{id}.dds")));
-        let path = paths.find(|path| path.is_file());
-        let path = path.ok_or_else(|| format!("texture {id} absente"))?;
-        let texture = std::fs::read(path).map_err(|e| e.to_string())?;
-        TextureData::from_dds(&texture).map_err(|e| e.to_string())?;
-        Ok(texture)
+        let read = |id: &str| {
+            let paths = folders
+                .iter()
+                .map(|folder| folder.join(format!("{id}.dds")));
+            let path = { paths }.find(|path| path.is_file());
+            let path = path.ok_or_else(|| format!("texture {id} absente"))?;
+            std::fs::read(path).map_err(|e| e.to_string())
+        };
+        let texture = read(&self.texture)?;
+        let Some(ramp) = &self.ramp else {
+            TextureData::from_dds(&texture).map_err(|e| e.to_string())?;
+            return Ok(texture);
+        };
+        Ok(colored(&Pixels::read(&texture)?, &read(ramp)?)?.to_dds())
     }
+}
+
+/// Image grise colorée par une rampe. Celles des effets rangent l'opacité dans
+/// le premier nombre, puis la couleur : du bleu profond au cyan pâle pour
+/// Tracer, quand on les lit ainsi.
+fn colored(gray: &Pixels, ramp: &[u8]) -> Result<Pixels, String> {
+    let colors: Option<Vec<[f32; 4]>> = (0..=255u8)
+        .map(|light| ramp::texel(ramp, f32::from(light) / 255.0))
+        .collect();
+    let colors = colors.ok_or("rampe illisible")?;
+    Ok(gray.map(|_, _, [light, ..]| {
+        let [_, color @ ..] = colors[usize::from(light)];
+        let share = f32::from(light) / 255.0;
+        let part = |c: f32| ((c * share).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+        let [r, g, b] = color.map(part);
+        [r, g, b, light]
+    }))
 }
 
 impl Roles {

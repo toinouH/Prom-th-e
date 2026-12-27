@@ -32,7 +32,7 @@ pub use lamps::{LampFrame, LampMaps, LampShadows};
 pub use lighting::{Lighting, LightingLevel, MapLight, Reflections, ShadowQuality, Sun};
 pub use model::{
     DecalLift, ModelCamera, ModelInstance, ModelScene, PartMaterial, Pose, RenderPending,
-    RenderStatsLog, TranslucentOpacity,
+    RenderStatsLog, Shown, TranslucentOpacity,
 };
 pub use quality::{GpuCapabilities, QualityTier};
 pub use resolution::Resolution;

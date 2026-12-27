@@ -11,7 +11,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use client_assets::model::{MeshPart, ModelMesh, Vertex};
 use client_assets::texture::TextureData;
-use client_render::{ModelInstance, PartMaterial};
+use client_render::{ModelInstance, PartMaterial, Shown};
 
 use crate::gear::Gear;
 use crate::sim::material;
@@ -64,6 +64,7 @@ impl Effects {
     fn sprite(&self, name: &str, light: f32, place: Mat4) -> Option<ModelInstance> {
         let step = ((1.0 - light.clamp(0.0, 1.0)) * STEPS as f32) as usize;
         Some(ModelInstance {
+            shown: Shown::Everywhere,
             pose: None,
             mesh: self.quad.clone(),
             transform: place,

@@ -23,7 +23,9 @@ use client_assets::model::{self, ModelMesh};
 use client_assets::texture::TextureData;
 use client_game::{Change, GameWorld, shown_crouch, shown_position};
 use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
-use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
+use client_render::{
+    Lighting, ModelCamera, ModelInstance, ModelScene, PartMaterial, ShadowQuality, Shown,
+};
 use promethee_sim::{MOVE_SPEED, heroes};
 
 use crate::ContentLibrary;
@@ -434,6 +436,7 @@ impl MapScene {
                 .instances
                 .into_iter()
                 .map(|(look, transform)| ModelInstance {
+                    shown: Shown::Everywhere,
                     pose: None,
                     mesh: looks[look].0.clone(),
                     transform: shift * transform,
@@ -572,6 +575,7 @@ impl HeroModel {
 
     pub fn instance(&self, transform: Mat4) -> ModelInstance {
         ModelInstance {
+            shown: Shown::Everywhere,
             pose: None,
             mesh: self.mesh.clone(),
             transform,
@@ -708,7 +712,7 @@ fn build_scene(
     mut scene: ResMut<ModelScene>,
     mut orbit: Option<ResMut<Orbit>>,
     (mut ground, mut robot): (Local<Option<Arc<ModelMesh>>>, Local<Option<HeroModel>>),
-    map: Option<Res<MapScene>>,
+    (map, lighting): (Option<Res<MapScene>>, Option<Res<Lighting>>),
     (view, camera): (Option<Res<View>>, Option<Res<ModelCamera>>),
     mut combat: Option<ResMut<Combat>>,
     mut animators: Option<ResMut<Animators>>,
@@ -784,8 +788,11 @@ fn build_scene(
                 let ground = ground.get_or_insert_with(|| Arc::new(ground_grid(40, 1.0)));
                 instances.push(ModelInstance::new(ground.clone(), Mat4::IDENTITY));
             }
-            // À la première personne, on ne se voit pas soi-même.
-            if let Some(preview) = preview.as_ref().filter(|_| !first_person) {
+            // À la première personne, on ne voit de soi que son ombre.
+            let shadows = lighting.is_some_and(|l| l.shadows != ShadowQuality::Off);
+            let shown = !first_person || shadows;
+            if let Some(preview) = preview.as_ref().filter(|_| shown) {
+                let first = instances.len();
                 let yaw = input.yaw;
                 let position = shown_position(local, fixed.overstep_fraction());
                 let transform =
@@ -804,8 +811,13 @@ fn build_scene(
                     shot: combat.as_ref().and_then(|combat| combat.shot(None, now)),
                 };
                 let motion = (motion, combat::status(local));
-                let combat = combat.as_deref_mut();
+                let combat = combat.as_deref_mut().filter(|_| !first_person);
                 place(None, &preview.0, transform, motion, combat, &mut instances);
+                if first_person {
+                    for own in &mut instances[first..] {
+                        own.shown = Shown::Shadow;
+                    }
+                }
             }
         }
         // Visionneuse : le héros à l'origine.
@@ -858,6 +870,7 @@ fn build_scene(
     }
     if let (Some(mut combat), Some(camera)) = (combat, camera) {
         let hero = preview.as_ref().map(|preview| &preview.0);
+        let first = instances.len();
         combat.instances(
             &camera,
             &game.local,
@@ -866,6 +879,10 @@ fn build_scene(
             now,
             &mut instances,
         );
+        // Arme devant la caméra, balles, impacts : sans ombre.
+        for shown in &mut instances[first..] {
+            shown.shown = Shown::View;
+        }
     }
     if let Some(animators) = &mut animators {
         let known = |who: &Option<EntityId>| who.is_none_or(|id| game.remotes.contains_key(&id));
@@ -880,6 +897,7 @@ fn build_scene(
     if scene.instances.len() != instances.len()
         || scene.instances.iter().zip(&instances).any(|(a, b)| {
             a.transform != b.transform
+                || a.shown != b.shown
                 || a.pose != b.pose
                 || !Arc::ptr_eq(&a.mesh, &b.mesh)
                 || match (&a.materials, &b.materials) {

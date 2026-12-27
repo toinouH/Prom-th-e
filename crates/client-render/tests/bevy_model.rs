@@ -26,7 +26,7 @@ use client_render::lamps::SIDE;
 use client_render::{
     LampFrame, LampMaps, LampShadows, Lighting, LightingLevel, MapLight, ModelCamera,
     ModelInstance, ModelScene, PartMaterial, PrometheeRenderPlugin, Reflections, Resolution,
-    ShadowQuality, SkyGrid, SkyProbes, Sun,
+    ShadowQuality, Shown, SkyGrid, SkyProbes, Sun,
 };
 use common::{SIZE, dump_ppm, is_black, pixel, require_gpu};
 
@@ -363,6 +363,7 @@ fn bevy_pass_bends_posed_characters() {
         }
         let place = Mat4::from_translation(Vec3::new(i as f32 * 1.4 - 1.4, -0.5, 0.0));
         ModelInstance {
+            shown: Shown::Everywhere,
             pose: Some(Arc::new(pose)),
             ..ModelInstance::new(mesh.clone(), place)
         }
@@ -370,6 +371,7 @@ fn bevy_pass_bends_posed_characters() {
     // Bien plus de personnages que ces trois-là, derrière la caméra : la
     // texture des poses grandit, et chacun garde la sienne.
     let crowd = (0..70).map(|_| ModelInstance {
+        shown: Shown::Everywhere,
         pose: Some(Arc::from([Mat4::from_translation(Vec3::Y * 9.0); 601])),
         ..ModelInstance::new(mesh.clone(), Mat4::from_translation(Vec3::Z * 50.0))
     });
@@ -433,6 +435,7 @@ fn textures_per_instance(disabled: WgpuFeatures, dump: &str) {
             .into_iter()
             .enumerate()
             .map(|(i, (base_color, color))| ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: mesh.clone(),
                 transform: Mat4::from_translation(Vec3::new(i as f32 * 1.2 - 1.8, 0.0, 0.0)),
@@ -526,6 +529,7 @@ fn bevy_pass_draws_overlays_over_coplanar_surfaces() {
     let faded = Arc::new(faded);
     let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
     let instance = |mesh: &Arc<ModelMesh>, x, materials| ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: mesh.clone(),
         transform: at(x),
@@ -595,12 +599,14 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
     let scene = ModelScene {
         instances: vec![
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: quad.clone(),
                 transform: Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)),
                 materials: material([255, 0, 0]),
             },
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: quad.clone(),
                 transform: Mat4::from_scale_rotation_translation(
@@ -656,6 +662,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
         Vec3::ZERO,
     );
     let instance = |base_color: &Arc<TextureData>, transform, hidden| ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: floor.clone(),
         transform,
@@ -741,6 +748,7 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
         Mat4::from_translation(Vec3::new(x, 0.0, z)) * Mat4::from_scale(Vec3::splat(scale))
     };
     let instance = |texture, transform| ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: mesh.clone(),
         transform,
@@ -797,6 +805,7 @@ fn bevy_pass_adds_textures_that_come_later() {
             surface: None,
         };
         ModelInstance {
+            shown: Shown::Everywhere,
             pose: None,
             mesh: quad.clone(),
             transform: Mat4::from_translation(Vec3::X * x),
@@ -870,18 +879,21 @@ fn bevy_pass_blends_glass_and_adds_glows() {
     let scene = ModelScene {
         instances: vec![
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: mesh.clone(),
                 transform: at(0.0, -1.0, 4.0),
                 materials: part(solid([255, 0, 0]), None, false),
             },
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: mesh.clone(),
                 transform: at(-1.0, 0.0, 1.0),
                 materials: part(solid([0, 0, 255]), Some(0.5), false),
             },
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: mesh.clone(),
                 transform: at(1.0, 0.0, 1.0),
@@ -936,6 +948,7 @@ fn bevy_pass_blends_two_layers_by_vertex_alpha() {
     }
     let scene = ModelScene {
         instances: vec![ModelInstance {
+            shown: Shown::Everywhere,
             pose: None,
             mesh: Arc::new(quad),
             transform: Mat4::from_scale(Vec3::splat(4.0)),
@@ -1000,6 +1013,7 @@ fn bevy_pass_cuts_out_decals_by_texture_alpha() {
     );
     let mesh = Arc::new(textured_quad());
     let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: mesh.clone(),
         transform,
@@ -1085,6 +1099,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
     }
     let decal_mesh = Arc::new(flat);
     let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: mesh.clone(),
         transform,
@@ -1112,6 +1127,7 @@ fn bevy_pass_draws_coplanar_decals_over_their_surface() {
                     * Mat4::from_scale(Vec3::splat(4.0)),
             ),
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: None,
                 mesh: decal_mesh,
                 ..instance(&decal, true, Mat4::from_scale(Vec3::splat(2.0)))
@@ -1162,6 +1178,7 @@ fn bevy_pass_lifts_decals_slightly_below_the_floor() {
     );
     let mesh = Arc::new(textured_quad());
     let instance = |base_color: &Arc<TextureData>, cutout, transform| ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: mesh.clone(),
         transform,
@@ -1225,6 +1242,7 @@ fn floor(
     let white =
         Arc::new(TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 8, [255; 3])).unwrap());
     ModelInstance {
+        shown: Shown::Everywhere,
         pose: None,
         mesh: mesh.clone(),
         transform: Mat4::from_translation(at)
@@ -1805,6 +1823,41 @@ fn bevy_pass_casts_sun_shadows() {
         luminance(shadow) + 60 < luminance(lit),
         "ombre du carré : {shadow:?} / sol éclairé : {lit:?}"
     );
+}
+
+/// Le corps du joueur à la première personne : son ombre sans lui. L'arme
+/// devant la caméra : elle, sans son ombre.
+#[test]
+fn bevy_pass_separates_a_model_from_its_shadow() {
+    let mesh = Arc::new(textured_quad());
+    let shot = |shown: Shown| {
+        let square = floor(&mesh, Vec3::new(0.0, 2.0, 0.0), 1.5, 0.0, None);
+        let scene = ModelScene {
+            fixed: Arc::new(vec![floor(&mesh, Vec3::ZERO, 16.0, 1.0, None)]),
+            instances: vec![ModelInstance { shown, ..square }],
+            ..ModelScene::default()
+        };
+        let lighting = Lighting {
+            sun: Some(Sun {
+                azimuth: 90.0,
+                elevation: 45.0,
+            }),
+            shadows: ShadowQuality::Low,
+            ..Lighting::default()
+        };
+        let dump = format!("sans-ombre-{shown:?}");
+        let none = WgpuFeatures::empty();
+        let pixels = render_with(scene, camera_above(10.0), &dump, none, lighting)?;
+        let at = |x| luminance(pixel(&pixels, column(x, 10.0), SIZE / 2));
+        // Le carré noir, puis son ombre, comparés au sol éclairé.
+        Some([0.0, -2.0].map(|x| at(x) + 60 < at(2.5)))
+    };
+    let Some(both) = shot(Shown::Everywhere) else {
+        return;
+    };
+    assert_eq!(both, [true, true]);
+    assert_eq!(shot(Shown::View), Some([true, false]));
+    assert_eq!(shot(Shown::Shadow), Some([false, true]));
 }
 
 /// Une lumière reste allumée même si beaucoup d'autres, plus proches de la

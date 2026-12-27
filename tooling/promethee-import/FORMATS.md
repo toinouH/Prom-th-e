@@ -196,3 +196,5 @@ Puis, pour chaque os : nom (`string`, `bone_XXXX` comme dans le `.owmdl`), nombr
 - Une piste vide n'est pas écrite. Les clés ne sont pas forcément dans l'ordre.
 - Les fichiers sont rangés par `Animations/<priorité>/<groupe>/<index>.owanimclip` : aucun nom ne dit ce que montre l'animation.
 - `promethee-import --clips <dossier> [modèle.owmdl]` décrit toutes celles d'un dossier.
+- Saut : l'envol (`jump`) se reconnaît à ses jambes, étirées au-delà de leur longueur puis repliées. Les poses en l'air sont écrites à des hauteurs qui changent d'un héros à l'autre ; l'importeur remet le bassin à sa hauteur debout, c'est la simulation qui élève le corps.
+- Rampes de couleur (DXGI 10, RGBA16F, 256 × 1) : elles colorent les images grises des effets selon leur luminosité. Le premier nombre semble être l'opacité, les trois suivants la couleur. Tracer a chaque effet en bleu et en orange (sans doute l'équipe adverse).

@@ -319,6 +319,28 @@ pub fn over(model: &Model, idle: &Clip, layer: &Clip) -> Clip {
     }
 }
 
+/// Pose en l'air : le jeu place le corps à la hauteur qu'il a dans le saut, et
+/// pas toujours depuis le même point. Ici c'est la simulation qui l'élève : le
+/// bassin revient à la hauteur `standing` qu'il a debout, ou plus haut si les
+/// jambes se tendent, pour que les pieds ne passent pas sous le corps.
+pub fn settle(model: &Model, clip: &mut Clip, marks: &Landmarks, standing: f32) {
+    let ankle = world(model, &rest(model))[marks.feet[0]].w_axis.y;
+    let player = Player::new(model, clip);
+    let places = (0..clip.frames as u32).map(|frame| {
+        let world = player.world(frame as f32);
+        let at = |bone: usize| world[bone].w_axis.truncate();
+        let pelvis = at(marks.pelvis);
+        let lowest = at(marks.feet[0]).y.min(at(marks.feet[1]).y);
+        let height = standing.max(ankle + pelvis.y - lowest);
+        let above = model.bones[marks.pelvis].parent;
+        let above = above.map_or(Mat4::IDENTITY, |bone| world[bone]);
+        let place = above.inverse().transform_point3(pelvis.with_y(height));
+        (frame, place)
+    });
+    let places = places.collect();
+    track(clip, model, marks.pelvis).positions = places;
+}
+
 /// Pistes d'un os, ajoutées si l'animation ne le bouge pas.
 fn track<'a>(clip: &'a mut Clip, model: &Model, bone: usize) -> &'a mut BoneTracks {
     let name = &model.bones[bone].name;

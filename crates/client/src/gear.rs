@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use client_assets::model::{self, MeshPart, ModelMesh, Vertex};
 use client_assets::skeleton::{Armature, Local};
 use client_assets::texture::TextureData;
-use client_render::{ModelCamera, ModelInstance, PartMaterial, Pose};
+use client_render::{ModelCamera, ModelInstance, PartMaterial, Pose, Shown};
 
 use crate::anim::{Firing, LEFT_POINT, WEAPON_POINT, blend, presence, recoil};
 use crate::sim;
@@ -142,6 +142,7 @@ impl Gear {
 
     fn instance(&self, transform: Mat4, pose: Option<Arc<Pose>>) -> ModelInstance {
         ModelInstance {
+            shown: Shown::Everywhere,
             pose,
             mesh: self.mesh.clone(),
             transform,
@@ -164,6 +165,7 @@ impl Gear {
             };
             let level = (level.clamp(0.0, 1.0) * LEVELS as f32).round() as usize;
             ModelInstance {
+                shown: Shown::Everywhere,
                 pose: pose.clone(),
                 mesh: screen.levels[level].clone(),
                 transform: place,

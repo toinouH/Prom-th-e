@@ -133,6 +133,17 @@ pub type Pose = [Mat4];
 /// Texels par matrice : trois lignes de quatre flottants.
 const POSE_TEXELS: usize = 3;
 
+/// Où une instance se voit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    #[default]
+    Everywhere,
+    /// À l'écran, sans ombre : l'arme devant la caméra.
+    View,
+    /// Son ombre seulement : le corps du joueur à la première personne.
+    Shadow,
+}
+
 /// Un modèle placé dans la scène.
 #[derive(Clone, Debug)]
 pub struct ModelInstance {
@@ -144,6 +155,7 @@ pub struct ModelInstance {
     pub materials: Option<Arc<[PartMaterial]>>,
     /// Pose, pour un maillage qui a un squelette (`ModelMesh::rig`).
     pub pose: Option<Arc<Pose>>,
+    pub shown: Shown,
 }
 
 impl ModelInstance {
@@ -154,6 +166,7 @@ impl ModelInstance {
             transform,
             materials: None,
             pose: None,
+            shown: Shown::Everywhere,
         }
     }
 }
@@ -480,7 +493,6 @@ impl GpuSky {
 /// Cartes d'ombre des lampes dans leur texture.
 struct GpuLamps {
     maps: Option<Arc<LampMaps>>,
-    rows: usize,
     view: TextureView,
 }
 
@@ -494,7 +506,7 @@ impl GpuLamps {
                 let (bytes, rows) = maps.atlas();
                 (bytes, lamps::COLUMNS * lamps::SIDE, rows)
             }
-            None => (vec![0; 2 * lamps::SIDE], 1, 1),
+            None => (vec![0; lamps::TEXEL * lamps::SIDE], 1, 1),
         };
         let size = Extent3d {
             width: width as u32,
@@ -507,7 +519,7 @@ impl GpuLamps {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::R16Float,
+            format: TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -516,14 +528,13 @@ impl GpuLamps {
             &bytes,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size.width * 2),
+                bytes_per_row: Some(size.width * lamps::TEXEL as u32),
                 rows_per_image: Some(size.height),
             },
             size,
         );
         Self {
             maps,
-            rows,
             view: texture.create_view(&TextureViewDescriptor::default()),
         }
     }
@@ -583,7 +594,9 @@ impl Casters {
                 continue;
             }
             let casters = entries.iter().filter(|e| {
-                e.radius >= smallest && lighting::in_shadow_box(matrix, extent, e.center, e.radius)
+                e.shown != Shown::View
+                    && e.radius >= smallest
+                    && lighting::in_shadow_box(matrix, extent, e.center, e.radius)
             });
             by_part.entry((mesh, part)).or_default().extend(casters);
         }
@@ -1471,6 +1484,7 @@ struct Entry {
     radius: f32,
     /// Empreinte de la pose (0 : aucune).
     pose: u32,
+    shown: Shown,
 }
 
 /// Clé d'un lot : (passe, tableaux de couleur et d'occlusion, de relief et de
@@ -1677,6 +1691,7 @@ fn group(
                 center,
                 radius,
                 pose: print,
+                shown: instance.shown,
             };
             let key = (
                 pass,
@@ -1844,7 +1859,8 @@ fn upload_scene(
         camera.eye,
         camera.target - camera.eye,
     );
-    let visible = |entry: &Entry| frustum.sees(entry.center, entry.radius);
+    let visible =
+        |entry: &Entry| entry.shown != Shown::Shadow && frustum.sees(entry.center, entry.radius);
 
     // Lots opaques et superposés : carte et mobiles, par (passe, tableau,
     // maillage, partie) pour changer de tableau aussi rarement que possible.
@@ -2518,7 +2534,7 @@ fn draw_model(
         shadowed = true;
     }
 
-    let mut params = frame_params(
+    let params = frame_params(
         &camera,
         view_projection,
         pipeline.light_grid.as_ref().map(|g| &g.grid),
@@ -2535,7 +2551,6 @@ fn draw_model(
             .map(|matrices| (matrices, pipeline.shadow.resolution)),
         lift.map_or(DecalLift::default().0, |l| l.0),
     );
-    params.settings[1] = 1.0 / pipeline.lamps.rows as f32;
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 

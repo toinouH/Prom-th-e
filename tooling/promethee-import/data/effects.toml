@@ -7,7 +7,8 @@
 # screens : écrans de l'arme, par numéro de matériau. ammo : balles restantes ;
 # ability : première capacité.
 # sprites : textures. bullet : balle, bas de l'image vers l'avant ; flash :
-# éclair au canon.
+# éclair au canon. ramp : rampe qui colore une image grise (la version bleue ; la
+# même existe en orange).
 
 # Textures d'un écran, par rôle : couleur, contenu qui se vide, cadre.
 [screen]
@@ -25,3 +26,10 @@ ability = "000000001438"
 [hero.sprites]
 bullet = { texture = "000000002FAD" }
 flash = { texture = "000000002E9F" }
+
+[[hero]]
+# Tracer.
+id = "0000000002B1"
+[hero.sprites]
+bullet = { texture = "000000020847", ramp = "800B99180E90" }
+flash = { texture = "000000020848", ramp = "8000465F0847" }

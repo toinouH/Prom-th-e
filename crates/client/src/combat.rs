@@ -16,7 +16,7 @@ use client_assets::model::{MeshPart, ModelMesh, Vertex};
 use client_assets::rig::{self, ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
 use client_game::{GameWorld, LocalPlayer, Prediction};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
-use client_render::{ModelCamera, ModelInstance, PartMaterial};
+use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
 use promethee_sim::PlayerState;
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::CollisionMesh;
@@ -617,6 +617,7 @@ struct Model {
 impl Model {
     fn at(&self, transform: Mat4) -> ModelInstance {
         ModelInstance {
+            shown: Shown::Everywhere,
             pose: None,
             mesh: self.mesh.clone(),
             transform,

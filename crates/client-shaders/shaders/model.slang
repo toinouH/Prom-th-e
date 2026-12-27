@@ -41,8 +41,7 @@ struct FrameParams
     // mètres.
     float4 eye;
     // x = force de l'occlusion ambiante (0 : ignorée), z = taille d'un texel
-    // de la carte d'ombre (0..1), y = 1 / rangées de cartes d'ombre des
-    // lampes ; w réservé.
+    // de la carte d'ombre (0..1) ; y et w réservés.
     float4 settings;
     // Par zone d'ombre, de la plus proche à la plus large : décalage le long
     // de la normale contre l'acné d'ombre, en mètres.
@@ -83,8 +82,9 @@ struct FrameParams
 [[vk::binding(6, 0)]] Texture3D<float4> skyProbes;
 
 // Ombres des lampes (voir `lamps.rs`) : distance au premier obstacle, une
-// carte par lampe, côte à côte.
-[[vk::binding(7, 0)]] Texture2D<float> lampShadows;
+// carte par lampe, côte à côte. Chaque texel porte aussi ses voisins : lui, à
+// droite, dessous, dessous à droite.
+[[vk::binding(7, 0)]] Texture2D<float4> lampShadows;
 
 // Tableau de textures de couleur du lot (groupe 1).
 [[vk::binding(0, 1)]] Texture2DArray<float4> baseColors;
@@ -374,17 +374,47 @@ float2 lampFold(float3 d)
     return d.y > 0.0 ? (1.0 - abs(d.zx)) * side : d.xz;
 }
 
+// Poids d'une courbe lissée (B-spline cubique) pour quatre texels voisins ;
+// `part` : avancée entre les deux du milieu, de 0 à 1.
+float4 smoothWeights(float part)
+{
+    float rest = 1.0 - part;
+    float part2 = part * part;
+    float rest2 = rest * rest;
+    return float4(
+        rest2 * rest,
+        4.0 - 6.0 * part2 + 3.0 * part2 * part,
+        4.0 - 6.0 * rest2 + 3.0 * rest2 * rest,
+        part2 * part) / 6.0;
+}
+
 // Part d'une lampe qui atteint un point à `distance`, vu à la place `spot`
-// (-1 à 1) de sa carte d'ombre `map`. Une seule lecture lissée : la marge,
-// d'un texel vu de biais, adoucit aussi le bord.
+// (-1 à 1) de sa carte d'ombre `map`. Chaque texel est comparé avant d'être
+// mêlé aux autres : une moyenne de distances, elle, invente des obstacles
+// entre deux profondeurs et découpe le bord en pointes. Seize texels, en
+// quatre lectures.
 float lampVisibility(float map, float2 spot, float distance, float facing)
 {
-    float2 uv = clamp(spot * 0.5 + 0.5, 0.5 / LAMP_SIDE, 1.0 - 0.5 / LAMP_SIDE);
+    // Les seize restent dans la carte de cette lampe.
+    float2 texel = clamp((spot * 0.5 + 0.5) * LAMP_SIDE - 0.5, 1.0, LAMP_SIDE - 2.001);
+    float2 first = floor(texel);
+    float4 across = smoothWeights(texel.x - first.x);
+    float4 down = smoothWeights(texel.y - first.y);
     float row = floor(map / LAMP_COLUMNS);
-    float2 place = (float2(map - row * LAMP_COLUMNS, row) + uv) * float2(1.0 / LAMP_COLUMNS, frame.settings.y);
-    float reach = lampShadows.SampleLevel(projectionSampler, place, 0.0);
+    int2 corner = int2(float2(map - row * LAMP_COLUMNS, row) * LAMP_SIDE + first) - 1;
     float slack = 0.06 + distance * 0.03 / max(facing, 0.2);
-    return saturate((reach - distance) / slack + 1.0);
+    float scale = 1.0 / slack;
+    float offset = 1.0 - distance * scale;
+    float4 a = saturate(lampShadows.Load(int3(corner, 0)) * scale + offset);
+    float4 b = saturate(lampShadows.Load(int3(corner + int2(2, 0), 0)) * scale + offset);
+    float4 c = saturate(lampShadows.Load(int3(corner + int2(0, 2), 0)) * scale + offset);
+    float4 d = saturate(lampShadows.Load(int3(corner + int2(2, 2), 0)) * scale + offset);
+    float4 rows = float4(
+        dot(float4(a.xy, b.xy), across),
+        dot(float4(a.zw, b.zw), across),
+        dot(float4(c.xy, d.xy), across),
+        dot(float4(c.zw, d.zw), across));
+    return dot(rows, down);
 }
 
 // Lumières de la carte reçues par `world` : toutes celles dont la portée
