@@ -50,11 +50,13 @@ pub struct Motion {
     pub shot: Option<Firing>,
 }
 
-/// Un tir : balle ou roquettes, et le temps passé depuis, en secondes.
+/// Un tir : balle ou roquettes, et le temps passé depuis, et depuis le début de
+/// la rafale, en secondes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Firing {
     pub rocket: bool,
     pub since: f32,
+    pub burst: f32,
 }
 
 impl Firing {
@@ -74,6 +76,10 @@ pub struct Animator {
     last: Option<(Vec3, f64)>,
     /// Vitesse lissée dans le repère du personnage (x : gauche, z : avant).
     velocity: Vec3,
+    /// Allure au sol, qui ne retombe pas à zéro quand on fait demi-tour, et part
+    /// de chaque direction (tous les 45°).
+    speed: f32,
+    ways: [f32; 8],
     /// Avancée du cycle de marche, de 0 à 1.
     phase: f32,
     /// Passage en l'air et à la course, de 0 à 1.
@@ -133,6 +139,28 @@ impl Animator {
             };
             let ease = |rate: f32| 1.0 - (-rate * dt).exp();
             self.velocity += (local - self.velocity) * ease(12.0);
+            let level = local.with_y(0.0);
+            self.speed += (level.length() - self.speed) * ease(12.0);
+            // D'une direction à l'autre, les jambes passent par des poses
+            // mêlées ; plus lentement accroupi, où le bassin tourne beaucoup.
+            if level.length() > 0.3 {
+                let fresh = self.ways.iter().sum::<f32>() < 0.5;
+                let turn = if fresh {
+                    1.0
+                } else {
+                    ease(12.0 - 5.0 * motion.crouch)
+                };
+                let mut aim = [0.0; 8];
+                for (way, part) in toward(level) {
+                    aim[way] += part;
+                }
+                for (part, aim) in self.ways.iter_mut().zip(aim) {
+                    *part += (aim - *part) * turn;
+                }
+            }
+            if self.speed < 0.02 {
+                self.speed = 0.0;
+            }
             let airborne = motion.airborne.unwrap_or(self.velocity.y.abs() > 2.5);
             // Tomber d'un rebord n'est pas sauter ; repartir vers le haut, si.
             if local.y > 2.0 && (self.leap.is_none() || self.climb < 0.0) {
@@ -165,7 +193,12 @@ impl Animator {
                 None => stride(flat.length(), flat.normalize_or(Vec3::Z)) * size,
             };
             // En l'air, les jambes ne courent plus.
-            let step = flat.length() * size * dt / cycle * (1.0 - self.air);
+            let length = if rig.skeleton.is_some() {
+                self.speed
+            } else {
+                flat.length() * size
+            };
+            let step = length * dt / cycle * (1.0 - self.air);
             self.phase = (self.phase + step).fract();
         }
         match &rig.skeleton {
@@ -193,8 +226,7 @@ impl Animator {
 
     /// Pose tirée des animations du héros.
     fn play(&self, full: &skeleton::Skeleton, motion: &Motion, now: f64) -> Posed {
-        let flat = self.velocity.with_y(0.0);
-        let moving = smooth(flat.length() / 2.5);
+        let moving = smooth(self.speed / 2.5);
         let ground = 1.0 - self.air;
         let mut shares = Vec::with_capacity(6);
         let mut add = |name: &str, part: f32, weight: f32| {
@@ -257,7 +289,7 @@ impl Animator {
                 add(&format!("{kind}fall{way}"), 0.0, weight * (1.0 - rising));
             }
         }
-        for (direction, weight) in toward(flat) {
+        for (direction, weight) in self.ways.into_iter().enumerate() {
             let weight = weight * moving * ground;
             // Le sprint n'existe que vers l'avant.
             let sprint = if matches!(direction, 0 | 1 | 7) {
@@ -488,12 +520,16 @@ pub fn recoil(full: &Armature, pose: &mut [Local], shot: Option<Firing>) -> bool
         && let Some((clip, idle)) = known(shot.clip())
         && shot.since < clip.duration()
     {
-        let action = blend(full, &[(clip, shot.since / clip.duration(), 1.0)]);
+        let part = (shot.burst / clip.duration()).min(1.0);
+        let action = blend(full, &[(clip, part, 1.0)]);
         let base = blend(full, &[(idle, 0.0, 1.0)]);
+        // Certains reculs restent levés jusqu'au bout : ils retombent ici.
+        let weight = smooth((clip.duration() - shot.since) / 0.1);
         for ((local, action), base) in pose.iter_mut().zip(action).zip(base) {
-            local.turn = (local.turn * base.turn.inverse() * action.turn).normalize();
-            local.place += action.place - base.place;
-            local.scale += action.scale - base.scale;
+            let turn = Quat::IDENTITY.slerp(base.turn.inverse() * action.turn, weight);
+            local.turn = (local.turn * turn).normalize();
+            local.place += (action.place - base.place) * weight;
+            local.scale += (action.scale - base.scale) * weight;
         }
     }
     known("fire").is_some()
@@ -1043,6 +1079,33 @@ mod tests {
         }
     }
 
+    /// Accroupi, de gauche à droite : ni retour à l'arrêt, ni saut de pose.
+    #[test]
+    fn turning_back_while_crouched_stays_in_the_walk() {
+        let rig = animated();
+        let mut animator = Animator::default();
+        let mut position = Vec3::ZERO;
+        let mut last = [0.0; 8];
+        for index in 0..240u32 {
+            let side = if index < 120 { 1.0 } else { -1.0 };
+            position += Vec3::X * side * CROUCH_SPEED * DT as f32;
+            let motion = Motion {
+                position,
+                crouch: 1.0,
+                airborne: Some(false),
+                ..default()
+            };
+            animator.update(&rig, &motion, f64::from(index) * DT);
+            if index > 100 {
+                assert!(animator.speed > 2.9, "{}", animator.speed);
+                assert!((animator.ways.iter().sum::<f32>() - 1.0).abs() < 1e-3);
+                assert!((animator.ways[2] - last[2]).abs() < 0.07);
+            }
+            last = animator.ways;
+        }
+        assert!(animator.ways[6] > 0.99);
+    }
+
     /// Le recul s'ajoute à la pose en cours, puis disparaît.
     #[test]
     fn a_shot_is_added_to_the_current_pose() {
@@ -1075,6 +1138,7 @@ mod tests {
             let shot = Firing {
                 rocket: false,
                 since,
+                burst: since,
             };
             assert!(recoil(&full, &mut pose, Some(shot)));
             pose[0].turn.to_euler(EulerRot::YXZ).0

@@ -41,6 +41,9 @@ const FLASH_SIZE: f32 = 0.45;
 const BULLET_WIDTH: f32 = 0.09;
 /// Au-delà, plus aucun mouvement de tir en cours, en secondes.
 const SETTLED: f64 = 2.0;
+/// Des tirs plus rapprochés que ça, en secondes, forment une rafale : le recul
+/// se maintient au lieu de repartir de zéro à chaque balle.
+const BURST: f64 = 0.09;
 /// Attente de l'explosion jugée, une fois la roquette arrivée.
 const PATIENCE: f64 = 0.5;
 const MARK: f64 = 12.0;
@@ -185,6 +188,14 @@ struct Confirmed {
     killed: bool,
 }
 
+/// Dernier tir d'un personnage : roquettes ou non, quand, et début de la rafale.
+#[derive(Clone, Copy, Debug)]
+struct Fired {
+    rocket: bool,
+    at: f64,
+    first: f64,
+}
+
 /// Effets du tir en cours d'affichage.
 #[derive(Resource, Default)]
 pub struct Combat {
@@ -193,8 +204,8 @@ pub struct Combat {
     rockets: Vec<Flying>,
     blasts: Vec<(Vec3, f64)>,
     confirmed: Option<Confirmed>,
-    /// Dernier tir de chacun (`None` : le joueur) : roquettes ou non, et quand.
-    shots: HashMap<Option<u32>, (bool, f64)>,
+    /// Dernier tir de chacun (`None` : le joueur).
+    shots: HashMap<Option<u32>, Fired>,
     /// Effets du héros de chacun, et bouts de ses canons affichés.
     styles: HashMap<Option<u32>, Arc<Effects>>,
     muzzles: HashMap<Option<u32>, Vec<Vec3>>,
@@ -215,18 +226,33 @@ pub struct Combat {
 impl Combat {
     /// Recul de l'arme du joueur, de 1 (coup parti) à 0.
     pub fn kick(&self, now: f64) -> f32 {
-        self.shots.get(&None).map_or(0.0, |(_, at)| {
-            (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0)
+        self.shots.get(&None).map_or(0.0, |shot| {
+            let since = now - shot.at;
+            let since = if shot.at > shot.first {
+                0.05 + (since - BURST).max(0.0)
+            } else {
+                since
+            };
+            (1.0 - since as f32 / 0.1).clamp(0.0, 1.0)
         })
+    }
+
+    fn note(&mut self, who: Option<u32>, rocket: bool, now: f64) {
+        let last = self.shots.get(&who);
+        let burst = last.filter(|last| last.rocket == rocket && now - last.at < BURST);
+        let first = burst.map_or(now, |last| last.first);
+        let at = now;
+        self.shots.insert(who, Fired { rocket, at, first });
     }
 
     /// Dernier tir de ce personnage, s'il est récent.
     pub fn shot(&self, who: Option<u32>, now: f64) -> Option<Firing> {
-        let (rocket, at) = *self.shots.get(&who)?;
+        let Fired { rocket, at, first } = *self.shots.get(&who)?;
         let since = now - at;
         (since < SETTLED).then_some(Firing {
             rocket,
             since: since.max(0.0) as f32,
+            burst: (now - first).max(0.0) as f32,
         })
     }
 
@@ -293,7 +319,7 @@ impl Combat {
             targets,
         );
         let (eye, look) = (Vec3::from(origin), Vec3::from(direction));
-        self.shots.insert(None, (false, now));
+        self.note(None, false, now);
         for from in self.muzzle(eye, look) {
             self.add(None, from, impact.point.into(), now);
         }
@@ -307,7 +333,7 @@ impl Combat {
         let (origin, direction) = aim(state);
         let world = game.local.world.as_deref();
         let end = trace(origin, direction, rockets.range, world, []);
-        self.shots.insert(None, (true, now));
+        self.note(None, true, now);
         self.rockets.push(Flying {
             shooter: None,
             from: self.muzzle(origin.into(), direction.into())[0],
@@ -342,7 +368,7 @@ impl Combat {
         }
         let who = Some(shot.shooter);
         if matches!(shot.kind, ShotKind::Bullet | ShotKind::Launch) {
-            self.shots.insert(who, (shot.kind == ShotKind::Launch, now));
+            self.note(who, shot.kind == ShotKind::Launch, now);
         }
         let from = self.muzzles.get(&who).filter(|from| !from.is_empty());
         let from = from.cloned();
@@ -406,7 +432,7 @@ impl Combat {
         let reload = self.reload(player, now);
         let shot = self.shot(None, now);
         self.dress(None, hero.and_then(|hero| hero.effects.as_ref()));
-        self.shots.retain(|_, (_, at)| now - *at < SETTLED);
+        self.shots.retain(|_, shot| now - shot.at < SETTLED);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
         self.blasts.retain(|(_, at)| now - at < BLAST);
@@ -550,7 +576,7 @@ impl Combat {
 
     /// Éclairs au canon des derniers tirs.
     fn flashes(&self, camera: &ModelCamera, now: f64, out: &mut Vec<ModelInstance>) {
-        for (who, (_, at)) in &self.shots {
+        for (who, Fired { at, .. }) in &self.shots {
             let part = ((now - at) / FLASH) as f32;
             let (Some(style), Some(muzzles)) = (self.styles.get(who), self.muzzles.get(who)) else {
                 continue;
@@ -1203,6 +1229,22 @@ fn show_bars(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// En rafale, le recul se maintient ; au coup par coup, il repart de zéro.
+    #[test]
+    fn rapid_fire_does_not_restart_the_recoil() {
+        let mut combat = Combat::default();
+        for index in 0..5 {
+            combat.note(None, false, f64::from(index) * 0.05);
+        }
+        let shot = combat.shot(None, 0.22).unwrap();
+        assert!((shot.since - 0.02).abs() < 1e-5 && (shot.burst - 0.22).abs() < 1e-5);
+        assert!((combat.kick(0.2) - combat.kick(0.249)).abs() < 1e-5);
+        assert_eq!(combat.kick(0.5), 0.0);
+        combat.note(None, false, 0.35);
+        let shot = combat.shot(None, 0.36).unwrap();
+        assert_eq!(shot.since, shot.burst);
+    }
 
     /// Hors ligne : le joueur tire sur ce qu'il voit, la touche est jugée,
     /// comptée, et la cible tombe.
