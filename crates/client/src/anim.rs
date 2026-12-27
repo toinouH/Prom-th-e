@@ -25,6 +25,9 @@ const LEG_LENGTH: f32 = 0.9;
 /// Part des poses de saut par direction à la vitesse de base. Choisie à l'œil :
 /// les fichiers ne disent pas à quelle vitesse elles servent en entier.
 const TRAIL: f32 = 0.4;
+/// Vitesse à laquelle les jambes suivent un changement de direction en l'air,
+/// par seconde. Un saut dure 0,8 s.
+const SWAY: f32 = 2.5;
 /// Passage de l'envol à la pose de chute, en secondes.
 const LANDING: f32 = 0.15;
 /// Au-delà, un déplacement est une téléportation, en m/s.
@@ -82,6 +85,11 @@ pub struct Animator {
     /// Passage en l'air et à la course, de 0 à 1.
     air: f32,
     run: f32,
+    /// Vitesse au moment de quitter le sol : elle donne la posture du buste
+    /// jusqu'à la réception.
+    launch: Vec3,
+    /// Vitesse que suivent les jambes en l'air, avec du retard.
+    drift: Vec3,
     /// Début du saut en cours.
     leap: Option<f64>,
     /// Dernière pose, et ce dont elle vient.
@@ -137,7 +145,14 @@ impl Animator {
                 .or((local.y > 2.0).then_some(now))
                 .filter(|_| airborne);
             self.air += (f32::from(u8::from(airborne)) - self.air) * ease(12.0);
-            self.run += (f32::from(u8::from(motion.sprinting)) - self.run) * ease(10.0);
+            // Sans appui, le corps ne se retourne pas d'un coup quand le joueur
+            // change de direction ; sauf les bras, pour tirer.
+            let free = airborne && motion.shot.is_none();
+            let run = ease(if free { 2.0 } else { 10.0 });
+            self.run += (f32::from(u8::from(motion.sprinting)) - self.run) * run;
+            let (body, legs) = if airborne { (0.0, SWAY) } else { (12.0, 12.0) };
+            self.launch += (self.velocity - self.launch) * ease(body);
+            self.drift += (self.velocity - self.drift) * ease(legs);
             // À l'arrêt, une pose exactement fixe : rien à renvoyer au GPU.
             if self.velocity.length() < 0.02 {
                 self.velocity = Vec3::ZERO;
@@ -214,7 +229,7 @@ impl Animator {
         let known = |name: &str| full.clips.contains_key(name);
         let hop = if known("sprint_air") { self.run } else { 0.0 };
         add("sprint_air", still("sprint_air"), self.air * hop);
-        let drift = flat / MOVE_SPEED * TRAIL;
+        let drift = self.drift.with_y(0.0) / MOVE_SPEED * TRAIL;
         let sides = [
             ("air_0", drift.z),
             ("air_2", drift.x),
@@ -236,14 +251,7 @@ impl Animator {
             add(name, still(name), rest * part / total.max(1.0));
         }
         add("air", still("air"), rest * (1.0 - total.min(1.0)));
-        let mut strides = Vec::with_capacity(2);
-        // Entre les deux directions voisines, tous les 45° ; 2 : à gauche.
-        let turn = flat.x.atan2(flat.z).rem_euclid(TAU) / (PI / 4.0);
-        let (from, part) = (turn.floor() as usize % 8, turn.fract());
-        for (direction, weight) in [(from, 1.0 - part), ((from + 1) % 8, part)] {
-            if weight > 1e-3 {
-                strides.push((RUNS[direction], weight));
-            }
+        for (direction, weight) in toward(flat) {
             let weight = weight * moving * ground;
             // Le sprint n'existe que vers l'avant.
             let sprint = if matches!(direction, 0 | 1 | 7) {
@@ -259,13 +267,16 @@ impl Animator {
         let mut pose = blend(full, &shares);
         // En l'air, le buste garde la posture de la course : les poses de saut
         // du jeu, faites pour de grandes vitesses, le cambrent.
-        let strides: Vec<_> = strides
-            .iter()
-            .filter_map(|(name, weight)| Some((full.clips.get(*name)?, self.phase, *weight)))
+        let launch = self.launch.with_y(0.0);
+        let strides: Vec<_> = toward(launch)
+            .into_iter()
+            .filter(|(_, weight)| *weight > 1e-3)
+            .filter_map(|(way, weight)| Some((full.clips.get(RUNS[way])?, self.phase, weight)))
             .collect();
-        if !strides.is_empty() {
+        let weight = self.air * smooth(launch.length() / 2.5) * (1.0 - hop);
+        if weight > 1e-3 && !strides.is_empty() {
             let action = blend(full, &strides);
-            overlay(full, &mut pose, &action, self.air * moving * (1.0 - hop));
+            overlay(full, &mut pose, &action, weight);
         }
         // Les marches accroupies du jeu ne tiennent pas l'arme : le buste vient
         // de l'arrêt accroupi.
@@ -425,6 +436,14 @@ impl Animator {
         }
         Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, grip - turn * GRIP * size)
     }
+}
+
+/// Les deux directions des animations (tous les 45° ; 2 : à gauche) qui encadrent
+/// cette vitesse, et leurs parts.
+fn toward(flat: Vec3) -> [(usize, f32); 2] {
+    let turn = flat.x.atan2(flat.z).rem_euclid(TAU) / (PI / 4.0);
+    let (from, part) = (turn.floor() as usize % 8, turn.fract());
+    [(from, 1.0 - part), ((from + 1) % 8, part)]
 }
 
 /// Animations de course et de sprint, par direction (45° chacune).
@@ -945,6 +964,31 @@ mod tests {
         };
         near(settled(Vec3::ZERO, low), 40.0);
         near(settled(Vec3::Z * CROUCH_SPEED, low), 50.0);
+    }
+
+    /// Gauche puis droite en l'air : le buste garde sa posture, et les jambes
+    /// suivent peu à peu, sans à-coup.
+    #[test]
+    fn changing_direction_in_the_air_does_not_jerk_the_body() {
+        let rig = animated();
+        let mut animator = Animator::default();
+        let mut position = Vec3::ZERO;
+        for index in 0..120u32 {
+            let airborne = index >= 60;
+            position += Vec3::X * if airborne { -6.0 } else { 6.0 } * DT as f32;
+            let motion = Motion {
+                position,
+                airborne: Some(airborne),
+                ..default()
+            };
+            let before = animator.drift;
+            animator.update(&rig, &motion, f64::from(index) * DT);
+            if airborne {
+                assert!(animator.launch.x > 5.5, "{}", animator.launch);
+                assert!(before.distance(animator.drift) < 0.6);
+            }
+        }
+        assert!(animator.drift.x < 0.0, "{}", animator.drift);
     }
 
     /// Le recul s'ajoute à la pose en cours, puis disparaît.
