@@ -21,7 +21,7 @@ const MAX_INFLUENCES: u8 = 16;
 /// Indice d'os signifiant « aucun ».
 pub const NO_BONE: u16 = 0xFFFF;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub model_look: String,
     pub name: String,

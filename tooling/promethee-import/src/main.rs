@@ -733,7 +733,15 @@ fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
     let mut assets = to_gltf::MapAssets::default();
     let materials = read_materials(base, [look.as_str()], &mut assets);
     let entries = assets.looks.get(&look).cloned().unwrap_or_default();
-    let animations = promethee_import::animations::Table::builtin().load(input);
+    let mut animations = promethee_import::animations::Table::builtin().load(input);
+    let mut fitted = Vec::new();
+    if let Some(marks) = motion::Landmarks::find(&model) {
+        for (name, clip) in &mut animations.clips {
+            if motion::fit(&model, clip, &marks) {
+                fitted.push(name.clone());
+            }
+        }
+    }
     let (glb, report) = to_gltf::to_glb_with(&model, &assets, &entries, &animations.clips);
 
     println!(
@@ -745,6 +753,9 @@ fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
         report.textures,
     );
     println!("  {} animation(s) embarquée(s)", animations.clips.len());
+    if !fitted.is_empty() {
+        println!("  adaptées à la taille du modèle : {}", fitted.join(", "));
+    }
     for problem in &animations.problems {
         println!("  {problem}");
     }

@@ -185,6 +185,135 @@ impl Landmarks {
     }
 }
 
+/// Écart de longueur d'une cuisse ou d'un tibia à partir duquel une animation
+/// a été faite pour un autre squelette.
+const OTHER_BODY: f32 = 0.05;
+/// Écart de hauteur des chevilles qu'on corrige, en mètres. Au-delà,
+/// l'animation ne pose sans doute pas les pieds.
+const MAX_LIFT: f32 = 0.1;
+
+/// Adapte à ce modèle une animation faite pour un autre corps (le jeu en a de
+/// communes à tous les héros, comme la marche accroupie). Les os reprennent
+/// leurs longueurs ; les pieds gardent leur trajectoire et leur orientation, à
+/// la hauteur de cheville du modèle, et les genoux se plient en conséquence.
+/// Renvoie faux, sans rien changer, si l'animation est à la bonne taille.
+pub fn fit(model: &Model, clip: &mut Clip, marks: &Landmarks) -> bool {
+    let parent = |bone: usize| model.bones[bone].parent;
+    let at = |world: &[Mat4], bone: usize| world[bone].w_axis.truncate();
+    let turn = |matrix: &Mat4| matrix.to_scale_rotation_translation().1;
+    let own = world(model, &rest(model));
+    let mut legs = Vec::new();
+    for foot in marks.feet {
+        let Some((knee, hip)) = parent(foot).and_then(|knee| Some((knee, parent(knee)?))) else {
+            return false;
+        };
+        legs.push([hip, knee, foot]);
+    }
+    let player = Player::new(model, clip);
+    let theirs: Vec<Vec<Mat4>> = (0..clip.frames)
+        .map(|frame| player.world(frame as f32))
+        .collect();
+    let length = |world: &[Mat4], [a, b]: [usize; 2]| at(world, a).distance(at(world, b));
+    // Longueur médiane : elle varie sur quelques images.
+    let other = legs.iter().any(|&[hip, knee, foot]| {
+        [[hip, knee], [knee, foot]].into_iter().any(|bone| {
+            let mut lengths: Vec<f32> = theirs.iter().map(|world| length(world, bone)).collect();
+            lengths.sort_by(f32::total_cmp);
+            let usual = lengths.get(lengths.len() / 2).copied().unwrap_or(0.0);
+            (usual / length(&own, bone) - 1.0).abs() > OTHER_BODY
+        })
+    });
+    if !other {
+        return false;
+    }
+    let lowest = |world: &[Mat4]| at(world, marks.feet[0]).y.min(at(world, marks.feet[1]).y);
+    let ground = theirs.iter().map(|w| lowest(w)).fold(f32::MAX, f32::min);
+    let lift = Vec3::Y
+        * Some(lowest(&own) - ground)
+            .filter(|l| l.abs() < MAX_LIFT)
+            .unwrap_or(0.0);
+
+    // Longueurs du modèle sous le bassin ; le bassin suit les chevilles.
+    let below = |bone: usize| {
+        std::iter::successors(parent(bone), |b| parent(*b)).any(|above| above == marks.pelvis)
+    };
+    for tracks in &mut clip.bones {
+        let bone = model.bones.iter().position(|bone| bone.name == tracks.name);
+        if bone.is_some_and(below) {
+            tracks.positions.clear();
+        }
+    }
+    let frames = || (0u32..).zip(&theirs);
+    let raised = frames().map(|(frame, world)| {
+        let above = parent(marks.pelvis).map_or(Mat4::IDENTITY, |bone| world[bone]);
+        let place = above
+            .inverse()
+            .transform_point3(at(world, marks.pelvis) + lift);
+        (frame, place)
+    });
+    let raised = raised.collect();
+    track(clip, model, marks.pelvis).positions = raised;
+
+    let player = Player::new(model, clip);
+    let ours: Vec<Vec<Mat4>> = (0..clip.frames)
+        .map(|frame| player.world(frame as f32))
+        .collect();
+    for [hip, knee, foot] in legs {
+        let (thigh, shin) = (length(&own, [hip, knee]), length(&own, [knee, foot]));
+        let ankle = model.bones[foot].translation;
+        let mut turns: [Vec<(u32, Quat)>; 3] = Default::default();
+        for ((frame, theirs), ours) in frames().zip(&ours) {
+            let from = at(ours, hip);
+            let bent = at(theirs, knee) + lift;
+            let to = at(theirs, foot) + lift;
+            let joint = bend(from, bent, to, thigh, shin);
+            let aim = |turn: Quat, now: Vec3, wanted: Vec3| {
+                Quat::from_rotation_arc(now.normalize(), wanted.normalize()) * turn
+            };
+            let upper = aim(turn(&ours[hip]), at(ours, knee) - from, joint - from);
+            let lower = turn(&theirs[knee]);
+            let lower = aim(lower, lower * ankle, to - joint);
+            let above = parent(hip).map_or(Quat::IDENTITY, |bone| turn(&ours[bone]));
+            turns[0].push((frame, above.inverse() * upper));
+            turns[1].push((frame, upper.inverse() * lower));
+            turns[2].push((frame, lower.inverse() * turn(&theirs[foot])));
+        }
+        for (bone, turns) in [hip, knee, foot].into_iter().zip(turns) {
+            track(clip, model, bone).rotations = turns;
+        }
+    }
+    true
+}
+
+/// Pistes d'un os, ajoutées si l'animation ne le bouge pas.
+fn track<'a>(clip: &'a mut Clip, model: &Model, bone: usize) -> &'a mut BoneTracks {
+    let name = &model.bones[bone].name;
+    let index = clip.bones.iter().position(|tracks| tracks.name == *name);
+    let index = index.unwrap_or_else(|| {
+        clip.bones.push(BoneTracks {
+            name: name.clone(),
+            ..BoneTracks::default()
+        });
+        clip.bones.len() - 1
+    });
+    &mut clip.bones[index]
+}
+
+/// Place du genou entre la hanche et la cheville, plié du côté de `side`.
+fn bend(hip: Vec3, side: Vec3, foot: Vec3, thigh: f32, shin: f32) -> Vec3 {
+    let line = foot - hip;
+    let reach = line
+        .length()
+        .clamp((thigh - shin).abs() + 1e-3, thigh + shin - 1e-3);
+    let along = line.normalize_or(Vec3::NEG_Y);
+    // Jambe tendue : le genou se plie vers l'avant.
+    let ahead = Some((side - hip).reject_from_normalized(along))
+        .filter(|ahead| ahead.length() > 1e-3)
+        .map_or(Vec3::Z, Vec3::normalize);
+    let near = (thigh * thigh - shin * shin + reach * reach) / (2.0 * reach);
+    hip + along * near + ahead * (thigh * thigh - near * near).max(0.0).sqrt()
+}
+
 /// Mouvement d'une animation, en mètres et secondes (gauche : +X, avant : +Z).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Motion {
@@ -257,6 +386,7 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owmdl::Bone;
 
     #[test]
     fn samples_between_keys_and_holds_the_ends() {
@@ -266,5 +396,89 @@ mod tests {
         assert_eq!(at(3.0), Some(2.0));
         assert_eq!(at(9.0), Some(3.0));
         assert_eq!(sample(&[], 1.0, |a: f32, _, _| a), None);
+    }
+
+    /// Une animation d'un corps aux cuisses plus courtes et aux chevilles plus
+    /// basses : les pieds suivent leur trajectoire, avec les os du modèle.
+    #[test]
+    fn clips_of_another_body_are_fitted() {
+        let bone = |name: &str, parent, [x, y]: [f32; 2]| Bone {
+            name: name.into(),
+            parent,
+            translation: Vec3::new(x, y, 0.0),
+            scale: Vec3::ONE,
+            rotation: Quat::IDENTITY,
+        };
+        let body = |thigh: f32, shin: f32, ankle: f32| {
+            vec![
+                bone("racine", None, [0.0, 0.0]),
+                bone("bassin", Some(0), [0.0, thigh + shin + ankle]),
+                bone("cuisse_g", Some(1), [0.1, 0.0]),
+                bone("genou_g", Some(2), [0.0, -thigh]),
+                bone("pied_g", Some(3), [0.0, -shin]),
+                bone("cuisse_d", Some(1), [-0.1, 0.0]),
+                bone("genou_d", Some(5), [0.0, -thigh]),
+                bone("pied_d", Some(6), [0.0, -shin]),
+            ]
+        };
+        let model = Model {
+            bones: body(0.45, 0.45, 0.13),
+            ..Model::default()
+        };
+        let marks = Landmarks {
+            pelvis: 1,
+            head: 1,
+            hands: [1, 1],
+            feet: [4, 7],
+        };
+        // Un pied posé, l'autre jambe se plie de plus en plus.
+        let clip = |bones: Vec<Bone>| Clip {
+            fps: 30.0,
+            frames: 3,
+            bones: (0..)
+                .zip(bones)
+                .map(|(index, bone)| {
+                    let bent = match index {
+                        5 => -0.5,
+                        6 => 0.9,
+                        _ => 0.0,
+                    };
+                    let turn = |frame: u32| Quat::from_rotation_x(bent * frame as f32);
+                    BoneTracks {
+                        name: bone.name,
+                        positions: vec![(0, bone.translation)],
+                        rotations: (0..3).map(|frame| (frame, turn(frame))).collect(),
+                        scales: Vec::new(),
+                    }
+                })
+                .collect(),
+        };
+        let before = clip(body(0.40, 0.49, 0.08));
+        let mut after = before.clone();
+        assert!(fit(&model, &mut after, &marks));
+        let (theirs, ours) = (Player::new(&model, &before), Player::new(&model, &after));
+        // Le pied le plus bas arrive à la hauteur des chevilles du modèle.
+        let feet = [0.0, 1.0, 2.0].map(|frame| {
+            let world = theirs.world(frame);
+            world[4].w_axis.y.min(world[7].w_axis.y)
+        });
+        let lift = 0.13 - feet.into_iter().fold(f32::MAX, f32::min);
+        assert!(lift > 0.03);
+        for frame in [0.0, 1.0, 2.0] {
+            let (theirs, ours) = (theirs.world(frame), ours.world(frame));
+            let at = |world: &[Mat4], bone: usize| world[bone].w_axis.truncate();
+            for [hip, knee, foot] in [[2, 3, 4], [5, 6, 7]] {
+                let moved = at(&ours, foot) - at(&theirs, foot);
+                assert!(moved.distance(Vec3::Y * lift) < 3e-3, "{moved}");
+                assert!((at(&ours, hip).distance(at(&ours, knee)) - 0.45).abs() < 1e-4);
+                let [a, b] = [&theirs, &ours].map(|w| w[foot].transform_vector3(Vec3::Z));
+                assert!(a.distance(b) < 1e-3, "{a} {b}");
+            }
+        }
+        // Une animation à sa taille n'est pas touchée.
+        let mut same = clip(body(0.45, 0.45, 0.13));
+        let before = same.clone();
+        assert!(!fit(&model, &mut same, &marks));
+        assert_eq!(same, before);
     }
 }

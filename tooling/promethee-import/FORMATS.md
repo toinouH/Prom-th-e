@@ -173,6 +173,7 @@ L'en-tête d'un `.owmdl` donne le chemin de son premier model look, relatif au d
 - Matériaux : un matériau provisoire par identifiant (`material_<hex>`), en attendant la lecture des `.owmat`.
 - Points d'attache : exportés comme des nœuds glTF portés par leur os (`hardpoint_XXXX`).
 - Arme et bras d'un héros : cherchés dans les entités exportées avec lui. `Gameplay3P` et `Gameplay1P` donnent l'arme (l'enfant accroché à `hardpoint_000A`), et `Gameplay1P` le modèle des bras. Le paquet les reçoit dans `weapon.glb` et `arms.glb`. Certaines animations d'arme placent aussi l'arme entière par rapport aux pieds du héros : le client ignore cette part.
+- Animations faites pour un autre corps (la marche accroupie est commune aux héros) : reconnues à la longueur des cuisses et des tibias, puis adaptées. Les pieds gardent leur trajectoire, les os ont les longueurs du modèle.
 - Couleurs de sommets : lues et vérifiées, pas encore exportées (signalées).
 
 ## OWANIMCLIP 2.0 (animation)
