@@ -42,7 +42,7 @@ pub(crate) struct TextureArrays {
     /// Adresses des `Arc` des textures rangées, triées : l'ensemble couvert.
     signature: Vec<usize>,
     /// Garde les `Arc` vivants : leur adresse sert de clé.
-    _sources: Vec<Arc<TextureData>>,
+    sources: Vec<Arc<TextureData>>,
     slots: HashMap<usize, Slot>,
     /// Couche blanche, pour les parties sans texture.
     pub white: Slot,
@@ -81,6 +81,26 @@ impl TextureArrays {
     /// Vrai si `textures` (adresses triées) est exactement l'ensemble rangé.
     pub fn covers(&self, signature: &[usize]) -> bool {
         self.signature == signature
+    }
+
+    /// Vrai si cette texture (adresse) est rangée.
+    pub fn holds(&self, address: usize) -> bool {
+        self.signature.binary_search(&address).is_ok()
+    }
+
+    /// Ajoute les tableaux de `more` à la suite : les places déjà données
+    /// restent valables.
+    pub fn extend(&mut self, more: Self) {
+        let first = self.bind_groups.len();
+        self.slots.extend(more.slots.into_iter().map(|(key, slot)| {
+            let array = first + slot.array;
+            (key, Slot { array, ..slot })
+        }));
+        self.bind_groups.extend(more.bind_groups);
+        self.views.extend(more.views);
+        self.sources.extend(more.sources);
+        self.signature.extend(more.signature);
+        self.signature.sort_unstable();
     }
 
     /// Range `textures` (sans doublons) dans des tableaux et les téléverse.
@@ -238,7 +258,7 @@ impl TextureArrays {
         sources.push(white);
         Self {
             signature,
-            _sources: sources,
+            sources,
             slots,
             white: white_slot,
             bind_groups,

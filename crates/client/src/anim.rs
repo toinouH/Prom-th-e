@@ -22,6 +22,9 @@ use promethee_sim::{CROUCH_SPEED, MOVE_SPEED};
 /// Taille pour laquelle les distances de ce fichier sont écrites, en mètres
 /// (longueur de jambe) : elles suivent celle du personnage.
 const LEG_LENGTH: f32 = 0.9;
+/// Part des poses de saut par direction à la vitesse de base. Choisie à l'œil :
+/// les fichiers ne disent pas à quelle vitesse elles servent en entier.
+const TRAIL: f32 = 0.4;
 /// Au-delà, un déplacement est une téléportation, en m/s.
 const JUMP_CUT: f32 = 40.0;
 
@@ -140,7 +143,9 @@ impl Animator {
                 Some(full) => self.cycle(full, motion),
                 None => stride(flat.length(), flat.normalize_or(Vec3::Z)) * size,
             };
-            self.phase = (self.phase + flat.length() * size * dt / cycle).fract();
+            // En l'air, les jambes ne courent plus.
+            let step = flat.length() * size * dt / cycle * (1.0 - self.air);
+            self.phase = (self.phase + step).fract();
         }
         match &rig.skeleton {
             Some(full) => self.play(full, motion, now),
@@ -200,7 +205,7 @@ impl Animator {
         let known = |name: &str| full.clips.contains_key(name);
         let hop = if known("sprint_air") { self.run } else { 0.0 };
         add("sprint_air", still("sprint_air"), self.air * hop);
-        let drift = flat / MOVE_SPEED;
+        let drift = flat / MOVE_SPEED * TRAIL;
         let sides = [
             ("air_0", drift.z),
             ("air_2", drift.x),
@@ -214,10 +219,14 @@ impl Animator {
             add(name, still(name), rest * part / total.max(1.0));
         }
         add("air", still("air"), rest * (1.0 - total.min(1.0)));
+        let mut strides = Vec::with_capacity(2);
         // Entre les deux directions voisines, tous les 45° ; 2 : à gauche.
         let turn = flat.x.atan2(flat.z).rem_euclid(TAU) / (PI / 4.0);
         let (from, part) = (turn.floor() as usize % 8, turn.fract());
         for (direction, weight) in [(from, 1.0 - part), ((from + 1) % 8, part)] {
+            if weight > 1e-3 {
+                strides.push((RUNS[direction], weight));
+            }
             let weight = weight * moving * ground;
             // Le sprint n'existe que vers l'avant.
             let sprint = if matches!(direction, 0 | 1 | 7) {
@@ -231,6 +240,16 @@ impl Animator {
             add(SPRINTS[direction], self.phase, weight * sprint);
         }
         let mut pose = blend(full, &shares);
+        // En l'air, le buste garde la posture de la course : les poses de saut
+        // du jeu, faites pour de grandes vitesses, le cambrent.
+        let strides: Vec<_> = strides
+            .iter()
+            .filter_map(|(name, weight)| Some((full.clips.get(*name)?, self.phase, *weight)))
+            .collect();
+        if !strides.is_empty() {
+            let action = blend(full, &strides);
+            overlay(full, &mut pose, &action, self.air * moving * (1.0 - hop));
+        }
         // Les marches accroupies du jeu ne tiennent pas l'arme : le buste vient
         // de l'arrêt accroupi.
         if let Some(clip) = full.clips.get("crouch_idle") {

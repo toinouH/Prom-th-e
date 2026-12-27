@@ -33,6 +33,15 @@ id = "0000000013C6"
 fire = "000000001D02"
 
 [[model]]
+# Tracer, bras à la première personne : le tir fait trembler les pistolets,
+# sans recul à reconnaître. Il part à sa première image et bouge un peu l'œil.
+# Ses pistolets n'ont pas d'animation de tir : leurs animations de 0,23 s
+# (6A6, 533…) vont avec le Blink (4BB, 6AA, 3D1 et 4CD des bras).
+id = "0000000000F1"
+[model.layers]
+fire = "000000007961"
+
+[[model]]
 # Roquettes Helix de Soldat 76 : trois, en spirale.
 id = "000000001883"
 [model.clips]

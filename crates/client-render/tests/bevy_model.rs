@@ -775,6 +775,68 @@ fn bevy_pass_draws_fixed_and_mobile_instances() {
     assert!(green[1] > 150 && green[0] < 40, "héros : {green:?}");
 }
 
+/// Une texture qui n'arrive qu'en cours de partie (un éclair de tir), d'une
+/// autre taille que les autres : elle s'affiche, et la carte garde les siennes.
+#[test]
+fn bevy_pass_adds_textures_that_come_later() {
+    let quad = Arc::new(textured_quad());
+    let square = |size, rgb, x: f32| {
+        let texture = TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, size, rgb));
+        let material = PartMaterial {
+            color: [1.0; 3],
+            base_color: Some(Arc::new(texture.expect("DDS de test"))),
+            cutout: false,
+            second_color: None,
+            hidden: false,
+            overlay: false,
+            translucent: None,
+            additive: false,
+            occlusion: None,
+            occlusion_uv1: false,
+            normals: None,
+            surface: None,
+        };
+        ModelInstance {
+            pose: None,
+            mesh: quad.clone(),
+            transform: Mat4::from_translation(Vec3::X * x),
+            materials: Some(Arc::from([material])),
+        }
+    };
+    let fixed = Arc::new(vec![square(16, [255, 0, 0], -1.2)]);
+    let hero = square(16, [0, 255, 0], 0.0);
+    let scene = |instances| ModelScene {
+        fixed: fixed.clone(),
+        instances,
+        ..ModelScene::default()
+    };
+    let camera = || ModelCamera {
+        eye: Vec3::Z * 6.0,
+        target: Vec3::ZERO,
+        ..ModelCamera::default()
+    };
+    let before = scene(vec![hero.clone()]);
+    let after = scene(vec![hero, square(32, [0, 0, 255], 1.2)]);
+    let Some(pixels) = render_after(
+        Some((before, camera())),
+        after,
+        camera(),
+        "texture-ajoutee",
+        WgpuFeatures::empty(),
+        Lighting::default(),
+    ) else {
+        return;
+    };
+    let half = 6.0 * 20f32.to_radians().tan();
+    for (channel, x) in [(0, -1.2f32), (1, 0.0), (2, 1.2)] {
+        let u = x / half * 0.5 + 0.5;
+        let color = pixel(&pixels, (u * SIZE as f32) as u32, SIZE / 2);
+        assert!(color[channel] > 40, "{x} : {color:?}");
+        let mut others = (0..3).filter(|other| *other != channel);
+        assert!(others.all(|other| color[other] < 40), "{x} : {color:?}");
+    }
+}
+
 /// Vitre bleue à moitié opaque devant un carré rouge, et lueur verte
 /// additive à côté sur le même fond : violet derrière la vitre, rouge et
 /// vert ajoutés sous la lueur.

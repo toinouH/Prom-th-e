@@ -29,6 +29,12 @@ const RECOIL_BONES: usize = 20;
 const KICK: f32 = 0.01;
 const BIG_KICK: f32 = 0.1;
 
+/// Point que vise la caméra de la première personne, et de combien un tir peut
+/// le bouger, en mètres. Une ruée (le Blink de Tracer) recule aussi les mains,
+/// mais elle déplace ce point.
+const SIGHT_POINT: &str = "hardpoint_000F";
+const SIGHT: f32 = 0.005;
+
 /// Façon d'utiliser le fichier choisi.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Use {
@@ -394,7 +400,15 @@ fn recoils(subject: &Subject, idle: &Seen, roles: &mut Roles) {
         .clips
         .iter()
         .filter(|seen| seen.layer && seen.length() < 1.0 && seen.clip.bones.len() >= RECOIL_BONES);
+    let sight = attachment(&subject.model, SIGHT_POINT)
+        .map(|(bone, _)| subject.model.bones[bone].name.as_str());
     let kicks: Vec<(&Seen, f32)> = layers
+        .filter(|seen| {
+            let mut tracks = seen.clip.bones.iter();
+            let tracks = tracks.find(|tracks| Some(tracks.name.as_str()) == sight);
+            let mut moves = tracks.into_iter().flat_map(|tracks| &tracks.positions);
+            moves.all(|(_, by)| by.length() < SIGHT)
+        })
         .filter_map(|seen| {
             let frames = hands(
                 &subject.model,

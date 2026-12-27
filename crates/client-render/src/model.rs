@@ -702,7 +702,10 @@ fn picked<'a>(
 }
 
 impl TextureSet {
-    /// Range de nouveau les textures si l'ensemble a changé. Vrai alors.
+    /// Range de nouveau les textures si la carte ou le réglage a changé. Vrai
+    /// alors. Celles qu'apportent les instances mobiles sont ajoutées à la
+    /// suite et gardées : un éclair de tir va et vient sans que rien soit
+    /// refait.
     ///
     /// La carte n'est parcourue que dans ce cas : à chaque image, seules les
     /// textures des instances mobiles (quelques-unes) sont comparées.
@@ -725,8 +728,22 @@ impl TextureSet {
         if self.arrays.is_some() && !fixed_changed && self.on == on && self.mobile == mobile {
             return false;
         }
+        let replaced = fixed_changed || self.on != on;
         self.on = on;
         self.mobile = mobile;
+        if let Some(arrays) = self.arrays.as_mut().filter(|_| !replaced) {
+            let new = picked(&scene.instances, picks)
+                .map(|texture| (textures::key(texture), texture))
+                .filter(|(key, _)| on && !arrays.holds(*key));
+            let new: BTreeMap<_, _> = new.collect();
+            if !new.is_empty() {
+                let new = new.into_values().cloned().collect();
+                let more = TextureArrays::build(device, queue, layout, sampler, new);
+                info!("{name}, en plus : {}", more.summary);
+                arrays.extend(more);
+            }
+            return false;
+        }
         let used: HashMap<usize, Arc<TextureData>> = if on {
             picked(&scene.fixed, picks)
                 .chain(picked(&scene.instances, picks))

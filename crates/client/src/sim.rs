@@ -754,17 +754,25 @@ fn build_scene(
         }
         instances.push(instance);
     };
-    let map_instances = map
-        .as_ref()
-        .map_or_else(|| Arc::new(Vec::new()), |map| map.instances.clone());
-    if !Arc::ptr_eq(&map_instances, &scene.fixed) {
-        scene.fixed = map_instances;
-    }
-    let map_lights = map
-        .as_ref()
-        .map_or_else(|| Arc::new(Vec::new()), |map| map.lights.clone());
-    if !Arc::ptr_eq(&map_lights, &scene.lights) {
-        scene.lights = map_lights;
+    // Sans carte : les mêmes listes vides d'une image à l'autre. De nouvelles
+    // feraient tout refaire au rendu, qui les compare par adresse.
+    match &map {
+        Some(map) => {
+            if !Arc::ptr_eq(&map.instances, &scene.fixed) {
+                scene.fixed = map.instances.clone();
+            }
+            if !Arc::ptr_eq(&map.lights, &scene.lights) {
+                scene.lights = map.lights.clone();
+            }
+        }
+        None => {
+            if !scene.fixed.is_empty() {
+                scene.fixed = Arc::default();
+            }
+            if !scene.lights.is_empty() {
+                scene.lights = Arc::default();
+            }
+        }
     }
     // Le joueur local n'est piloté que dans le bac à sable (entrées présentes).
     let local = sandbox.as_ref().map(|input| (&game.local, input));
