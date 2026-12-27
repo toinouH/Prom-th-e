@@ -287,6 +287,16 @@ pub struct Hands {
     pub status: Status,
 }
 
+/// Champ de vision vertical des mains et de l'arme, en degrés. DataTool
+/// n'exporte pas la fiche du jeu qui décrit cette vue (issue #5) ; mesuré sur
+/// des images du jeu : le même convient à Tracer et à Soldat 76.
+const HAND_FOV: f32 = 51.0;
+
+/// Agrandissement des mains et de l'arme par rapport au décor.
+pub fn hand_zoom(camera: &ModelCamera) -> f32 {
+    (camera.fov_y * 0.5).tan() / (HAND_FOV.to_radians() * 0.5).tan()
+}
+
 /// Bras et arme devant la caméra (`pair` : une dans chaque main), et bouts des
 /// canons dans le repère de la vue. `None` : modèles incomplets.
 pub fn first_person(
@@ -327,6 +337,9 @@ pub fn first_person(
     let local = Mat4::from_rotation_translation(recoil, back) * Mat4::from_translation(-eye);
     let place = Mat4::from_rotation_translation(view, camera.eye) * local;
 
+    // Ce qui part du canon est dans le décor : à l'endroit où on voit le canon.
+    let zoom = hand_zoom(camera);
+    let seen = Vec3::new(zoom, zoom, 1.0);
     let muzzle = weapon.muzzle()?;
     let (mut shown, mut muzzles) = (Vec::new(), Vec::new());
     let sides = [(WEAPON_POINT, "reload"), (LEFT_POINT, "reload_left")];
@@ -338,9 +351,12 @@ pub fn first_person(
             status: hands.status,
         };
         shown.extend(weapon.weapon(place * held, &action));
-        muzzles.push((local * held).transform_point3(muzzle));
+        muzzles.push((local * held).transform_point3(muzzle) * seen);
     }
     shown.push(arms.instance(place, Some(armature.moves(&globals).into())));
+    for shown in &mut shown {
+        shown.shown = Shown::Held(zoom);
+    }
     Some((shown, muzzles))
 }
 

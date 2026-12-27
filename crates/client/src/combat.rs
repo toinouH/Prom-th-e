@@ -512,7 +512,7 @@ impl Combat {
         }
         self.muzzle.clear();
         if player.weapon.is_none() || !first_person {
-            self.flashes(camera, now, out);
+            self.flashes(camera, 1.0, now, out);
             return;
         }
         let look = (camera.target - camera.eye).normalize_or(Vec3::Z);
@@ -543,7 +543,7 @@ impl Combat {
             let world = muzzles.iter().map(|muzzle| camera.eye + view * *muzzle);
             self.aim_from(None, world.collect());
             self.muzzle = muzzles;
-            self.flashes(camera, now, out);
+            self.flashes(camera, gear::hand_zoom(camera), now, out);
             return;
         }
         // Fusil en blocs. Rechargement : il s'abaisse puis revient.
@@ -564,8 +564,8 @@ impl Combat {
         )));
     }
 
-    /// Éclairs au canon des derniers tirs.
-    fn flashes(&self, camera: &ModelCamera, now: f64, out: &mut Vec<ModelInstance>) {
+    /// Éclairs au canon des derniers tirs ; ceux du joueur, agrandis de `zoom`.
+    fn flashes(&self, camera: &ModelCamera, zoom: f32, now: f64, out: &mut Vec<ModelInstance>) {
         for (who, Fired { at: [at, ..], .. }) in &self.shots {
             let part = ((now - at) / FLASH) as f32;
             let (Some(style), Some(muzzles)) = (self.styles.get(who), self.muzzles.get(who)) else {
@@ -574,7 +574,8 @@ impl Combat {
             if part < 1.0 {
                 // Un angle différent à chaque tir.
                 let roll = (at * 997.0).fract() as f32 * std::f32::consts::TAU;
-                let size = FLASH_SIZE * (0.7 + 0.3 * part);
+                let zoom = if who.is_none() { zoom } else { 1.0 };
+                let size = FLASH_SIZE * (0.7 + 0.3 * part) * zoom;
                 for muzzle in muzzles {
                     out.extend(style.flash(camera.eye, *muzzle, (size, roll), 1.0 - part));
                 }

@@ -1857,6 +1857,9 @@ fn bevy_pass_separates_a_model_from_its_shadow() {
     };
     assert_eq!(both, [true, true]);
     assert_eq!(shot(Shown::View), Some([true, false]));
+    assert_eq!(shot(Shown::Held(1.0)), Some([true, false]));
+    // Agrandi, il couvre aussi la place de son ombre.
+    assert_eq!(shot(Shown::Held(2.4)), Some([true, true]));
     assert_eq!(shot(Shown::Shadow), Some([false, true]));
 }
 

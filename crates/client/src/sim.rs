@@ -881,7 +881,9 @@ fn build_scene(
         );
         // Arme devant la caméra, balles, impacts : sans ombre.
         for shown in &mut instances[first..] {
-            shown.shown = Shown::View;
+            if shown.shown == Shown::Everywhere {
+                shown.shown = Shown::View;
+            }
         }
     }
     if let Some(animators) = &mut animators {

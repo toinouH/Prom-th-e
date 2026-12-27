@@ -134,12 +134,15 @@ pub type Pose = [Mat4];
 const POSE_TEXELS: usize = 3;
 
 /// Où une instance se voit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Shown {
     #[default]
     Everywhere,
-    /// À l'écran, sans ombre : l'arme devant la caméra.
+    /// À l'écran, sans ombre : les balles et les impacts.
     View,
+    /// De même, agrandi d'autant autour du centre de l'écran : les mains et
+    /// l'arme du joueur, que le jeu voit avec un champ plus étroit que le décor.
+    Held(f32),
     /// Son ombre seulement : le corps du joueur à la première personne.
     Shadow,
 }
@@ -594,7 +597,7 @@ impl Casters {
                 continue;
             }
             let casters = entries.iter().filter(|e| {
-                e.shown != Shown::View
+                !matches!(e.shown, Shown::View | Shown::Held(_))
                     && e.radius >= smallest
                     && lighting::in_shadow_box(matrix, extent, e.center, e.radius)
             });
@@ -1686,6 +1689,10 @@ fn group(
                 (0, false) => 0.0,
                 _ => 1.0,
             };
+            // Dans la quatrième ligne de la matrice, toujours nulle ici.
+            if let Shown::Held(zoom) = instance.shown {
+                record[7] = zoom;
+            }
             let entry = Entry {
                 record,
                 center,

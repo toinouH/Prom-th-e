@@ -137,7 +137,8 @@ struct VertexInput
     // Tangente (xyz) et sens de la bitangente (w) ; nulle : pas de relief.
     [[vk::location(13)]] float4 tangent : TANGENT;
     // Par instance : matrice modèle en colonnes (sans échelle non uniforme ;
-    // le w de la première : numéro de pose + 1 d'un personnage animé),
+    // le w de la première : numéro de pose + 1 d'un personnage animé ; celui
+    // de la deuxième : agrandissement à l'écran, 0 pour aucun),
     // couleur du matériau et couche de sa texture.
     [[vk::location(4)]] float4 modelCol0 : MODEL0;
     [[vk::location(5)]] float4 modelCol1 : MODEL1;
@@ -229,6 +230,9 @@ VertexOutput vertexMain(VertexInput input)
         + frame.viewProjCol1 * world.y
         + frame.viewProjCol2 * world.z
         + frame.viewProjCol3 * world.w;
+    // Mains et arme du joueur : un champ de vision plus étroit que le décor.
+    if (input.modelCol1.w > 0.0)
+        output.position.xy *= input.modelCol1.w;
     output.color = input.color * input.material.rgb;
     output.uv = input.uv;
     output.occlusionUv = input.shading.y > 0.5 ? input.uv1 : input.uv;

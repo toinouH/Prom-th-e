@@ -232,6 +232,64 @@ fn between(seen: &Seen, height: f32, [low, high]: [f32; 2]) -> Option<&Motion> {
         .then_some(motion)
 }
 
+/// Écart de la tête, des mains et des pieds entre deux poses pareilles, en
+/// mètres, et nombre de fois qu'une pose d'arrêt sert au moins.
+const POSE: f32 = 0.06;
+const SHARED: usize = 4;
+
+/// L'arrêt du héros : la pose en joue, à la hauteur `range`, d'où partent et où
+/// reviennent le plus d'animations du jeu (demi-tours, réceptions, coups…). Une
+/// pose tenue isolée n'est pas l'arrêt : Tracer en a une, pistolets baissés.
+fn hub<'a>(
+    body: &'a Subject,
+    marks: &Landmarks,
+    rest: &Motion,
+    [low, high]: [f32; 2],
+) -> Option<(&'a Seen, Use)> {
+    let weapon = attachment(&body.model, WEAPON_POINT)?;
+    // Début et fin de chaque animation, quand ils conviennent.
+    let mut poses: Vec<(&Seen, bool, [Vec3; 5])> = Vec::new();
+    for seen in body.whole() {
+        let player = Player::new(&body.model, &seen.clip);
+        for (start, frame) in [(true, 0), (false, seen.clip.frames.saturating_sub(1))] {
+            let world = player.world(frame as f32);
+            let place = |bone: usize| at(&world[bone]);
+            let pelvis = place(marks.pelvis);
+            let feet = marks.feet.map(place);
+            let grounded = feet[0].y.min(feet[1].y) - rest.ground;
+            let aim = ahead(&(world[weapon.0] * weapon.1));
+            if (low..high).contains(&(pelvis.y / rest.pelvis))
+                && grounded.abs() < 0.04
+                && aim.z > 0.93
+            {
+                let [a, b] = marks.hands.map(place);
+                let pose = [place(marks.head), a, b, feet[0], feet[1]];
+                poses.push((seen, start, pose.map(|place| place - pelvis)));
+            }
+        }
+    }
+    let same = |a: &[Vec3; 5], b: &[Vec3; 5]| a.iter().zip(b).all(|(a, b)| a.distance(*b) < POSE);
+    // Une course en boucle a deux fois la même pose, dans un seul fichier.
+    let uses = |pose: &[Vec3; 5]| poses.iter().filter(|(.., other)| same(pose, other)).count();
+    let mut most = None;
+    for (.., pose) in &poses {
+        let uses = uses(pose);
+        if uses >= SHARED && most.is_none_or(|(best, _)| uses > best) {
+            most = Some((uses, *pose));
+        }
+    }
+    let (_, pose) = most?;
+    let shared = || {
+        let shared = poses
+            .iter()
+            .filter(|(_, start, other)| *start && same(&pose, other));
+        shared.map(|(seen, ..)| *seen)
+    };
+    let held = best(shared().filter(|seen| seen.still()), |seen| -seen.length());
+    let held = held.map(|seen| (seen, Use::Whole));
+    held.or_else(|| Some((best(shared(), |seen| seen.turn)?, Use::First)))
+}
+
 fn body_roles(body: &Subject) -> Roles {
     let mut roles = Roles::new();
     let Some(marks) = Landmarks::find(&body.model) else {
@@ -260,9 +318,15 @@ fn body_roles(body: &Subject) -> Roles {
             -(motion * 100.0).round() - seen.length() * 0.01
         })
     };
-    let idle = standing(UP);
-    add(&mut roles, "idle", idle, Use::Whole);
-    add(&mut roles, "crouch_idle", standing(LOW), Use::Whole);
+    let idles = [("idle", UP), ("crouch_idle", LOW)].map(|(name, range)| {
+        let hub = hub(body, &marks, &rest, range);
+        let found = hub.or_else(|| Some((standing(range)?, Use::Whole)));
+        if let Some((seen, way)) = found {
+            add(&mut roles, name, Some(seen), way);
+        }
+        found.map(|(seen, _)| seen)
+    });
+    let idle = idles[0];
 
     // Déplacements, dans la direction que donnent les pieds posés.
     let moving = |range, [slow, fast]: [f32; 2], aimed: bool, direction: usize| {
@@ -1036,6 +1100,25 @@ mod tests {
                 ("idle", "arrêt", Use::Whole),
             ]
         );
+    }
+
+    /// Une pose tenue que rien ne relie au reste n'est pas l'arrêt.
+    #[test]
+    fn the_idle_is_the_pose_other_clips_return_to() {
+        let elbow = |angle: f32| turns("coude_d", 1, move |_| Quat::from_rotation_z(angle));
+        // Penche la tête, puis revient, coude plié : deux fois la même pose.
+        let gesture = |angle: f32| {
+            let nod = |frame: u32| Quat::from_rotation_x(if frame == 5 { angle } else { 0.0 });
+            let bent = turns("coude_d", 1, |_| Quat::from_rotation_z(0.6));
+            vec![bent, turns("buste", 11, nod)]
+        };
+        let clips = vec![
+            ("isolée", false, 61, vec![elbow(0.0)]),
+            ("salut", false, 11, gesture(0.6)),
+            ("signe", false, 11, gesture(0.4)),
+        ];
+        let found = hero(&subject(person(), clips), None, None);
+        assert_eq!(names(&found.body)[0], ("idle", "signe", Use::First));
     }
 
     /// Une marche prêtée par un autre héros reprend les bras de la course ;
