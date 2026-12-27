@@ -33,11 +33,14 @@ const HEAD_RADIUS: f32 = 0.2;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Weapon {
     pub name: &'static str,
-    /// Dégâts d'une balle dans le corps, de près.
+    /// Balles par tir. Deux : une arme dans chaque main, qui tirent ensemble
+    /// vers le même point.
+    pub rounds: u8,
+    /// Dégâts d'un tir dans le corps, de près.
     pub damage: f32,
     /// Facteur dans la tête.
     pub head: f32,
-    /// Secondes entre deux balles.
+    /// Secondes entre deux tirs.
     pub interval: f32,
     pub magazine: u8,
     /// Durée du rechargement, en secondes.
@@ -52,6 +55,7 @@ pub struct Weapon {
 /// Fusil d'entraînement : valeurs de Prométhée, d'aucun héros.
 pub const TRAINING_RIFLE: Weapon = Weapon {
     name: "Fusil d'entraînement",
+    rounds: 1,
     damage: 20.0,
     head: 2.0,
     interval: 0.12,
@@ -145,7 +149,7 @@ impl WeaponState {
             return false;
         }
         self.cooldown += weapon.interval;
-        self.ammo -= 1;
+        self.ammo = self.ammo.saturating_sub(weapon.rounds);
         true
     }
 

@@ -195,14 +195,14 @@ pub struct Combat {
     confirmed: Option<Confirmed>,
     /// Dernier tir de chacun (`None` : le joueur) : roquettes ou non, et quand.
     shots: HashMap<Option<u32>, (bool, f64)>,
-    /// Effets du héros de chacun, et bout de son canon affiché.
+    /// Effets du héros de chacun, et bouts de ses canons affichés.
     styles: HashMap<Option<u32>, Arc<Effects>>,
-    muzzles: HashMap<Option<u32>, Vec3>,
+    muzzles: HashMap<Option<u32>, Vec<Vec3>>,
     pub downed: u32,
     /// Début du rechargement en cours.
     reload_at: Option<f64>,
-    /// Bout du canon affiché, repère de la vue (+X : à gauche).
-    muzzle: Option<Vec3>,
+    /// Bouts des canons affichés, repère de la vue (+X : à gauche).
+    muzzle: Vec<Vec3>,
     /// Passage à la marche, de 0 à 1.
     moving: f32,
     /// Passage à la course, de 0 à 1.
@@ -238,9 +238,9 @@ impl Combat {
         };
     }
 
-    /// Bout du canon de ce personnage, à cette image.
-    pub fn aim_from(&mut self, who: Option<u32>, muzzle: Vec3) {
-        self.muzzles.insert(who, muzzle);
+    /// Bouts des canons de ce personnage, à cette image.
+    pub fn aim_from(&mut self, who: Option<u32>, muzzles: Vec<Vec3>) {
+        self.muzzles.insert(who, muzzles);
     }
 
     /// Avancée du rechargement du joueur, de 0 à 1. Elle suit l'horloge de
@@ -261,12 +261,14 @@ impl Combat {
         Some(((now - start) as f32 / length).clamp(0.0, 1.0))
     }
 
-    /// Départ des balles affiché, pour un œil et un regard donnés.
-    fn muzzle(&self, eye: Vec3, look: Vec3) -> Vec3 {
-        let shown = self.muzzle.map(|at| eye + view_rotation(look) * at);
-        shown
-            .or_else(|| self.muzzles.get(&None).copied())
-            .unwrap_or_else(|| muzzle(eye, look))
+    /// Départs des balles affichés, pour un œil et un regard donnés : un par
+    /// canon, au moins un.
+    fn muzzle(&self, eye: Vec3, look: Vec3) -> Vec<Vec3> {
+        let view = view_rotation(look);
+        let shown: Vec<Vec3> = self.muzzle.iter().map(|at| eye + view * *at).collect();
+        let shown = [Some(&shown), self.muzzles.get(&None)];
+        let shown = shown.into_iter().flatten().find(|shown| !shown.is_empty());
+        shown.cloned().unwrap_or_else(|| vec![muzzle(eye, look)])
     }
 
     /// Fusil en blocs d'un personnage sans modèle d'arme, posé en `place`.
@@ -292,7 +294,9 @@ impl Combat {
         );
         let (eye, look) = (Vec3::from(origin), Vec3::from(direction));
         self.shots.insert(None, (false, now));
-        self.add(None, self.muzzle(eye, look), impact.point.into(), now);
+        for from in self.muzzle(eye, look) {
+            self.add(None, from, impact.point.into(), now);
+        }
         if impact.target.is_none() {
             self.mark(impact.point.into(), impact.normal.into(), 1.0, now);
         }
@@ -306,7 +310,7 @@ impl Combat {
         self.shots.insert(None, (true, now));
         self.rockets.push(Flying {
             shooter: None,
-            from: self.muzzle(origin.into(), direction.into()),
+            from: self.muzzle(origin.into(), direction.into())[0],
             to: end.point.into(),
             speed: rockets.speed,
             at: now,
@@ -340,19 +344,22 @@ impl Combat {
         if matches!(shot.kind, ShotKind::Bullet | ShotKind::Launch) {
             self.shots.insert(who, (shot.kind == ShotKind::Launch, now));
         }
-        let from = self.muzzles.get(&who).copied();
-        let from = from.unwrap_or(Vec3::from(shot.from) - Vec3::Y * 0.2);
+        let from = self.muzzles.get(&who).filter(|from| !from.is_empty());
+        let from = from.cloned();
+        let from = from.unwrap_or_else(|| vec![Vec3::from(shot.from) - Vec3::Y * 0.2]);
         let to = Vec3::from(shot.to);
         match shot.kind {
             ShotKind::Bullet => {
-                self.add(who, from, to, now);
+                for from in from {
+                    self.add(who, from, to, now);
+                }
                 if shot.hit.is_none() {
                     self.mark(to, shot.normal.into(), 1.0, now);
                 }
             }
             ShotKind::Launch => self.rockets.push(Flying {
                 shooter: Some(shot.shooter),
-                from,
+                from: from[0],
                 to,
                 speed: ROCKET_SPEED,
                 at: now,
@@ -487,7 +494,7 @@ impl Combat {
                 Mat4::from_scale_rotation_translation(Vec3::splat(radius), Quat::IDENTITY, *point);
             out.push(models.blast[step].at(place));
         }
-        self.muzzle = None;
+        self.muzzle.clear();
         if player.weapon.is_none() || !first_person {
             self.flashes(camera, now, out);
             return;
@@ -511,13 +518,15 @@ impl Combat {
             shot,
             status: status(player),
         };
-        let gear = hero.and_then(|hero| hero.arms.as_deref().zip(hero.weapon.as_deref()));
-        if let Some((shown, muzzle)) =
+        let gear =
+            hero.and_then(|hero| Some((hero.arms.as_deref()?, hero.weapon.as_deref()?, hero.pair)));
+        if let Some((shown, muzzles)) =
             gear.and_then(|gear| gear::first_person(gear, camera, view, hands, now))
         {
             out.extend(shown);
-            self.muzzle = Some(muzzle);
-            self.aim_from(None, camera.eye + view * muzzle);
+            let world = muzzles.iter().map(|muzzle| camera.eye + view * *muzzle);
+            self.aim_from(None, world.collect());
+            self.muzzle = muzzles;
             self.flashes(camera, now, out);
             return;
         }
@@ -543,14 +552,16 @@ impl Combat {
     fn flashes(&self, camera: &ModelCamera, now: f64, out: &mut Vec<ModelInstance>) {
         for (who, (_, at)) in &self.shots {
             let part = ((now - at) / FLASH) as f32;
-            let (Some(style), Some(muzzle)) = (self.styles.get(who), self.muzzles.get(who)) else {
+            let (Some(style), Some(muzzles)) = (self.styles.get(who), self.muzzles.get(who)) else {
                 continue;
             };
             if part < 1.0 {
                 // Un angle différent à chaque tir.
                 let roll = (at * 997.0).fract() as f32 * std::f32::consts::TAU;
                 let size = FLASH_SIZE * (0.7 + 0.3 * part);
-                out.extend(style.flash(camera.eye, *muzzle, (size, roll), 1.0 - part));
+                for muzzle in muzzles {
+                    out.extend(style.flash(camera.eye, *muzzle, (size, roll), 1.0 - part));
+                }
             }
         }
     }
@@ -733,6 +744,8 @@ pub fn robot() -> HeroModel {
         mesh: Arc::new(mesh),
         materials: None,
         weapon: None,
+        pair: false,
+        pace: promethee_sim::MOVE_SPEED,
         arms: None,
         effects: None,
     }

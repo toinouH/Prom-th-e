@@ -136,6 +136,17 @@ impl Clip {
         (self.frames - 1) as f32 / self.fps
     }
 
+    /// Sa première image seule.
+    pub fn still(mut self) -> Self {
+        self.frames = 1;
+        for bone in &mut self.bones {
+            bone.positions.truncate(1);
+            bone.rotations.truncate(1);
+            bone.scales.truncate(1);
+        }
+        self
+    }
+
     /// Plus grand écart de rotation entre la première et la dernière clé, en
     /// degrés : proche de 0 pour une animation en boucle.
     pub fn loop_gap(&self) -> f32 {

@@ -21,6 +21,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use promethee_import::animations::{LEFT_POINT, Table, WEAPON_POINT};
+use promethee_import::recognize::{self, Roles, Subject};
 use promethee_import::{effects, motion, owanimclip, owmap, owmdl, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
@@ -706,7 +708,14 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     }
     let effects = effects::Table::builtin();
     let hero = effects.hero(&input);
-    let glb = convert(&input, None)?;
+    let gear = promethee_import::animations::gear(&input);
+    // Le corps, les bras et l'arme se reconnaissent ensemble.
+    let subject = |path: &PathBuf| Ok::<_, String>(Subject::read(path, read_model(path)?));
+    let arms = gear.arms.as_ref().map(subject).transpose()?;
+    let weapon = gear.weapon.as_ref().map(subject).transpose()?;
+    let roles = recognize::hero(&subject(&input)?, arms.as_ref(), weapon.as_ref());
+    let none = Roles::new();
+    let glb = convert(&input, None, &roles.body, None)?;
     // Un héros emporte son arme et ses bras à la première personne.
     let mut extra: Vec<(String, client_assets::AssetKind, Vec<u8>)> = Vec::new();
     if let Output::Package {
@@ -714,7 +723,6 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         ..
     } = &output
     {
-        let gear = promethee_import::animations::gear(&input);
         let rocket = hero.and_then(|hero| hero.rocket(&input));
         if let Some(hero) = hero {
             let (files, problems) = effects.textures(hero, &input, gear.weapon.as_deref());
@@ -725,14 +733,25 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
                 println!("  {problem}");
             }
         }
-        for (file, path) in [
-            (client_assets::model::WEAPON_FILE, gear.weapon),
-            (client_assets::model::ARMS_FILE, gear.arms),
-            (client_assets::model::ROCKET_FILE, rocket),
+        let hands = roles.hands.as_ref();
+        for (file, path, roles, hands) in [
+            (
+                client_assets::model::WEAPON_FILE,
+                gear.weapon,
+                &roles.weapon,
+                hands,
+            ),
+            (
+                client_assets::model::ARMS_FILE,
+                gear.arms,
+                &roles.arms,
+                None,
+            ),
+            (client_assets::model::ROCKET_FILE, rocket, &none, None),
         ] {
             match path {
                 Some(path) => {
-                    let glb = convert(&path, hero)?;
+                    let glb = convert(&path, hero, roles, hands)?;
                     extra.push((file.to_owned(), client_assets::AssetKind::Gltf, glb));
                 }
                 None => println!("{file} : pas trouvé dans les entités exportées"),
@@ -742,11 +761,21 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     write_output(output, glb, extra)
 }
 
+fn read_model(path: &std::path::Path) -> Result<owmdl::Model, String> {
+    let data = std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
+    owmdl::read(&data).map_err(|e| format!("{} : {e}", path.display()))
+}
+
 /// Convertit un modèle, avec ses matériaux et ses animations, en glTF.
-/// `hero` : le héros dont c'est l'arme, pour reconnaître ses écrans.
-fn convert(input: &std::path::Path, hero: Option<&effects::Hero>) -> Result<Vec<u8>, String> {
-    let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
-    let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
+/// `hero` : le héros dont c'est l'arme, pour reconnaître ses écrans ; `roles` :
+/// ses animations ; `hands` : les bras qui tiennent cette arme.
+fn convert(
+    input: &std::path::Path,
+    hero: Option<&effects::Hero>,
+    roles: &Roles,
+    hands: Option<&(owmdl::Model, owanimclip::Clip)>,
+) -> Result<Vec<u8>, String> {
+    let model = read_model(input)?;
     // Model look du modèle (`ModelLooks/<l>.owmat`, relatif au .owmdl) :
     // matériaux et textures de couleur, s'ils ont été exportés.
     let base = input.parent().unwrap_or(std::path::Path::new("."));
@@ -754,10 +783,20 @@ fn convert(input: &std::path::Path, hero: Option<&effects::Hero>) -> Result<Vec<
     let mut assets = to_gltf::MapAssets::default();
     let materials = read_materials(base, [look.as_str()], &mut assets);
     let entries = assets.looks.get(&look).cloned().unwrap_or_default();
-    let mut animations = promethee_import::animations::Table::builtin().load(input);
+    let mut animations = Table::builtin().load(input, roles);
     for path in entries.values() {
         if let Some(name) = hero.and_then(|hero| hero.screen(path)) {
             assets.screens.insert(path.clone(), name.to_owned());
+        }
+    }
+    if let Some(hands) = hands {
+        for (name, clip) in &mut animations.clips {
+            let point = match name.as_str() {
+                "reload" => WEAPON_POINT,
+                "reload_left" => LEFT_POINT,
+                _ => continue,
+            };
+            recognize::in_hand(&model, clip, hands, point);
         }
     }
     let mut fitted = Vec::new();
@@ -784,7 +823,11 @@ fn convert(input: &std::path::Path, hero: Option<&effects::Hero>) -> Result<Vec<
         report.materials,
         report.textures,
     );
-    println!("  {} animation(s) embarquée(s)", animations.clips.len());
+    println!(
+        "  {} animation(s) embarquée(s) : {}",
+        animations.clips.len(),
+        animations.chosen.join(", ")
+    );
     if !fitted.is_empty() {
         println!("  adaptées à la taille du modèle : {}", fitted.join(", "));
     }

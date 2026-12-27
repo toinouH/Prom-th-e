@@ -104,7 +104,7 @@ promethee --connect 127.0.0.1 --map practice-range --hero soldier-76
 
 ### Mouvements des personnages
 
-Un héros importé avec ses animations les joue sur son squelette complet : arrêt, course dans huit directions, sprint, en l'air, mêlés selon la vitesse ([`anim.rs`](crates/client/src/anim.rs), [`skeleton.rs`](crates/client-assets/src/skeleton.rs)). Elles viennent de l'installation du joueur, comme les modèles : extraire le héros avec DataTool **sans** `--skip-animations`, puis l'importer ; [`animations.toml`](tooling/promethee-import/data/animations.toml) dit quel fichier est la course, le sprint… (`promethee-import --clips` aide à les reconnaître).
+Un héros importé avec ses animations les joue sur son squelette complet : arrêt, course dans huit directions, sprint, en l'air, mêlés selon la vitesse ([`anim.rs`](crates/client/src/anim.rs), [`skeleton.rs`](crates/client-assets/src/skeleton.rs)). Elles viennent de l'installation du joueur, comme les modèles : extraire le héros avec DataTool **sans** `--skip-animations`, puis l'importer ; l'importeur reconnaît à leur mouvement la course, le sprint, le rechargement, le tir… ([`recognize.rs`](tooling/promethee-import/src/recognize.rs)), et [`animations.toml`](tooling/promethee-import/data/animations.toml) donne les exceptions. Soldat 76 et Tracer (deux pistolets, sans ses capacités pour l'instant) sont vérifiés.
 
 Sans animations, les mouvements sont calculés, sur un squelette réduit à 15 segments reconnus par leur géométrie ([`rig.rs`](crates/client-assets/src/rig.rs)) : cela marche avec n'importe quel humanoïde, et un pied posé ne glisse pas. Un modèle non reconnu garde sa pose de référence.
 

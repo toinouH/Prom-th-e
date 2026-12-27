@@ -35,6 +35,8 @@ pub struct Motion {
     pub airborne: Option<bool>,
     /// Accroupi, de 0 à 1.
     pub crouch: f32,
+    /// Vitesse au sol du héros, en m/s ; 0 : celle de base.
+    pub pace: f32,
     pub sprinting: bool,
     /// Tient une arme à deux mains.
     pub armed: bool,
@@ -84,6 +86,8 @@ pub struct Animator {
 pub struct Posed {
     pub pose: Arc<Pose>,
     pub weapon: Option<Mat4>,
+    /// Place d'une seconde arme, dans la main gauche.
+    pub left: Option<Mat4>,
 }
 
 impl Animator {
@@ -133,7 +137,7 @@ impl Animator {
             }
             let flat = self.velocity.with_y(0.0) / size;
             let cycle = match &rig.skeleton {
-                Some(full) => self.cycle(full, motion.crouch),
+                Some(full) => self.cycle(full, motion),
                 None => stride(flat.length(), flat.normalize_or(Vec3::Z)) * size,
             };
             self.phase = (self.phase + flat.length() * size * dt / cycle).fract();
@@ -146,14 +150,19 @@ impl Animator {
 
     /// Distance parcourue pendant un cycle des animations de course, en
     /// mètres : elles sont faites pour la vitesse de base et celle du sprint.
-    fn cycle(&self, full: &skeleton::Skeleton, crouch: f32) -> f32 {
+    fn cycle(&self, full: &skeleton::Skeleton, motion: &Motion) -> f32 {
+        let pace = if motion.pace > 0.0 {
+            motion.pace
+        } else {
+            MOVE_SPEED
+        };
         let length = |name, speed: f32| {
             let clip = full.clips.get(name);
             clip.map_or(speed * 0.6, |clip| clip.duration() * speed)
         };
-        let run = length("run_0", MOVE_SPEED);
-        let upright = run + (length("sprint_0", MOVE_SPEED * SPRINT) - run) * self.run;
-        upright + (length("crouch_0", CROUCH_SPEED) - upright) * crouch
+        let run = length("run_0", pace);
+        let upright = run + (length("sprint_0", pace * SPRINT) - run) * self.run;
+        upright + (length("crouch_0", CROUCH_SPEED) - upright) * motion.crouch
     }
 
     /// Pose tirée des animations du héros.
@@ -263,6 +272,7 @@ impl Animator {
         let weapon = motion.armed.then(|| held().unwrap_or_else(between_hands));
         Posed {
             pose: full.moves(&globals).into(),
+            left: weapon.and_then(|_| full.point(&globals, LEFT_POINT)),
             weapon,
         }
     }
@@ -303,6 +313,7 @@ impl Animator {
         Posed {
             pose: Arc::from(skeleton.pose()),
             weapon,
+            left: None,
         }
     }
 
@@ -395,6 +406,8 @@ const PALM: f32 = 0.09;
 
 /// Point d'attache de l'arme tenue en main.
 pub const WEAPON_POINT: &str = "hardpoint_000A";
+/// De même, dans la main gauche.
+pub const LEFT_POINT: &str = "hardpoint_000B";
 
 /// Part d'une action (rechargement) dans la pose, selon son avancée : elle
 /// arrive et repart sans à-coup.

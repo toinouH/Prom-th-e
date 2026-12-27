@@ -29,6 +29,8 @@ pub struct Rockets {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kit {
     pub weapon: Weapon,
+    /// Vitesse au sol, en m/s.
+    pub pace: f32,
     /// Facteur de vitesse en course ; `None` : ne court pas.
     pub sprint: Option<f32>,
     pub rockets: Option<Rockets>,
@@ -37,6 +39,7 @@ pub struct Kit {
 /// Héros sans particularité : l'arme d'entraînement.
 pub const TRAINING: Kit = Kit {
     weapon: TRAINING_RIFLE,
+    pace: MOVE_SPEED,
     sprint: None,
     rockets: None,
 };
@@ -45,6 +48,7 @@ pub const TRAINING: Kit = Kit {
 pub const SOLDIER_76: Kit = Kit {
     weapon: Weapon {
         name: "Fusil à impulsions",
+        rounds: 1,
         damage: 18.0,
         head: 2.0,
         interval: 0.11,
@@ -54,6 +58,7 @@ pub const SOLDIER_76: Kit = Kit {
         falloff: [30.0, 55.0],
         far: 0.5,
     },
+    pace: MOVE_SPEED,
     sprint: Some(1.5),
     rockets: Some(Rockets {
         name: "Roquettes",
@@ -66,10 +71,30 @@ pub const SOLDIER_76: Kit = Kit {
     }),
 };
 
+/// Tracer, version de base : deux pistolets, sans ses capacités.
+pub const TRACER: Kit = Kit {
+    weapon: Weapon {
+        name: "Pistolets à impulsions",
+        rounds: 2,
+        damage: 12.0,
+        head: 2.0,
+        interval: 0.05,
+        magazine: 40,
+        reload: 1.0,
+        range: 100.0,
+        falloff: [10.0, 20.0],
+        far: 0.3,
+    },
+    pace: 6.0,
+    sprint: None,
+    rockets: None,
+};
+
 /// Kit du héros `name` (nom de paquet) ; inconnu : [`TRAINING`].
 pub fn kit(name: &str) -> &'static Kit {
     match name {
         "soldier-76" => &SOLDIER_76,
+        "tracer" => &TRACER,
         _ => &TRAINING,
     }
 }
@@ -87,8 +112,8 @@ impl Kit {
     /// Vitesse au sol pendant cette commande, en m/s.
     pub fn speed(&self, command: &Command) -> f32 {
         match self.sprint {
-            Some(factor) if self.sprinting(command) => MOVE_SPEED * factor,
-            _ => MOVE_SPEED,
+            Some(factor) if self.sprinting(command) => self.pace * factor,
+            _ => self.pace,
         }
     }
 }
@@ -96,6 +121,19 @@ impl Kit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::WeaponState;
+
+    /// Deux balles par tir : quarante balles font vingt tirs, en une seconde.
+    #[test]
+    fn two_pistols_empty_their_magazine_twice_as_fast() {
+        let dt = 1.0 / 60.0;
+        let mut state = WeaponState::full(&TRACER.weapon);
+        let mut shots = 0;
+        while state.ammo > 0 {
+            shots += u32::from(state.step(&TRACER, FIRE, dt).bullet);
+        }
+        assert_eq!(shots, 20);
+    }
 
     #[test]
     fn only_a_soldier_running_forward_sprints() {

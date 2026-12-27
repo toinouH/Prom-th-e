@@ -1,0 +1,918 @@
+// SPDX-License-Identifier: MIT
+//! Reconnaissance des animations d'un héros.
+//!
+//! Les fichiers de DataTool n'ont que des numéros. Leur contenu suffit à en
+//! retrouver le rôle : vitesse des pieds posés (course, marche accroupie),
+//! hauteur du bassin (debout, accroupi), direction de l'arme (en joue, en
+//! sprint), durée commune au corps, aux bras et à l'arme (rechargement), recul
+//! des mains (tir). `data/animations.toml` passe avant, quand il le faut.
+
+use std::collections::BTreeMap;
+use std::f32::consts::{PI, TAU};
+use std::path::{Path, PathBuf};
+
+use glam::{Mat4, Vec3};
+
+use crate::animations::{LEFT_POINT, WEAPON_POINT, files};
+use crate::motion::{Landmarks, Motion, Player, attachment, over};
+use crate::owanimclip::{self, Clip};
+use crate::owmdl::Model;
+
+/// Une arme qui part de plus loin que ça de l'origine est placée dans le repère
+/// des bras, pas dans celui de la main, en mètres.
+const AWAY: f32 = 0.3;
+/// Écart de durée entre deux animations faites pour aller ensemble.
+const SAME: f32 = 0.02;
+/// Os bougés au moins par un recul : en dessous, une réaction commune à tous.
+const RECOIL_BONES: usize = 20;
+/// Recul des mains, en mètres : d'une balle, puis d'un gros projectile.
+const KICK: f32 = 0.01;
+const BIG_KICK: f32 = 0.1;
+
+/// Façon d'utiliser le fichier choisi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// Tel quel.
+    Whole,
+    /// Mouvement relatif, à superposer à l'arrêt.
+    Layer,
+    /// Seulement sa première image.
+    First,
+}
+
+/// Nom dans le jeu → fichier et façon de s'en servir.
+pub type Roles = BTreeMap<String, (PathBuf, Use)>;
+
+/// Un modèle et ses animations.
+pub struct Subject {
+    model: Model,
+    clips: Vec<Seen>,
+}
+
+/// Une animation et ce qu'on en a mesuré.
+struct Seen {
+    path: PathBuf,
+    /// Le jeu range à part les mouvements qui se superposent aux autres.
+    layer: bool,
+    clip: Clip,
+    motion: Option<Motion>,
+    /// Direction de l'arme au début (avant : +Z), et sa place.
+    aim: Vec3,
+    held: Vec3,
+    /// Écart de rotation entre le début et la fin, en degrés.
+    gap: f32,
+    /// Plus grande rotation d'un os, en radians, et plus grand déplacement de
+    /// l'arme, en mètres.
+    turn: f32,
+    travel: f32,
+}
+
+impl Seen {
+    fn length(&self) -> f32 {
+        self.clip.duration()
+    }
+
+    fn lasts(&self, other: f32) -> bool {
+        (self.length() - other).abs() < SAME
+    }
+
+    /// Pose tenue.
+    fn still(&self) -> bool {
+        let walks = self
+            .motion
+            .is_some_and(|motion| motion.velocity.length() > 0.2);
+        self.turn < 0.02 && self.travel < 0.003 && !walks
+    }
+
+    fn aimed(&self) -> bool {
+        self.aim.z > 0.93
+    }
+}
+
+impl Subject {
+    pub fn read(path: &Path, model: Model) -> Self {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let marks = Landmarks::find(&model);
+        let clips = files(&folder.join("Animations")).into_values();
+        let clips = clips.filter_map(|path| {
+            let clip = owanimclip::read(&std::fs::read(&path).ok()?).ok()?;
+            // `Animations/<priorité>/<groupe>/<numéro>` : 4, superposé.
+            let priority = path.ancestors().nth(2)?.file_name()?;
+            Some(Seen::new(
+                &model,
+                marks.as_ref(),
+                priority == "4",
+                clip,
+                path,
+            ))
+        });
+        let clips = clips.collect();
+        Self { model, clips }
+    }
+
+    fn whole(&self) -> impl Iterator<Item = &Seen> {
+        self.clips.iter().filter(|seen| !seen.layer)
+    }
+}
+
+/// Place de l'arme (main droite, puis gauche) à chaque image.
+fn hands(model: &Model, clip: &Clip) -> Vec<Vec<Mat4>> {
+    let points = [WEAPON_POINT, LEFT_POINT].map(|name| attachment(model, name));
+    let points: Vec<_> = points.into_iter().flatten().collect();
+    let player = Player::new(model, clip);
+    let frames = (0..clip.frames).map(|frame| {
+        let world = player.world(frame as f32);
+        points
+            .iter()
+            .map(|(bone, place)| world[*bone] * *place)
+            .collect()
+    });
+    frames.collect()
+}
+
+fn at(place: &Mat4) -> Vec3 {
+    place.w_axis.truncate()
+}
+
+fn ahead(place: &Mat4) -> Vec3 {
+    place.transform_vector3(Vec3::Z).normalize_or_zero()
+}
+
+impl Seen {
+    fn new(
+        model: &Model,
+        marks: Option<&Landmarks>,
+        layer: bool,
+        clip: Clip,
+        path: PathBuf,
+    ) -> Self {
+        let hands = hands(model, &clip);
+        let first = hands[0].first().copied().unwrap_or(Mat4::IDENTITY);
+        let places = hands.iter().filter_map(|hands| hands.first());
+        let travel = places.map(|place| at(place).distance(at(&first)));
+        let known = |name: &str| model.bones.iter().any(|bone| bone.name == name);
+        let turns = clip.bones.iter().filter(|b| known(&b.name)).flat_map(|b| {
+            let first = b.rotations.first().map(|(_, turn)| *turn);
+            let turns = b.rotations.iter().map(|(_, turn)| *turn);
+            turns.filter_map(move |turn| Some(turn.angle_between(first?)))
+        });
+        Self {
+            path,
+            layer,
+            motion: marks
+                .filter(|_| !layer)
+                .map(|marks| Motion::of(model, &clip, marks)),
+            aim: ahead(&first),
+            held: at(&first),
+            gap: clip.loop_gap(),
+            turn: turns.fold(0.0, f32::max),
+            travel: travel.fold(0.0, f32::max),
+            clip,
+        }
+    }
+}
+
+/// Le plus petit selon `key` ; à égalité, le premier numéro.
+fn best<'a>(seen: impl Iterator<Item = &'a Seen>, key: impl Fn(&Seen) -> f32) -> Option<&'a Seen> {
+    seen.min_by(|a, b| {
+        key(a)
+            .total_cmp(&key(b))
+            .then_with(|| a.path.file_name().cmp(&b.path.file_name()))
+    })
+}
+
+/// Rôles reconnus pour le corps, les bras à la première personne et l'arme.
+#[derive(Debug, Default)]
+pub struct Hero {
+    pub body: Roles,
+    pub arms: Roles,
+    pub weapon: Roles,
+    /// Bras et leur rechargement : ce qui place une arme dans la main
+    /// ([`in_hand`]).
+    pub hands: Option<(Model, Clip)>,
+}
+
+pub fn hero(body: &Subject, arms: Option<&Subject>, weapon: Option<&Subject>) -> Hero {
+    let mut found = Hero {
+        body: body_roles(body),
+        ..Hero::default()
+    };
+    if let Some(arms) = arms {
+        found.arms = arms_roles(arms);
+    }
+    if let Some(weapon) = weapon {
+        pair(body, arms, weapon, &mut found);
+    }
+    found
+}
+
+fn add(roles: &mut Roles, name: &str, seen: Option<&Seen>, way: Use) {
+    if let Some(seen) = seen {
+        roles.insert(name.to_owned(), (seen.path.clone(), way));
+    }
+}
+
+fn find<'a>(subject: &'a Subject, roles: &Roles, name: &str) -> Option<&'a Seen> {
+    let (path, _) = roles.get(name)?;
+    subject.clips.iter().find(|seen| seen.path == *path)
+}
+
+/// Mouvement mesuré, à la hauteur de bassin `low..high` (part de celle de la
+/// pose de référence).
+fn between(seen: &Seen, height: f32, [low, high]: [f32; 2]) -> Option<&Motion> {
+    let motion = seen.motion.as_ref()?;
+    (low..high)
+        .contains(&(motion.pelvis / height))
+        .then_some(motion)
+}
+
+fn body_roles(body: &Subject) -> Roles {
+    let mut roles = Roles::new();
+    let Some(marks) = Landmarks::find(&body.model) else {
+        return roles;
+    };
+    let rest = Clip {
+        fps: 30.0,
+        frames: 1,
+        bones: Vec::new(),
+    };
+    let rest = Motion::of(&body.model, &rest, &marks);
+    let (height, ankle) = (rest.pelvis, rest.ground);
+    const UP: [f32; 2] = [0.82, 1.08];
+    const LOW: [f32; 2] = [0.4, 0.72];
+    let grounded = |motion: &Motion| (motion.ground - ankle).abs() < 0.04;
+
+    // Arrêt : pose tenue, arme en joue, pieds au sol, la plus droite.
+    let standing = |range| {
+        let held = body.whole().filter(move |seen| {
+            let motion = between(seen, height, range);
+            seen.still() && seen.aimed() && motion.is_some_and(grounded)
+        });
+        // La même pose peut exister en plusieurs durées : la plus longue.
+        best(held, |seen| {
+            let motion = seen.motion.as_ref().map_or(0.0, |motion| motion.pelvis);
+            -(motion * 100.0).round() - seen.length() * 0.01
+        })
+    };
+    let idle = standing(UP);
+    add(&mut roles, "idle", idle, Use::Whole);
+    add(&mut roles, "crouch_idle", standing(LOW), Use::Whole);
+
+    // Déplacements, dans la direction que donnent les pieds posés.
+    let moving = |range, [slow, fast]: [f32; 2], aimed: bool, direction: usize| {
+        let angle = direction as f32 * PI / 4.0;
+        let off = move |motion: &Motion| {
+            let turn = motion.velocity.x.atan2(motion.velocity.z) - angle;
+            ((turn + PI).rem_euclid(TAU) - PI).abs()
+        };
+        let moves = body.whole().filter(move |seen| {
+            between(seen, height, range).is_some_and(|motion| {
+                let speed = motion.velocity.length();
+                seen.gap < 6.0
+                    && seen.aimed() == aimed
+                    && (slow..fast).contains(&speed)
+                    && off(motion) < PI / 5.0
+            })
+        });
+        // Plusieurs cycles d'affilée durent plus longtemps.
+        best(moves, move |seen| {
+            seen.motion.as_ref().map_or(PI, &off) + seen.length()
+        })
+    };
+    for direction in 0..8 {
+        let run = moving(UP, [3.8, 12.0], true, direction);
+        add(&mut roles, &format!("run_{direction}"), run, Use::Whole);
+        let crouch = moving(LOW, [2.0, 5.0], true, direction);
+        add(
+            &mut roles,
+            &format!("crouch_{direction}"),
+            crouch,
+            Use::Whole,
+        );
+        if matches!(direction, 0 | 1 | 7) {
+            let sprint = moving(UP, [5.0, 14.0], false, direction);
+            add(
+                &mut roles,
+                &format!("sprint_{direction}"),
+                sprint,
+                Use::Whole,
+            );
+        }
+    }
+
+    // En l'air : pose tenue sans toucher le sol. Les jambes traînent à
+    // l'opposé du mouvement.
+    let trail = |seen: &Seen| {
+        let world = Player::new(&body.model, &seen.clip).world(0.0);
+        let [left, right] = marks.feet.map(|foot| at(&world[foot]));
+        (left + right) * 0.5 - at(&world[marks.pelvis])
+    };
+    let aloft: Vec<(&Seen, Vec3)> = body
+        .whole()
+        .filter(|seen| seen.still() && seen.aimed())
+        .filter(|seen| seen.motion.as_ref().is_some_and(|motion| !grounded(motion)))
+        .map(|seen| (seen, trail(seen)))
+        .filter(|(_, legs)| legs.y < -0.35 * height)
+        .collect();
+    let toward = |wanted: Vec3| {
+        let near = aloft.iter().filter(|(_, legs)| {
+            let flat = legs.with_y(0.0);
+            flat.length() > 0.15 && flat.normalize().dot(-wanted) > 0.8
+        });
+        best(near.map(|(seen, _)| *seen), |seen| {
+            -trail(seen).with_y(0.0).dot(-wanted)
+        })
+    };
+    let straight = aloft
+        .iter()
+        .filter(|(_, legs)| legs.with_y(0.0).length() < 0.25);
+    let straight = best(straight.map(|(seen, _)| *seen), |seen| {
+        trail(seen).with_y(0.0).length()
+    });
+    add(&mut roles, "air", straight, Use::Whole);
+    for (name, wanted) in [
+        ("air_0", Vec3::Z),
+        ("air_2", Vec3::X),
+        ("air_4", Vec3::NEG_Z),
+        ("air_6", Vec3::NEG_X),
+    ] {
+        add(&mut roles, name, toward(wanted), Use::Whole);
+    }
+    if let Some(sprint) = find(body, &roles, "sprint_0") {
+        let leaning = body.whole().filter(|seen| {
+            seen.still() && seen.aim.dot(sprint.aim) > 0.98 && between(seen, height, UP).is_some()
+        });
+        let leaning = best(leaning, |_| 0.0);
+        add(&mut roles, "sprint_air", leaning, Use::Whole);
+    }
+    if let Some(idle) = idle {
+        recoils(body, idle, &mut roles);
+    }
+    roles
+}
+
+fn arms_roles(arms: &Subject) -> Roles {
+    let mut roles = Roles::new();
+    // Arrêt : pose tenue la mieux en joue.
+    let held = arms
+        .whole()
+        .filter(|seen| seen.still() && seen.aim.z > 0.97);
+    let Some(idle) = best(held, Seen::length) else {
+        return roles;
+    };
+    add(&mut roles, "idle", Some(idle), Use::Whole);
+    // Marche : la boucle qui bouge le plus, sans quitter la pose.
+    let loops = |low: f32, high: f32| {
+        arms.whole().filter(move |seen| {
+            !seen.still()
+                && seen.gap < 0.5
+                && (0.4..1.0).contains(&seen.length())
+                && seen.aim.z > low
+                && seen.aim.z <= high
+        })
+    };
+    let walk = loops(0.97, 1.0).filter(|seen| seen.turn < 0.35 && seen.travel < 0.08);
+    add(
+        &mut roles,
+        "run",
+        best(walk, |seen| -seen.travel),
+        Use::Whole,
+    );
+    // Course : l'arme en travers, dans une boucle.
+    let run =
+        loops(0.7, 0.95).filter(|seen| seen.travel > 0.03 && seen.held.distance(idle.held) < 0.15);
+    add(&mut roles, "sprint", best(run, Seen::length), Use::Whole);
+    recoils(arms, idle, &mut roles);
+    roles
+}
+
+/// Reculs : les mains partent en arrière sans que l'arme dévie, puis
+/// reviennent.
+fn recoils(subject: &Subject, idle: &Seen, roles: &mut Roles) {
+    let base = hands(&subject.model, &idle.clip);
+    let layers = subject
+        .clips
+        .iter()
+        .filter(|seen| seen.layer && seen.length() < 1.0 && seen.clip.bones.len() >= RECOIL_BONES);
+    let kicks: Vec<(&Seen, f32)> = layers
+        .filter_map(|seen| {
+            let frames = hands(
+                &subject.model,
+                &over(&subject.model, &idle.clip, &seen.clip),
+            );
+            let away = |frame: &[Mat4]| {
+                let pairs = frame.iter().zip(&base[0]);
+                pairs
+                    .map(|(now, idle)| at(now).distance(at(idle)))
+                    .fold(0.0, f32::max)
+            };
+            if away(frames.last()?) > 0.01 || away(&frames[0]) > 0.03 {
+                return None;
+            }
+            let peak = frames.iter().max_by(|a, b| away(a).total_cmp(&away(b)))?;
+            let mut kick = f32::MAX;
+            for (now, idle) in peak.iter().zip(&base[0]) {
+                let back = -(at(now) - at(idle)).dot(ahead(idle));
+                let steady = ahead(now).dot(ahead(idle)) > 0.98;
+                kick = kick.min(if steady { back } else { 0.0 });
+            }
+            (kick > KICK && kick < f32::MAX).then_some((seen, kick))
+        })
+        .collect();
+    let of = |seen: &Seen| {
+        kicks
+            .iter()
+            .find(|(other, _)| other.path == seen.path)
+            .map_or(0.0, |(_, kick)| *kick)
+    };
+    let round = |kick: f32| (kick * 200.0).round();
+    let small = kicks
+        .iter()
+        .map(|(seen, _)| *seen)
+        .filter(|seen| of(seen) < BIG_KICK);
+    add(
+        roles,
+        "fire",
+        best(small, |seen| round(of(seen))),
+        Use::Layer,
+    );
+    let big = kicks
+        .iter()
+        .map(|(seen, _)| *seen)
+        .filter(|seen| of(seen) >= BIG_KICK);
+    add(
+        roles,
+        "rocket",
+        best(big, |seen| -round(of(seen))),
+        Use::Layer,
+    );
+}
+
+/// Ce qui se reconnaît à plusieurs : le rechargement dure pareil pour l'arme
+/// et pour qui la tient.
+fn pair(body: &Subject, arms: Option<&Subject>, weapon: &Subject, found: &mut Hero) {
+    // Une pièce tourne franchement : chargeur, culasse, ou l'arme entière.
+    let reloads: Vec<&Seen> = weapon
+        .clips
+        .iter()
+        .filter(|seen| seen.length() > 0.8 && seen.turn > 1.0)
+        .collect();
+    let paired = |seen: &Seen| reloads.iter().any(|reload| reload.lasts(seen.length()));
+    let start = |seen: &Seen| {
+        let world = Player::new(&weapon.model, &seen.clip).world(0.0);
+        world.first().map_or(Vec3::ZERO, at)
+    };
+    let steady = |seen: &Seen| {
+        let player = Player::new(&weapon.model, &seen.clip);
+        let first = player.world(0.0)[0];
+        let frames = (0..seen.clip.frames).map(|frame| player.world(frame as f32)[0]);
+        frames
+            .map(|now| at(&now).distance(at(&first)) + ahead(&now).distance(ahead(&first)))
+            .fold(0.0, f32::max)
+    };
+
+    let idle = find(body, &found.body, "idle").and_then(|seen| seen.motion);
+    if let Some(idle) = idle {
+        let acting = |range: [f32; 2]| {
+            let acts = body.whole().filter(move |seen| {
+                let motion = between(seen, idle.pelvis, range);
+                seen.aimed()
+                    && seen.gap < 10.0
+                    && motion.is_some_and(|m| m.gesture > 0.15 && m.velocity.length() < 0.5)
+            });
+            best(acts.filter(|seen| paired(seen)), |seen| {
+                seen.motion
+                    .as_ref()
+                    .map_or(1.0, |m| (m.pelvis - idle.pelvis).abs())
+            })
+        };
+        let reload = acting([0.9, 1.1]);
+        add(&mut found.body, "reload", reload, Use::Whole);
+        // Sans pose accroupie : celle où commence le rechargement accroupi.
+        if !found.body.contains_key("crouch_idle") {
+            add(
+                &mut found.body,
+                "crouch_idle",
+                acting([0.4, 0.75]),
+                Use::First,
+            );
+        }
+        if let Some(reload) = reload {
+            let same = reloads
+                .iter()
+                .copied()
+                .filter(|seen| seen.lasts(reload.length()));
+            let same = best(same, |seen| if seen.layer { 1.0 } else { 0.0 });
+            let way = same.map_or(
+                Use::Whole,
+                |seen| if seen.layer { Use::Layer } else { Use::Whole },
+            );
+            add(&mut found.weapon, "reload_body", same, way);
+        }
+    }
+    let holding = arms.and_then(|arms| Some((arms, find(arms, &found.arms, "idle")?)));
+    if let Some((arms, idle)) = holding {
+        let base = hands(&arms.model, &idle.clip)[0].clone();
+        let whirl = |seen: &Seen| {
+            let frames = hands(&arms.model, &seen.clip);
+            let off = frames
+                .iter()
+                .filter_map(|frame| Some(ahead(frame.first()?).dot(ahead(base.first()?))));
+            off.fold(1.0, f32::min)
+        };
+        let acts = arms
+            .whole()
+            .filter(|seen| seen.aim.z > 0.97 && seen.gap < 10.0 && seen.turn > 1.0 && paired(seen));
+        let reload = best(acts, whirl);
+        add(&mut found.arms, "reload", reload, Use::Whole);
+        found.hands = reload.map(|reload| (arms.model.clone(), reload.clip.clone()));
+        if let Some(reload) = reload {
+            let same = || {
+                reloads
+                    .iter()
+                    .copied()
+                    .filter(|seen| !seen.layer && seen.lasts(reload.length()))
+            };
+            // L'arme reste en main, ou l'animation la place elle-même : une par
+            // main, qui commence là où cette main la tient.
+            let right = base.first().map_or(Vec3::ZERO, at);
+            let near = |hand: Vec3| {
+                move |seen: &Seen| {
+                    let from = start(seen);
+                    if from.length() < AWAY {
+                        steady(seen)
+                    } else {
+                        from.distance(hand)
+                    }
+                }
+            };
+            add(
+                &mut found.weapon,
+                "reload",
+                best(same(), near(right)),
+                Use::Whole,
+            );
+            // Une seule arme : les deux points d'attache sont au même endroit.
+            let left = base
+                .get(1)
+                .map(at)
+                .filter(|left| left.distance(right) > 0.1);
+            if let Some(left) = left {
+                let other = same().filter(|seen| start(seen).distance(left) < 0.05);
+                add(
+                    &mut found.weapon,
+                    "reload_left",
+                    best(other, near(left)),
+                    Use::Whole,
+                );
+            }
+        }
+    }
+
+    // Tir : une pièce coulisse, aussi longtemps que le recul de qui la tient.
+    let kicked: Vec<f32> = [
+        find(body, &found.body, "fire"),
+        arms.and_then(|arms| find(arms, &found.arms, "fire")),
+    ]
+    .into_iter()
+    .flatten()
+    .map(Seen::length)
+    .collect();
+    let slides = |seen: &Seen| {
+        let known = |name: &str| weapon.model.bones.iter().any(|bone| bone.name == name);
+        let bones = seen.clip.bones.iter().filter(|bone| known(&bone.name));
+        let moves = bones.flat_map(|bone| {
+            let first = bone.positions.first().map(|(_, place)| *place);
+            bone.positions
+                .iter()
+                .filter_map(move |(_, place)| Some(place.distance(first?)))
+        });
+        moves.fold(0.0, f32::max)
+    };
+    let shots = weapon.clips.iter().filter(|seen| {
+        seen.length() < 1.0
+            && seen.turn < 0.1
+            && slides(seen) > 0.03
+            && kicked.iter().any(|length| seen.lasts(*length))
+    });
+    let fire = best(shots, |seen| -(slides(seen) * 50.0).round());
+    let way = |seen: Option<&Seen>| {
+        seen.map_or(
+            Use::Whole,
+            |seen| if seen.layer { Use::Layer } else { Use::Whole },
+        )
+    };
+    add(&mut found.weapon, "fire", fire, way(fire));
+    if found.body.contains_key("rocket") || found.arms.contains_key("rocket") {
+        let big = weapon.clips.iter().filter(|seen| {
+            seen.layer && seen.length() < 1.0 && seen.turn > 0.1 && slides(seen) > 0.05
+        });
+        add(
+            &mut found.weapon,
+            "rocket",
+            best(big, |seen| -slides(seen)),
+            Use::Layer,
+        );
+    }
+    let held = weapon
+        .whole()
+        .filter(|seen| seen.turn < 0.01 && slides(seen) < 0.001);
+    match best(held, Seen::length) {
+        Some(idle) => add(&mut found.weapon, "idle", Some(idle), Use::Whole),
+        None => add(
+            &mut found.weapon,
+            "idle",
+            fire.filter(|seen| !seen.layer),
+            Use::First,
+        ),
+    }
+}
+
+/// Ramène dans la main (`point`) une arme que son animation place dans le repère
+/// des bras. Renvoie faux, sans rien changer, si elle n'en a pas besoin.
+pub fn in_hand(
+    weapon: &Model,
+    clip: &mut Clip,
+    (arms, action): &(Model, Clip),
+    point: &str,
+) -> bool {
+    let root = weapon.bones.iter().position(|bone| bone.parent.is_none());
+    let (Some(root), Some((bone, place))) = (root, attachment(arms, point)) else {
+        return false;
+    };
+    let player = Player::new(weapon, clip);
+    if at(&player.world(0.0)[root]).length() < AWAY {
+        return false;
+    }
+    let hands = Player::new(arms, action);
+    let places = (0..clip.frames as u32).map(|frame| {
+        let same = frame as f32 / clip.fps * action.fps;
+        let hand = hands.world(same)[bone] * place;
+        (frame, hand.inverse() * player.world(frame as f32)[root])
+    });
+    let places: Vec<(u32, Mat4)> = places.collect();
+    let name = &weapon.bones[root].name;
+    let Some(tracks) = clip.bones.iter_mut().find(|tracks| tracks.name == *name) else {
+        return false;
+    };
+    let turn = |place: &Mat4| place.to_scale_rotation_translation().1;
+    tracks.rotations = places
+        .iter()
+        .map(|(frame, place)| (*frame, turn(place)))
+        .collect();
+    tracks.positions = places
+        .iter()
+        .map(|(frame, place)| (*frame, at(place)))
+        .collect();
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::owanimclip::BoneTracks;
+    use crate::owmdl::{Bone, Hardpoint};
+    use glam::Quat;
+
+    const FPS: f32 = 30.0;
+
+    /// Os (nom, parent, place dans le modèle) et points d'attache (nom, os).
+    fn model(bones: &[(&str, Option<usize>, Vec3)], points: &[(&str, usize)]) -> Model {
+        let bone = |&(name, parent, place): &(&str, Option<usize>, Vec3)| Bone {
+            name: name.into(),
+            parent,
+            translation: place - parent.map_or(Vec3::ZERO, |parent| bones[parent].2),
+            scale: Vec3::ONE,
+            rotation: Quat::IDENTITY,
+        };
+        let point = |&(name, bone): &(&str, usize)| Hardpoint {
+            name: name.into(),
+            bone: bones[bone].0.into(),
+            position: bones[bone].2,
+            rotation: Quat::IDENTITY,
+        };
+        Model {
+            bones: bones.iter().map(bone).collect(),
+            hardpoints: points.iter().map(point).collect(),
+            ..Model::default()
+        }
+    }
+
+    fn places(name: &str, frames: u32, at: impl Fn(u32) -> Vec3) -> BoneTracks {
+        BoneTracks {
+            name: name.into(),
+            positions: (0..frames).map(|frame| (frame, at(frame))).collect(),
+            ..BoneTracks::default()
+        }
+    }
+
+    fn turns(name: &str, frames: u32, at: impl Fn(u32) -> Quat) -> BoneTracks {
+        BoneTracks {
+            name: name.into(),
+            rotations: (0..frames).map(|frame| (frame, at(frame))).collect(),
+            ..BoneTracks::default()
+        }
+    }
+
+    /// Animations : (nom, couche, images, pistes).
+    fn subject(model: Model, clips: Vec<(&str, bool, usize, Vec<BoneTracks>)>) -> Subject {
+        let marks = Landmarks::find(&model);
+        let clips = clips.into_iter().map(|(name, layer, frames, bones)| {
+            let clip = Clip {
+                fps: FPS,
+                frames,
+                bones,
+            };
+            Seen::new(&model, marks.as_ref(), layer, clip, name.into())
+        });
+        let clips = clips.collect();
+        Subject { model, clips }
+    }
+
+    fn names(roles: &Roles) -> Vec<(&str, &str, Use)> {
+        let roles = roles.iter();
+        roles
+            .map(|(role, (path, way))| (role.as_str(), path.to_str().unwrap(), *way))
+            .collect()
+    }
+
+    fn person() -> Model {
+        let mut bones = vec![
+            ("racine", None, Vec3::ZERO),
+            ("bassin", Some(0), Vec3::Y),
+            ("buste", Some(1), Vec3::Y * 1.25),
+            ("cou", Some(2), Vec3::Y * 1.5),
+            ("tête", Some(3), Vec3::Y * 1.65),
+        ];
+        let sides = [
+            (
+                1.0,
+                [
+                    "bras_g", "coude_g", "main_g", "hanche_g", "genou_g", "pied_g",
+                ],
+            ),
+            (
+                -1.0,
+                [
+                    "bras_d", "coude_d", "main_d", "hanche_d", "genou_d", "pied_d",
+                ],
+            ),
+        ];
+        for (side, [arm, elbow, hand, hip, knee, foot]) in sides {
+            let first = bones.len();
+            bones.extend([
+                (arm, Some(2), Vec3::new(0.18 * side, 1.45, 0.0)),
+                (elbow, Some(first), Vec3::new(0.36 * side, 1.3, 0.0)),
+                (hand, Some(first + 1), Vec3::new(0.54 * side, 1.12, 0.0)),
+                (hip, Some(1), Vec3::new(0.1 * side, 0.95, 0.0)),
+                (knee, Some(first + 3), Vec3::new(0.1 * side, 0.5, 0.0)),
+                (foot, Some(first + 4), Vec3::new(0.1 * side, 0.1, 0.0)),
+            ]);
+        }
+        model(&bones, &[(WEAPON_POINT, 13)])
+    }
+
+    /// Les pieds reculent à la vitesse du corps, puis reviennent en l'air.
+    fn walk(velocity: Vec3) -> Vec<BoneTracks> {
+        let foot = |name, late: u32| {
+            places(name, 17, move |frame| {
+                let step = (frame + late) % 16;
+                let (part, lift) = if step < 8 {
+                    (step as f32, 0.0)
+                } else {
+                    (16.0 - step as f32, 0.2)
+                };
+                Vec3::Y * (lift - 0.4) - velocity / FPS * (part - 4.0)
+            })
+        };
+        vec![foot("pied_g", 0), foot("pied_d", 8)]
+    }
+
+    #[test]
+    fn a_body_is_read_from_its_feet_and_its_height() {
+        let low = |height: f32, lift: f32| {
+            let mut tracks = vec![places("bassin", 1, move |_| Vec3::Y * height)];
+            // Les pieds restent à `lift` du sol, le bassin descend.
+            for foot in ["pied_g", "pied_d"] {
+                tracks.push(places(foot, 1, move |_| Vec3::Y * (0.6 - height + lift)));
+            }
+            tracks
+        };
+        let aside = |mut tracks: Vec<BoneTracks>| {
+            tracks.push(turns("main_d", 1, |_| Quat::from_rotation_y(0.8)));
+            tracks
+        };
+        let clips = vec![
+            ("arrêt", false, 61, Vec::new()),
+            ("court", false, 31, Vec::new()),
+            ("accroupi", false, 31, low(0.6, 0.0)),
+            ("en l'air", false, 5, low(1.0, 0.3)),
+            ("avant", false, 17, walk(Vec3::Z * 6.0)),
+            ("gauche", false, 17, walk(Vec3::X * 6.0)),
+            ("lent", false, 17, walk(Vec3::Z * 1.5)),
+            ("sprint", false, 17, aside(walk(Vec3::Z * 9.0))),
+        ];
+        let found = hero(&subject(person(), clips), None, None);
+        let whole = |role, name| (role, name, Use::Whole);
+        assert_eq!(
+            names(&found.body),
+            [
+                whole("air", "en l'air"),
+                whole("crouch_idle", "accroupi"),
+                whole("idle", "arrêt"),
+                whole("run_0", "avant"),
+                whole("run_2", "gauche"),
+                whole("sprint_0", "sprint"),
+            ]
+        );
+    }
+
+    /// Une arme dans chaque main : son rechargement la place dans le repère des
+    /// bras, là où sont les mains.
+    #[test]
+    fn two_weapons_are_matched_with_their_hands() {
+        let hands = [Vec3::new(-0.2, 1.4, 0.4), Vec3::new(0.2, 1.4, 0.4)];
+        let bones = [
+            ("racine", None, Vec3::ZERO),
+            ("d", Some(0), hands[0]),
+            ("g", Some(0), hands[1]),
+        ];
+        let arms = model(&bones, &[(WEAPON_POINT, 1), (LEFT_POINT, 2)]);
+        let away = |side: usize| {
+            move |frame: u32| hands[side] + Vec3::Y * 0.2 * (frame as f32 * 0.1).sin()
+        };
+        let spin = |frame: u32| Quat::from_rotation_x(frame as f32 / 31.0 * std::f32::consts::TAU);
+        let move_hands = |frames, at: fn(u32) -> Vec3, pad: usize| {
+            let mut tracks = vec![places("d", frames, at), places("g", frames, at)];
+            tracks.extend((0..pad).map(|_| BoneTracks::default()));
+            tracks
+        };
+        let back = |depth: f32| {
+            let mut tracks = move_hands(8, |_| Vec3::ZERO, RECOIL_BONES);
+            for hand in &mut tracks[..2] {
+                hand.positions[2].1 = Vec3::NEG_Z * depth;
+            }
+            tracks
+        };
+        let mut reload = vec![places("d", 32, away(0)), places("g", 32, away(1))];
+        reload.push(turns("autre", 32, spin));
+        reload[0].rotations = (0..32).map(|frame| (frame, spin(frame))).collect();
+        let arms = subject(
+            arms,
+            vec![
+                ("arrêt", false, 61, Vec::new()),
+                ("recharge", false, 32, reload),
+                ("tir", true, 8, back(0.05)),
+                ("roquette", true, 8, back(0.2)),
+            ],
+        );
+        let gun = model(
+            &[("arme", None, Vec3::ZERO), ("culasse", Some(0), Vec3::Z)],
+            &[],
+        );
+        let held = |side: usize| {
+            let mut root = places("arme", 32, away(side));
+            root.rotations = (0..32).map(|frame| (frame, spin(frame))).collect();
+            vec![root]
+        };
+        let slide = |frame: u32| Vec3::Z * if frame == 2 { 0.9 } else { 1.0 };
+        let gun = subject(
+            gun,
+            vec![
+                ("droite", false, 32, held(0)),
+                ("gauche", false, 32, held(1)),
+                ("coup", false, 8, vec![places("culasse", 8, slide)]),
+            ],
+        );
+        let body = subject(Model::default(), Vec::new());
+        let found = hero(&body, Some(&arms), Some(&gun));
+        assert_eq!(
+            names(&found.arms),
+            [
+                ("fire", "tir", Use::Layer),
+                ("idle", "arrêt", Use::Whole),
+                ("reload", "recharge", Use::Whole),
+                ("rocket", "roquette", Use::Layer),
+            ]
+        );
+        assert_eq!(
+            names(&found.weapon),
+            [
+                ("fire", "coup", Use::Whole),
+                ("idle", "coup", Use::First),
+                ("reload", "droite", Use::Whole),
+                ("reload_left", "gauche", Use::Whole),
+            ]
+        );
+        // Ramenée dans la main qui la tient, elle n'en bouge plus.
+        let mut clip = gun.clips[0].clip.clone();
+        let hands = found.hands.as_ref().unwrap();
+        assert!(in_hand(&gun.model, &mut clip, hands, WEAPON_POINT));
+        for frame in 0..32 {
+            let root = Player::new(&gun.model, &clip).world(frame as f32)[0];
+            assert!(root.abs_diff_eq(Mat4::IDENTITY, 1e-4), "{frame} : {root}");
+        }
+        // Déjà dans la main : rien à faire.
+        assert!(!in_hand(&gun.model, &mut clip, hands, WEAPON_POINT));
+    }
+}

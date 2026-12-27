@@ -1,79 +1,36 @@
-# Animations à embarquer avec chaque modèle de héros : nom dans le jeu →
-# numéro du fichier `.owanimclip` (dossier Animations/ à côté du .owmdl).
-# Les fichiers n'ont pas de nom : les identifier par leur mouvement avec
-# `promethee-import --clips <dossier Animations> <modèle.owmdl>`.
+# Exceptions à la reconnaissance automatique des animations.
+#
+# Les fichiers de DataTool n'ont pas de nom : `src/recognize.rs` retrouve leur
+# rôle d'après leur mouvement. Quand il se trompe, ou hésite entre deux
+# variantes, cette table donne le bon numéro (fichier `.owanimclip` du dossier
+# Animations/, à côté du .owmdl). `promethee-import --clips <dossier Animations>
+# <modèle.owmdl>` décrit chaque fichier.
 #
 # Noms lus par le client : idle (arrêt, arme en joue), run_0 à run_7
 # (directions tous les 45°, 0 : avant, 2 : gauche, 4 : arrière, 6 : droite),
 # sprint_0, sprint_1 et sprint_7, crouch_idle et crouch_0 à crouch_7 (accroupi ;
 # seules les jambes jouent les marches), air (en l'air, sur place), air_0, air_2,
-# air_4 et air_6 (en l'air, par direction), sprint_air (saut en sprint), reload (rechargement ; seul
-# le buste la joue). Sans idle ni run_0 à run_7, le client calcule lui-même les
-# mouvements du corps.
+# air_4 et air_6 (en l'air, par direction), sprint_air (saut en sprint), reload
+# (rechargement ; seul le buste la joue). Sans idle ni run_0 à run_7, le client
+# calcule lui-même les mouvements du corps.
 # Bras à la première personne : idle, run, sprint, reload.
-# Arme : idle, reload (vue à la première personne) et reload_body (avec le corps),
-# de même durée que le rechargement des bras et du corps.
+# Arme : idle, reload et reload_left (vue à la première personne, main droite et
+# main gauche) et reload_body (avec le corps), de même durée que le rechargement
+# des bras et du corps.
 # Couches (layers) : mouvements que le jeu superpose aux autres. fire (tir) et
 # rocket (roquettes), pour le corps, les bras et l'arme.
 
 [[model]]
-# Soldat 76, corps (skin Overwatch Classic, 2.26.0.1).
-id = "000000001137"
-[model.clips]
-idle = "000000011C78"
-run_0 = "000000001C66"
-run_1 = "000000001F16"
-run_2 = "000000001EFF"
-run_3 = "000000001F13"
-run_4 = "000000001ED9"
-run_5 = "000000001F14"
-run_6 = "000000001EEC"
-run_7 = "000000001F15"
-sprint_0 = "000000001D04"
-sprint_1 = "00000000230A"
-sprint_7 = "000000002309"
-air = "00000000269C"
-air_0 = "00000000269F"
-air_2 = "00000000269D"
-air_4 = "00000000269E"
-air_6 = "00000000269B"
-sprint_air = "000000011274"
-crouch_idle = "000000012B29"
-crouch_0 = "00000000099A"
-crouch_1 = "00000000099C"
-crouch_2 = "0000000009A0"
-crouch_3 = "00000000099F"
-crouch_4 = "00000000099D"
-crouch_5 = "00000000099E"
-crouch_6 = "000000000999"
-crouch_7 = "00000000099B"
-reload = "00000000217F"
-[model.layers]
-fire = "000000001FC4"
-rocket = "000000001F60"
-
-[[model]]
-# Soldat 76, bras à la première personne (entité Gameplay1P).
+# Soldat 76, bras à la première personne : deux reculs presque pareils.
 id = "000000001289"
-[model.clips]
-idle = "000000001BFA"
-run = "000000001C05"
-sprint = "000000001C27"
-reload = "000000001C00"
 [model.layers]
 fire = "000000008D46"
-rocket = "000000001D0A"
 
 [[model]]
-# Fusil de Soldat 76 (entité « Heavy Pulse Rifle »).
+# Fusil de Soldat 76 : deux culasses qui reculent aussi longtemps.
 id = "0000000013C6"
-[model.clips]
-idle = "000000001CEB"
-reload = "000000001D8C"
-reload_body = "000000002181"
 [model.layers]
 fire = "000000001D02"
-rocket = "000000002183"
 
 [[model]]
 # Roquettes Helix de Soldat 76 : trois, en spirale.

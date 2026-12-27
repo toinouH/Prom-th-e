@@ -10,7 +10,7 @@ use client_assets::skeleton::{Armature, Local};
 use client_assets::texture::TextureData;
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Pose};
 
-use crate::anim::{Firing, WEAPON_POINT, blend, presence, recoil};
+use crate::anim::{Firing, LEFT_POINT, WEAPON_POINT, blend, presence, recoil};
 use crate::sim;
 
 /// Bout du canon et origine (modèle de l'arme), regard (modèle des bras) : un
@@ -285,15 +285,15 @@ pub struct Hands {
     pub status: Status,
 }
 
-/// Bras et arme devant la caméra, et bout du canon dans le repère de la vue.
-/// `None` : modèles incomplets.
+/// Bras et arme devant la caméra (`pair` : une dans chaque main), et bouts des
+/// canons dans le repère de la vue. `None` : modèles incomplets.
 pub fn first_person(
-    (arms, weapon): (&Gear, &Gear),
+    (arms, weapon, pair): (&Gear, &Gear, bool),
     camera: &ModelCamera,
     view: Quat,
     hands: Hands,
     now: f64,
-) -> Option<(Vec<ModelInstance>, Vec3)> {
+) -> Option<(Vec<ModelInstance>, Vec<Vec3>)> {
     let armature = arms.armature()?;
     let action = hands.reload.map_or(0.0, presence);
     let shares = [
@@ -315,7 +315,6 @@ pub fn first_person(
     let animated = recoil(armature, &mut pose, hands.shot);
     let kick = if animated { 0.0 } else { hands.kick };
     let globals = armature.globals(&pose);
-    let held = armature.point(&globals, WEAPON_POINT)?;
 
     // L'œil des bras, à l'arrêt, est mis à la place de la caméra.
     let idle = blend(armature, &[(armature.clips.get("idle")?, 0.0, 1.0)]);
@@ -327,14 +326,21 @@ pub fn first_person(
     let local = Mat4::from_rotation_translation(recoil, back) * Mat4::from_translation(-eye);
     let place = Mat4::from_rotation_translation(view, camera.eye) * local;
 
-    let action = Action {
-        reload: ("reload", hands.reload),
-        shot: hands.shot,
-        status: hands.status,
-    };
-    let mut shown = weapon.weapon(place * held, &action);
+    let muzzle = weapon.muzzle()?;
+    let (mut shown, mut muzzles) = (Vec::new(), Vec::new());
+    let sides = [(WEAPON_POINT, "reload"), (LEFT_POINT, "reload_left")];
+    for (point, reload) in sides.into_iter().take(if pair { 2 } else { 1 }) {
+        let held = armature.point(&globals, point)?;
+        let action = Action {
+            reload: (reload, hands.reload),
+            shot: hands.shot,
+            status: hands.status,
+        };
+        shown.extend(weapon.weapon(place * held, &action));
+        muzzles.push((local * held).transform_point3(muzzle));
+    }
     shown.push(arms.instance(place, Some(armature.moves(&globals).into())));
-    Some((shown, (local * held).transform_point3(weapon.muzzle()?)))
+    Some((shown, muzzles))
 }
 
 #[cfg(test)]

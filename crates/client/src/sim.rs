@@ -24,6 +24,7 @@ use client_assets::texture::TextureData;
 use client_game::{Change, GameWorld, shown_crouch, shown_position};
 use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
 use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
+use promethee_sim::{MOVE_SPEED, heroes};
 
 use crate::ContentLibrary;
 use crate::anim::{Animator, Motion};
@@ -451,6 +452,10 @@ pub struct HeroModel {
     pub mesh: Arc<ModelMesh>,
     pub materials: Option<Arc<[PartMaterial]>>,
     pub weapon: Option<Arc<Gear>>,
+    /// Une arme dans chaque main.
+    pub pair: bool,
+    /// Vitesse au sol, en m/s.
+    pub pace: f32,
     /// Bras à la première personne.
     pub arms: Option<Arc<Gear>>,
     pub effects: Option<Arc<Effects>>,
@@ -520,7 +525,10 @@ impl HeroModel {
             .into_iter()
             .filter_map(|name| Some((name, texture(name)?)));
         let rocket = gear(model::ROCKET_FILE, Vec::new());
+        let kit = heroes::kit(&package.name);
         Ok(Self {
+            pair: kit.weapon.rounds > 1,
+            pace: kit.pace,
             weapon: gear(model::WEAPON_FILE, screens.collect()),
             arms: gear(model::ARMS_FILE, Vec::new()),
             effects: Effects::new(sprites.collect(), rocket).map(Arc::new),
@@ -534,6 +542,8 @@ impl HeroModel {
             mesh: Arc::new(mesh),
             materials: materials(textures),
             weapon: None,
+            pair: false,
+            pace: MOVE_SPEED,
             arms: None,
             effects: None,
         })
@@ -546,6 +556,8 @@ impl HeroModel {
             mesh: Arc::new(mesh),
             materials: None,
             weapon: None,
+            pair: false,
+            pace: MOVE_SPEED,
             arms: None,
             effects: None,
         }
@@ -715,23 +727,28 @@ fn build_scene(
         if let (Some(animators), Some(rig)) = (animators.as_mut(), &model.mesh.rig) {
             let animator = animators.0.entry(who).or_default();
             let posed = animator.update(rig, &motion, now);
-            if let Some(held) = posed.weapon {
-                let place = transform * held;
-                match (&model.weapon, combat) {
-                    (Some(weapon), combat) => {
-                        let action = Action {
-                            reload: ("reload_body", motion.reload),
-                            shot: motion.shot,
-                            status,
-                        };
-                        instances.extend(weapon.weapon(place, &action));
-                        if let (Some(combat), Some(muzzle)) = (combat, weapon.muzzle()) {
-                            combat.aim_from(who, place.transform_point3(muzzle));
-                        }
+            let left = posed.left.filter(|_| model.pair);
+            let held = posed.weapon.into_iter().chain(left);
+            let held: Vec<Mat4> = held.map(|held| transform * held).collect();
+            match (&model.weapon, combat) {
+                (Some(weapon), combat) => {
+                    let action = Action {
+                        reload: ("reload_body", motion.reload),
+                        shot: motion.shot,
+                        status,
+                    };
+                    for place in &held {
+                        instances.extend(weapon.weapon(*place, &action));
                     }
-                    (None, Some(combat)) => instances.push(combat.rifle(place)),
-                    (None, None) => {}
+                    if let (Some(combat), Some(muzzle)) = (combat, weapon.muzzle()) {
+                        let muzzles = held.iter().map(|place| place.transform_point3(muzzle));
+                        combat.aim_from(who, muzzles.collect());
+                    }
                 }
+                (None, Some(combat)) => {
+                    instances.extend(held.first().map(|place| combat.rifle(*place)));
+                }
+                (None, None) => {}
             }
             instance.pose = Some(posed.pose);
         }
@@ -771,6 +788,7 @@ fn build_scene(
                     pitch: input.pitch,
                     airborne: Some(!local.predicted.grounded),
                     crouch: shown_crouch(local, fixed.overstep_fraction()),
+                    pace: preview.0.pace,
                     sprinting: local.sprinting,
                     armed: local.weapon.is_some(),
                     kick: combat.as_ref().map_or(0.0, |combat| combat.kick(now)),
@@ -809,6 +827,7 @@ fn build_scene(
             position: shown.position.into(),
             yaw: shown.yaw,
             crouch: shown.crouch,
+            pace: model.pace,
             armed: remote.health.is_none() && game.local.weapon.is_some(),
             shot: combat
                 .as_ref()
