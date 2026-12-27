@@ -19,9 +19,10 @@ static const int LIGHT_DATA_WIDTH = 1024;
 // Le dernier nombre de la couleur d'une lumière : couche + 1 de projection,
 // plus LAYER_LIMIT × (numéro + 1 de sa carte d'ombre).
 static const float LAYER_LIMIT = 256.0;
-// Cartes d'ombre des lampes (`SIDE`, `COLUMNS` et `WIDE` de `lamps.rs`).
+// Cartes d'ombre des lampes (`SIDE`, `BORDER`, `COLUMNS` et `WIDE` de `lamps.rs`).
 static const float LAMP_SIDE = 128.0;
-static const float LAMP_COLUMNS = 16.0;
+static const float LAMP_BORDER = 2.0;
+static const float LAMP_COLUMNS = 15.0;
 static const float LAMP_WIDE = 0.57735;
 
 struct FrameParams
@@ -395,13 +396,13 @@ float4 smoothWeights(float part)
 // quatre lectures.
 float lampVisibility(float map, float2 spot, float distance, float facing)
 {
-    // Les seize restent dans la carte de cette lampe.
-    float2 texel = clamp((spot * 0.5 + 0.5) * LAMP_SIDE - 0.5, 1.0, LAMP_SIDE - 2.001);
+    // Au bord, les voisins sont dans la bordure de la carte.
+    float2 texel = clamp((spot * 0.5 + 0.5) * LAMP_SIDE - 0.5, -0.5, LAMP_SIDE - 0.5);
     float2 first = floor(texel);
     float4 across = smoothWeights(texel.x - first.x);
     float4 down = smoothWeights(texel.y - first.y);
     float row = floor(map / LAMP_COLUMNS);
-    int2 corner = int2(float2(map - row * LAMP_COLUMNS, row) * LAMP_SIDE + first) - 1;
+    int2 corner = int2(float2(map - row * LAMP_COLUMNS, row) * (LAMP_SIDE + 2.0 * LAMP_BORDER) + LAMP_BORDER + first) - 1;
     float slack = 0.06 + distance * 0.03 / max(facing, 0.2);
     float scale = 1.0 / slack;
     float offset = 1.0 - distance * scale;

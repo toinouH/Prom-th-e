@@ -499,18 +499,18 @@ struct GpuLamps {
 impl GpuLamps {
     fn new(device: &RenderDevice, queue: &RenderQueue, maps: Option<Arc<LampMaps>>) -> Self {
         // Trop de lampes pour une texture : pas d'ombre plutôt qu'une erreur.
-        let limit = device.limits().max_texture_dimension_2d as usize / lamps::SIDE;
+        let limit = device.limits().max_texture_dimension_2d as usize / lamps::TILE;
         let maps = maps.filter(|maps| maps.len().div_ceil(lamps::COLUMNS) <= limit);
         let (bytes, width, rows) = match &maps {
             Some(maps) => {
                 let (bytes, rows) = maps.atlas();
-                (bytes, lamps::COLUMNS * lamps::SIDE, rows)
+                (bytes, lamps::COLUMNS * lamps::TILE, rows)
             }
-            None => (vec![0; lamps::TEXEL * lamps::SIDE], 1, 1),
+            None => (vec![0; lamps::TEXEL * lamps::TILE], 1, 1),
         };
         let size = Extent3d {
             width: width as u32,
-            height: (rows * lamps::SIDE) as u32,
+            height: (rows * lamps::TILE) as u32,
             depth_or_array_layers: 1,
         };
         let texture = device.create_texture(&TextureDescriptor {

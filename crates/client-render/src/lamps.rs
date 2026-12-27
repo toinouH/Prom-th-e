@@ -21,8 +21,13 @@ use crate::lighting::{MapLight, clamp_cone};
 
 /// Côté d'une carte de lampe, en texels (`LAMP_SIDE` de `model.slang`).
 pub const SIDE: usize = 128;
+/// Texels ajoutés autour de chaque carte dans la texture (`LAMP_BORDER`) : le
+/// shader y trouve les voisins de ceux du bord.
+const BORDER: usize = 2;
+/// Côté d'une carte dans la texture, bordure comprise.
+pub const TILE: usize = SIDE + 2 * BORDER;
 /// Cartes par rangée de la texture (`LAMP_COLUMNS` de `model.slang`).
-pub const COLUMNS: usize = 16;
+pub const COLUMNS: usize = 15;
 /// Demi-angle au-delà duquel un cône est déplié comme une lampe ponctuelle
 /// (60° ; `LAMP_WIDE` de `model.slang` est l'inverse de sa tangente).
 const WIDE: f32 = std::f32::consts::FRAC_PI_3;
@@ -226,16 +231,19 @@ impl LampMaps {
     /// lit seize en quatre lectures, sans fonction propre à certains pilotes.
     pub(crate) fn atlas(&self) -> (Vec<u8>, usize) {
         let rows = self.len().div_ceil(COLUMNS).max(1);
-        let width = COLUMNS * SIDE;
-        let mut bytes = vec![0; width * rows * SIDE * TEXEL];
+        let width = COLUMNS * TILE;
+        let mut bytes = vec![0; width * rows * TILE * TEXEL];
         let maps = self.texels.as_chunks::<{ SIDE * SIDE }>().0;
         for (index, map) in maps.iter().enumerate() {
-            let at = |x: usize, y: usize| map[y.min(SIDE - 1) * SIDE + x.min(SIDE - 1)];
-            for y in 0..SIDE {
-                let row = index / COLUMNS * SIDE + y;
-                let start = (row * width + index % COLUMNS * SIDE) * TEXEL;
+            let at = |x: usize, y: usize| {
+                let (x, y) = wrapped(x as i32 - BORDER as i32, y as i32 - BORDER as i32);
+                map[y * SIDE + x]
+            };
+            for y in 0..TILE {
+                let row = index / COLUMNS * TILE + y;
+                let start = (row * width + index % COLUMNS * TILE) * TEXEL;
                 let line = bytes[start..].as_chunks_mut::<TEXEL>().0;
-                for (x, out) in line.iter_mut().take(SIDE).enumerate() {
+                for (x, out) in line.iter_mut().take(TILE).enumerate() {
                     let near = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
                     for (out, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(near) {
                         *out = value.to_le_bytes();
@@ -245,6 +253,22 @@ impl LampMaps {
         }
         (bytes, rows)
     }
+}
+
+/// Texel d'une carte, ou celui qui le prolonge au-delà d'un bord : le dépliage
+/// s'y recolle, en miroir autour du milieu du bord. Pour un cône, la bordure est
+/// hors de la lumière.
+fn wrapped(mut x: i32, mut y: i32) -> (usize, usize) {
+    let last = SIDE as i32 - 1;
+    if !(0..=last).contains(&x) {
+        x = if x < 0 { -1 - x } else { 2 * last + 1 - x };
+        y = last - y;
+    }
+    if !(0..=last).contains(&y) {
+        y = if y < 0 { -1 - y } else { 2 * last + 1 - y };
+        x = last - x;
+    }
+    (x as usize, y as usize)
 }
 
 /// Octets d'un texel de la texture.
@@ -296,6 +320,34 @@ mod tests {
         for d in sphere(5000) {
             let back = unfold(fold(d) * 2.0 - 1.0);
             assert!(back.distance(d) < 1e-3, "{d} : {back}");
+        }
+    }
+
+    /// Au-delà d'un bord, on continue dans la même direction : pas de couture.
+    #[test]
+    fn the_border_continues_the_directions() {
+        let frame = LampFrame {
+            position: Vec3::ZERO,
+            cone: None,
+        };
+        let last = SIDE as i32 - 1;
+        for along in -2..=last + 2 {
+            for (inside, outside) in [
+                ((0, along), (-1, along)),
+                ((last, along), (last + 1, along)),
+            ] {
+                for swap in [false, true] {
+                    let [a, b] = [inside, outside].map(|(x, y)| {
+                        let (x, y) = if swap { (y, x) } else { (x, y) };
+                        let (x, y) = wrapped(x, y);
+                        frame.direction(x, y)
+                    });
+                    assert!(
+                        a.angle_between(b) < 0.06,
+                        "{inside:?} {outside:?} : {a} {b}"
+                    );
+                }
+            }
         }
     }
 
