@@ -322,8 +322,11 @@ pub fn over(model: &Model, idle: &Clip, layer: &Clip) -> Clip {
 /// Pose en l'air : le jeu place le corps à la hauteur qu'il a dans le saut, et
 /// pas toujours depuis le même point. Ici c'est la simulation qui l'élève : le
 /// bassin revient à la hauteur `standing` qu'il a debout, ou plus haut si les
-/// jambes se tendent, pour que les pieds ne passent pas sous le corps.
-pub fn settle(model: &Model, clip: &mut Clip, marks: &Landmarks, standing: f32) {
+/// jambes se tendent, pour que les pieds ne passent pas sous le corps. Le
+/// buste, que le jeu allonge jusqu'à 30 % en chute, garde ses longueurs de
+/// l'arrêt (`idle`).
+pub fn settle(model: &Model, clip: &mut Clip, marks: &Landmarks, idle: &Clip) {
+    let standing = Motion::of(model, idle, marks).pelvis;
     let ankle = world(model, &rest(model))[marks.feet[0]].w_axis.y;
     let player = Player::new(model, clip);
     let places = (0..clip.frames as u32).map(|frame| {
@@ -339,6 +342,14 @@ pub fn settle(model: &Model, clip: &mut Clip, marks: &Landmarks, standing: f32) 
     });
     let places = places.collect();
     track(clip, model, marks.pelvis).positions = places;
+    let own = Player::new(model, idle).local(0.0);
+    let trunk = std::iter::successors(Some(marks.head), |bone| model.bones[*bone].parent);
+    let trunk: Vec<usize> = trunk.collect();
+    if let Some(end) = trunk.iter().position(|bone| *bone == marks.pelvis) {
+        for bone in &trunk[..end] {
+            track(clip, model, *bone).positions = vec![(0, own[*bone].0)];
+        }
+    }
 }
 
 /// Pistes d'un os, ajoutées si l'animation ne le bouge pas.

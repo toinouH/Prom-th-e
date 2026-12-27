@@ -84,6 +84,9 @@ pub struct Animator {
     launch: Vec3,
     /// Début du saut en cours.
     leap: Option<f64>,
+    /// Vitesse verticale précédente, et saut repris sans toucher le sol.
+    climb: f32,
+    bounce: bool,
     /// Dernière pose, et ce dont elle vient.
     shown: Option<(Motion, Posed)>,
 }
@@ -131,11 +134,13 @@ impl Animator {
             let ease = |rate: f32| 1.0 - (-rate * dt).exp();
             self.velocity += (local - self.velocity) * ease(12.0);
             let airborne = motion.airborne.unwrap_or(self.velocity.y.abs() > 2.5);
-            // Tomber d'un rebord n'est pas sauter.
-            self.leap = self
-                .leap
-                .or((local.y > 2.0).then_some(now))
-                .filter(|_| airborne);
+            // Tomber d'un rebord n'est pas sauter ; repartir vers le haut, si.
+            if local.y > 2.0 && (self.leap.is_none() || self.climb < 0.0) {
+                self.bounce = self.air > 0.5;
+                self.leap = Some(now);
+            }
+            self.leap = self.leap.filter(|_| airborne);
+            self.climb = local.y;
             self.air += (f32::from(u8::from(airborne)) - self.air) * ease(12.0);
             // Sans appui, le corps ne se retourne pas d'un coup quand le joueur
             // change de direction ; sauf les bras, pour tirer.
@@ -243,7 +248,10 @@ impl Animator {
                 let (part, rising) = leap.map_or((1.0, 0.0), |(start, clip)| {
                     let since = (now - start) as f32;
                     let left = clip.duration() - since;
-                    ((since / clip.duration()).min(1.0), smooth(left / LANDING))
+                    // Rebond : la pose de chute rejoint l'envol sans à-coup.
+                    let join = if self.bounce { since / LANDING } else { 1.0 };
+                    let rising = smooth(left / LANDING) * smooth(join);
+                    ((since / clip.duration()).min(1.0), rising)
                 });
                 add(&name, part, weight * rising);
                 add(&format!("{kind}fall{way}"), 0.0, weight * (1.0 - rising));
@@ -999,6 +1007,28 @@ mod tests {
                 assert!((height - 60.0).abs() < 0.5, "{height}");
             }
         }
+    }
+
+    /// Saut maintenu : chaque rebond rejoue l'envol, même si le sol n'est
+    /// jamais vu entre deux.
+    #[test]
+    fn every_bounce_starts_a_new_jump() {
+        let rig = animated();
+        let mut animator = Animator::default();
+        let mut starts = Vec::new();
+        for index in 0..250u32 {
+            let time = index as f32 * DT as f32;
+            let since = time % 0.8;
+            let motion = Motion {
+                position: Vec3::Y * (6.0 * since - 7.5 * since * since),
+                airborne: Some(true),
+                ..default()
+            };
+            animator.update(&rig, &motion, f64::from(index) * DT);
+            starts.extend(animator.leap);
+        }
+        starts.dedup();
+        assert!(starts.len() >= 3, "{starts:?}");
     }
 
     /// Sauts connus devant, à gauche et à droite seulement.

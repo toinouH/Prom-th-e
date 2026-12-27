@@ -802,12 +802,12 @@ fn convert(
     let mut fitted = Vec::new();
     if let Some(marks) = motion::Landmarks::find(&model) {
         let idle = animations.clips.iter().find(|(name, _)| name == "idle");
-        let standing = idle.map(|(_, idle)| motion::Motion::of(&model, idle, &marks).pelvis);
+        let idle = idle.map(|(_, idle)| idle.clone());
         for (name, clip) in &mut animations.clips {
             // Propres au héros, et leurs jambes s'étirent exprès.
             if name.contains("jump") || name.contains("fall") {
-                if let Some(standing) = standing {
-                    motion::settle(&model, clip, &marks, standing);
+                if let Some(idle) = &idle {
+                    motion::settle(&model, clip, &marks, idle);
                 }
                 continue;
             }
