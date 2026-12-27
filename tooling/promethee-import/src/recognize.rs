@@ -7,7 +7,7 @@
 //! sprint), durée commune au corps, aux bras et à l'arme (rechargement), recul
 //! des mains (tir). `data/animations.toml` passe avant, quand il le faut.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 
@@ -306,85 +306,88 @@ fn body_roles(body: &Subject) -> Roles {
         }
     }
 
-    // En l'air : pose tenue sans toucher le sol. Les jambes traînent à
-    // l'opposé du mouvement.
-    let trail = |seen: &Seen| {
-        let world = Player::new(&body.model, &seen.clip).world(0.0);
-        let [left, right] = marks.feet.map(|foot| at(&world[foot]));
-        (left + right) * 0.5 - at(&world[marks.pelvis])
-    };
-    let aloft: Vec<(&Seen, Vec3)> = body
-        .whole()
-        .filter(|seen| seen.still() && seen.aimed())
-        .filter(|seen| seen.motion.as_ref().is_some_and(|motion| !grounded(motion)))
-        .map(|seen| (seen, trail(seen)))
-        .filter(|(_, legs)| legs.y < -0.35 * height)
-        .collect();
-    let toward = |wanted: Vec3| {
-        let near = aloft.iter().filter(|(_, legs)| {
-            let flat = legs.with_y(0.0);
-            flat.length() > 0.15 && flat.normalize().dot(-wanted) > 0.8
-        });
-        best(near.map(|(seen, _)| *seen), |seen| {
-            -trail(seen).with_y(0.0).dot(-wanted)
-        })
-    };
-    let straight = aloft
-        .iter()
-        .filter(|(_, legs)| legs.with_y(0.0).length() < 0.25);
-    let straight = best(straight.map(|(seen, _)| *seen), |seen| {
-        trail(seen).with_y(0.0).length()
-    });
-    add(&mut roles, "air", straight, Use::Whole);
-    for (name, wanted) in [
-        ("air_0", Vec3::Z),
-        ("air_2", Vec3::X),
-        ("air_4", Vec3::NEG_Z),
-        ("air_6", Vec3::NEG_X),
-    ] {
-        add(&mut roles, name, toward(wanted), Use::Whole);
-    }
-    // Envol : les jambes, d'abord tendues au-delà de leur longueur, se replient
-    // sous le corps. Les variantes par direction les lancent de côté.
-    let reach = {
-        let own = Player::new(&body.model, &still).world(0.0);
-        (at(&own[marks.feet[0]]) - at(&own[marks.pelvis])).length()
-    };
-    let legs = |seen: &Seen| -> Vec<[Vec3; 2]> {
-        let player = Player::new(&body.model, &seen.clip);
-        let frames = (0..seen.clip.frames).map(|frame| {
-            let world = player.world(frame as f32);
-            marks
-                .feet
-                .map(|foot| at(&world[foot]) - at(&world[marks.pelvis]))
-        });
-        frames.collect()
-    };
-    let leaps = body.whole().filter(|seen| {
-        let brief = (0.3..0.6).contains(&seen.length()) && seen.aimed();
-        brief && {
-            let legs = legs(seen);
-            let straight = legs[0].iter().all(|leg| leg.length() > reach * 1.15);
-            let folded = |legs: &[Vec3; 2]| legs.iter().all(|leg| leg.length() < reach * 0.8);
-            straight && legs.iter().any(folded)
-        }
-    });
-    let leap = best(leaps, |seen| {
-        let [left, right] = legs(seen)[0];
-        (left + right).with_y(0.0).length()
-    });
-    add(&mut roles, "jump", leap, Use::Whole);
-    if let Some(sprint) = find(body, &roles, "sprint_0") {
-        let leaning = body.whole().filter(|seen| {
-            seen.still() && seen.aim.dot(sprint.aim) > 0.98 && between(seen, height, UP).is_some()
-        });
-        let leaning = best(leaning, |_| 0.0);
-        add(&mut roles, "sprint_air", leaning, Use::Whole);
-    }
+    leaps(body, &marks, &still, &mut roles);
     if let Some(idle) = idle {
         recoils(body, idle, &mut roles);
     }
     roles
+}
+
+/// Sauts : un par direction, et un sur place. Chacun est une chaîne d'animations :
+/// l'envol, où les jambes se replient, puis la chute, une pose tenue qui
+/// continue sa fin. Au départ, les jambes traînent à l'opposé du mouvement.
+fn leaps(body: &Subject, marks: &Landmarks, still: &Clip, roles: &mut Roles) {
+    let legs = |clip: &Clip, frame: u32| {
+        let world = Player::new(&body.model, clip).world(frame as f32);
+        marks
+            .feet
+            .map(|foot| at(&world[foot]) - at(&world[marks.pelvis]))
+    };
+    let reach = legs(still, 0)[0].length();
+    let mean = |legs: [Vec3; 2]| (legs[0].length() + legs[1].length()) * 0.5 / reach;
+    let on_the_spot = |seen: &Seen| {
+        let speed = seen.motion.map_or(9.0, |motion| motion.velocity.length());
+        speed < 1.5
+    };
+    let falls: Vec<(&Seen, [Vec3; 2])> = body
+        .whole()
+        .filter(|seen| seen.length() < 0.08 && seen.clip.frames <= 2)
+        .map(|seen| (seen, legs(&seen.clip, 0)))
+        .collect();
+    // Le jeu numérote à la suite ce qui a été fait ensemble.
+    let number = |seen: &Seen| {
+        let name = seen.path.file_stem().and_then(|name| name.to_str());
+        name.and_then(|name| i64::from_str_radix(name, 16).ok())
+            .unwrap_or(0)
+    };
+    // Envol, chute, et direction en huitièmes de tour (`None` : sur place).
+    let mut found = Vec::new();
+    for seen in body.whole().filter(|s| (0.35..0.6).contains(&s.length())) {
+        let last = seen.clip.frames as u32 - 1;
+        let (start, end) = (legs(&seen.clip, 0), legs(&seen.clip, last));
+        let folded = (1..last).map(|frame| mean(legs(&seen.clip, frame)));
+        let folded = folded.fold(f32::MAX, f32::min);
+        if !on_the_spot(seen) || mean(start) < 0.75 || folded > 0.8 * mean(start) {
+            continue;
+        }
+        let far = |legs: &[Vec3; 2]| legs[0].distance(end[0]) + legs[1].distance(end[1]);
+        let next = falls.iter().filter(|(_, legs)| far(legs) < 0.75 * reach);
+        let next = next.min_by_key(|(fall, _)| (number(fall) - number(seen)).abs());
+        let Some((fall, _)) = next else { continue };
+        let trail = ((start[0] + start[1]) * 0.5).with_y(0.0);
+        let turn = (-trail.x).atan2(-trail.z).rem_euclid(TAU) / (PI / 4.0);
+        let way = (trail.length() > 0.15 * reach).then_some(turn);
+        found.push((seen, *fall, way));
+    }
+    // En sprint, l'arme n'est pas en joue.
+    for (aimed, jump, fall) in [
+        (true, "jump", "fall"),
+        (false, "sprint_jump", "sprint_fall"),
+    ] {
+        let kind = || found.iter().filter(move |(seen, ..)| seen.aimed() == aimed);
+        // Quatre directions seulement : elles sont à angle droit.
+        let ways: BTreeSet<usize> = kind()
+            .filter_map(|(.., way)| (*way).map(|way| way.round() as usize % 8))
+            .collect();
+        let step = if aimed && ways.len() < 5 { 2.0 } else { 1.0 };
+        let mut best: BTreeMap<String, (f32, &Seen, &Seen)> = BTreeMap::new();
+        for (leap, fall, way) in kind() {
+            let (name, off) = match way {
+                None => (String::new(), 0.0),
+                Some(way) => {
+                    let near = (way / step).round() * step;
+                    (format!("_{}", near as usize % 8), (way - near).abs())
+                }
+            };
+            if best.get(&name).is_none_or(|(other, ..)| off < *other) {
+                best.insert(name, (off, leap, fall));
+            }
+        }
+        for (name, (_, leap, down)) in best {
+            add(roles, &format!("{jump}{name}"), Some(leap), Use::Whole);
+            add(roles, &format!("{fall}{name}"), Some(down), Use::First);
+        }
+    }
 }
 
 fn arms_roles(arms: &Subject) -> Roles {
@@ -846,11 +849,34 @@ mod tests {
             tracks.push(turns("main_d", 1, |_| Quat::from_rotation_y(0.8)));
             tracks
         };
+        // Pieds à `trail` du bassin, jambes longues de `length`.
+        let legs = |trail: Vec3, length: f32| {
+            let feet = ["pied_g", "pied_d"];
+            let foot = |name| places(name, 1, move |_| trail + Vec3::Y * (0.6 - length - 0.1));
+            feet.map(foot).to_vec()
+        };
+        // Un envol : les jambes traînent, se replient, puis redescendent.
+        let leap = |trail: Vec3| {
+            let feet = ["pied_g", "pied_d"];
+            let foot = |name| {
+                places(name, 15, move |frame| match frame {
+                    0 => trail - Vec3::Y * 0.4,
+                    1..10 => Vec3::ZERO,
+                    _ => Vec3::Y * -0.3,
+                })
+            };
+            feet.map(foot).to_vec()
+        };
         let clips = vec![
             ("arrêt", false, 61, Vec::new()),
             ("court", false, 31, Vec::new()),
             ("accroupi", false, 31, low(0.6, 0.0)),
-            ("en l'air", false, 5, low(1.0, 0.3)),
+            ("9", false, 15, leap(Vec3::ZERO)),
+            ("A", false, 2, legs(Vec3::ZERO, 0.8)),
+            ("20", false, 15, leap(Vec3::NEG_Z * 0.4)),
+            ("21", false, 2, legs(Vec3::ZERO, 0.8)),
+            ("30", false, 15, leap(Vec3::NEG_X * 0.4)),
+            ("31", false, 2, legs(Vec3::ZERO, 0.8)),
             ("avant", false, 17, walk(Vec3::Z * 6.0)),
             ("gauche", false, 17, walk(Vec3::X * 6.0)),
             ("lent", false, 17, walk(Vec3::Z * 1.5)),
@@ -861,9 +887,14 @@ mod tests {
         assert_eq!(
             names(&found.body),
             [
-                whole("air", "en l'air"),
                 whole("crouch_idle", "accroupi"),
+                ("fall", "A", Use::First),
+                ("fall_0", "21", Use::First),
+                ("fall_2", "31", Use::First),
                 whole("idle", "arrêt"),
+                whole("jump", "9"),
+                whole("jump_0", "20"),
+                whole("jump_2", "30"),
                 whole("run_0", "avant"),
                 whole("run_2", "gauche"),
                 whole("sprint_0", "sprint"),

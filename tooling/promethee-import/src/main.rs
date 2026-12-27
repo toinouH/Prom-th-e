@@ -805,7 +805,7 @@ fn convert(
         let standing = idle.map(|(_, idle)| motion::Motion::of(&model, idle, &marks).pelvis);
         for (name, clip) in &mut animations.clips {
             // Propres au héros, et leurs jambes s'étirent exprès.
-            if name == "jump" || name.starts_with("air") {
+            if name.contains("jump") || name.contains("fall") {
                 if let Some(standing) = standing {
                     motion::settle(&model, clip, &marks, standing);
                 }

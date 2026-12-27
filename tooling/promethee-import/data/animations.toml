@@ -9,8 +9,9 @@
 # Noms lus par le client : idle (arrêt, arme en joue), run_0 à run_7
 # (directions tous les 45°, 0 : avant, 2 : gauche, 4 : arrière, 6 : droite),
 # sprint_0, sprint_1 et sprint_7, crouch_idle et crouch_0 à crouch_7 (accroupi ;
-# seules les jambes jouent les marches), air (en l'air, sur place), air_0, air_2,
-# air_4 et air_6 (en l'air, par direction), jump (envol), sprint_air (saut en sprint), reload
+# seules les jambes jouent les marches), jump et jump_0 à jump_7 (envol
+# sur place, puis par direction de départ), fall et fall_0 à fall_7 (la chute qui
+# suit), sprint_jump_0… et sprint_fall_0… (de même en sprint), reload
 # (rechargement ; seul le buste la joue). Sans idle ni run_0 à run_7, le client
 # calcule lui-même les mouvements du corps.
 # Bras à la première personne : idle, run, sprint, reload.
