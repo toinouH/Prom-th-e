@@ -50,19 +50,52 @@ pub struct Motion {
     pub shot: Option<Firing>,
 }
 
-/// Un tir : balle ou roquettes, et le temps passé depuis, et depuis le début de
-/// la rafale, en secondes.
+/// Tirs retenus pour le recul.
+pub const RECENT: usize = 6;
+/// Fondu d'une animation de tir dans la suivante, en secondes. Mesuré à
+/// l'image sur le jeu : les pistolets de Tracer, dont l'animation part d'un
+/// coup, mettent une à deux images de vidéo (1/30 s) à reculer.
+const FADE: f32 = 0.035;
+/// Pas de l'animation de tir, en secondes : deux par image du jeu.
+const STEP: f32 = 1.0 / 60.0;
+
+/// Tirs récents : balles ou roquettes, et le temps passé depuis chacun, le plus
+/// récent d'abord, en secondes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Firing {
     pub rocket: bool,
-    pub since: f32,
-    pub burst: f32,
+    pub ages: [f32; RECENT],
 }
 
 impl Firing {
     /// Mouvement superposé aux autres animations.
     fn clip(self) -> &'static str {
         if self.rocket { "rocket" } else { "fire" }
+    }
+
+    /// Moments d'une animation de cette durée à mêler (avancée de 0 à 1, poids).
+    /// Chaque tir la relance, et le fondu en garde une moyenne sur [`FADE`]. Ce
+    /// qui manque pour faire 1 est du repos.
+    pub fn shares(&self, length: f32) -> Vec<(f32, f32)> {
+        let mut shares = Vec::new();
+        // Jusqu'au tir suivant, déjà plus récent.
+        let mut next = 0.0;
+        for age in self.ages {
+            let end = (age - next).min(length);
+            next = age;
+            let gone = |since: f32| ((since - age) / FADE).exp();
+            // Trop ancien pour compter encore.
+            if !age.is_finite() || gone(end) < 1e-3 {
+                break;
+            }
+            let mut from = 0.0;
+            while from < end {
+                let to = (from + STEP).min(end);
+                shares.push(((from + to) * 0.5 / length, gone(to) - gone(from)));
+                from = to;
+            }
+        }
+        shares
     }
 }
 
@@ -303,12 +336,6 @@ impl Animator {
             add(SPRINTS[direction], self.phase, weight * sprint);
         }
         let mut pose = blend(full, &shares);
-        // Les marches accroupies du jeu ne tiennent pas l'arme : le buste vient
-        // de l'arrêt accroupi.
-        if let Some(clip) = full.clips.get("crouch_idle") {
-            let action = blend(full, &[(clip, still("crouch_idle"), 1.0)]);
-            overlay(full, &mut pose, &action, low * moving * ground);
-        }
         if let Some(part) = motion.reload {
             reload(full, &mut pose, part);
         }
@@ -512,24 +539,25 @@ pub fn presence(part: f32) -> f32 {
     smooth(part.min(1.0 - part) / 0.08)
 }
 
-/// Superpose à la pose le mouvement du dernier tir : son écart à l'arrêt.
-/// Renvoie faux si le modèle n'a pas ces animations.
+/// Ajoute à la pose le recul des derniers tirs. Renvoie faux si ce squelette
+/// n'en a pas l'animation.
 pub fn recoil(full: &Armature, pose: &mut [Local], shot: Option<Firing>) -> bool {
     let known = |name| Some((full.clips.get(name)?, full.clips.get("idle")?));
     if let Some(shot) = shot
         && let Some((clip, idle)) = known(shot.clip())
-        && shot.since < clip.duration()
     {
-        let part = (shot.burst / clip.duration()).min(1.0);
-        let action = blend(full, &[(clip, part, 1.0)]);
-        let base = blend(full, &[(idle, 0.0, 1.0)]);
-        // Certains reculs restent levés jusqu'au bout : ils retombent ici.
-        let weight = smooth((clip.duration() - shot.since) / 0.1);
-        for ((local, action), base) in pose.iter_mut().zip(action).zip(base) {
-            let turn = Quat::IDENTITY.slerp(base.turn.inverse() * action.turn, weight);
-            local.turn = (local.turn * turn).normalize();
-            local.place += (action.place - base.place) * weight;
-            local.scale += (action.scale - base.scale) * weight;
+        let shares = shot.shares(clip.duration());
+        let mut shares: Vec<_> = shares.into_iter().map(|(at, w)| (clip, at, w)).collect();
+        if !shares.is_empty() {
+            let rest = 1.0 - shares.iter().map(|(.., weight)| weight).sum::<f32>();
+            shares.push((idle, 0.0, rest.max(0.0)));
+            let action = blend(full, &shares);
+            let base = blend(full, &[(idle, 0.0, 1.0)]);
+            for ((local, action), base) in pose.iter_mut().zip(action).zip(base) {
+                local.turn = (local.turn * base.turn.inverse() * action.turn).normalize();
+                local.place += action.place - base.place;
+                local.scale += action.scale - base.scale;
+            }
         }
     }
     known("fire").is_some()
@@ -1135,15 +1163,17 @@ mod tests {
         let turned = |since: f32| {
             let mut pose = full.bones.iter().map(|bone| bone.rest).collect::<Vec<_>>();
             pose[0].turn = Quat::from_rotation_y(1.0);
+            let mut ages = [f32::INFINITY; RECENT];
+            ages[0] = since;
             let shot = Firing {
                 rocket: false,
-                since,
-                burst: since,
+                ages,
             };
             assert!(recoil(&full, &mut pose, Some(shot)));
             pose[0].turn.to_euler(EulerRot::YXZ).0
         };
-        assert!((turned(0.1) - 1.2).abs() < 1e-4);
-        assert!((turned(0.5) - 1.0).abs() < 1e-4);
+        assert!((turned(0.0) - 1.0).abs() < 1e-4);
+        assert!((turned(0.35) - 1.2).abs() < 1e-3);
+        assert!((turned(0.8) - 1.0).abs() < 1e-3);
     }
 }

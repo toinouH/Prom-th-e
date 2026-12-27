@@ -314,15 +314,14 @@ pub fn first_person(
     }
     shares.retain(|(_, _, weight)| *weight > 1e-3);
     let mut pose = blend(armature, &shares);
+    // L'œil des bras est mis à la place de la caméra, qu'un tir ne bouge pas :
+    // celui de Tracer recule tout, l'œil compris.
+    let ahead = armature.points.get(EYE_POINT)?.0;
+    let eye_bone = armature.bones[ahead].parent.unwrap_or(ahead);
+    let eye = armature.globals(&pose)[eye_bone].w_axis.truncate();
     let animated = recoil(armature, &mut pose, hands.shot);
     let kick = if animated { 0.0 } else { hands.kick };
     let globals = armature.globals(&pose);
-
-    // L'œil des bras est mis à la place de la caméra. Il bouge aussi pendant un
-    // tir : seul compte le mouvement de l'arme par rapport à lui.
-    let ahead = armature.points.get(EYE_POINT)?.0;
-    let eye_bone = armature.bones[ahead].parent.unwrap_or(ahead);
-    let eye = globals[eye_bone].w_axis.truncate();
     let back = Vec3::new(0.0, 0.0, -0.03 * kick);
     let recoil = Quat::from_rotation_x(-0.012 * kick);
     let local = Mat4::from_rotation_translation(recoil, back) * Mat4::from_translation(-eye);

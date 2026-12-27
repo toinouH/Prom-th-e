@@ -23,7 +23,7 @@ use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{aim, trace};
 use promethee_sim::heroes::{Kit, Rockets, SOLDIER_76};
 
-use crate::anim::Firing;
+use crate::anim::{Firing, RECENT};
 use crate::effects::Effects;
 use crate::gear::{self, Hands, Status};
 use crate::menu::Fonts;
@@ -41,9 +41,7 @@ const FLASH_SIZE: f32 = 0.45;
 const BULLET_WIDTH: f32 = 0.09;
 /// Au-delà, plus aucun mouvement de tir en cours, en secondes.
 const SETTLED: f64 = 2.0;
-/// Des tirs plus rapprochés que ça, en secondes, forment une rafale : le recul
-/// se maintient au lieu de repartir de zéro à chaque balle.
-const BURST: f64 = 0.09;
+
 /// Attente de l'explosion jugée, une fois la roquette arrivée.
 const PATIENCE: f64 = 0.5;
 const MARK: f64 = 12.0;
@@ -188,12 +186,12 @@ struct Confirmed {
     killed: bool,
 }
 
-/// Dernier tir d'un personnage : roquettes ou non, quand, et début de la rafale.
+/// Derniers tirs d'un personnage : roquettes ou non, et quand, le plus récent
+/// d'abord.
 #[derive(Clone, Copy, Debug)]
 struct Fired {
     rocket: bool,
-    at: f64,
-    first: f64,
+    at: [f64; RECENT],
 }
 
 /// Effets du tir en cours d'affichage.
@@ -204,7 +202,7 @@ pub struct Combat {
     rockets: Vec<Flying>,
     blasts: Vec<(Vec3, f64)>,
     confirmed: Option<Confirmed>,
-    /// Dernier tir de chacun (`None` : le joueur).
+    /// Derniers tirs de chacun (`None` : le joueur).
     shots: HashMap<Option<u32>, Fired>,
     /// Effets du héros de chacun, et bouts de ses canons affichés.
     styles: HashMap<Option<u32>, Arc<Effects>>,
@@ -224,36 +222,28 @@ pub struct Combat {
 }
 
 impl Combat {
-    /// Recul de l'arme du joueur, de 1 (coup parti) à 0.
+    /// Recul de l'arme du joueur, de 1 à 0.
     pub fn kick(&self, now: f64) -> f32 {
-        self.shots.get(&None).map_or(0.0, |shot| {
-            let since = now - shot.at;
-            let since = if shot.at > shot.first {
-                0.05 + (since - BURST).max(0.0)
-            } else {
-                since
-            };
-            (1.0 - since as f32 / 0.1).clamp(0.0, 1.0)
+        let shot = self.shot(None, now);
+        shot.map_or(0.0, |shot| {
+            let shares = shot.shares(0.1).into_iter();
+            shares.map(|(part, weight)| (1.0 - part) * weight).sum()
         })
     }
 
     fn note(&mut self, who: Option<u32>, rocket: bool, now: f64) {
-        let last = self.shots.get(&who);
-        let burst = last.filter(|last| last.rocket == rocket && now - last.at < BURST);
-        let first = burst.map_or(now, |last| last.first);
-        let at = now;
-        self.shots.insert(who, Fired { rocket, at, first });
+        let last = self.shots.get(&who).filter(|last| last.rocket == rocket);
+        let mut at = last.map_or([f64::NEG_INFINITY; RECENT], |last| last.at);
+        at.rotate_right(1);
+        at[0] = now;
+        self.shots.insert(who, Fired { rocket, at });
     }
 
-    /// Dernier tir de ce personnage, s'il est récent.
+    /// Derniers tirs de ce personnage, s'ils sont récents.
     pub fn shot(&self, who: Option<u32>, now: f64) -> Option<Firing> {
-        let Fired { rocket, at, first } = *self.shots.get(&who)?;
-        let since = now - at;
-        (since < SETTLED).then_some(Firing {
-            rocket,
-            since: since.max(0.0) as f32,
-            burst: (now - first).max(0.0) as f32,
-        })
+        let Fired { rocket, at } = *self.shots.get(&who)?;
+        let ages = at.map(|at| (now - at).max(0.0) as f32);
+        (f64::from(ages[0]) < SETTLED).then_some(Firing { rocket, ages })
     }
 
     /// Effets que montrent les tirs de ce personnage.
@@ -432,7 +422,7 @@ impl Combat {
         let reload = self.reload(player, now);
         let shot = self.shot(None, now);
         self.dress(None, hero.and_then(|hero| hero.effects.as_ref()));
-        self.shots.retain(|_, shot| now - shot.at < SETTLED);
+        self.shots.retain(|_, shot| now - shot.at[0] < SETTLED);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
         self.blasts.retain(|(_, at)| now - at < BLAST);
@@ -576,7 +566,7 @@ impl Combat {
 
     /// Éclairs au canon des derniers tirs.
     fn flashes(&self, camera: &ModelCamera, now: f64, out: &mut Vec<ModelInstance>) {
-        for (who, Fired { at, .. }) in &self.shots {
+        for (who, Fired { at: [at, ..], .. }) in &self.shots {
             let part = ((now - at) / FLASH) as f32;
             let (Some(style), Some(muzzles)) = (self.styles.get(who), self.muzzles.get(who)) else {
                 continue;
@@ -1230,20 +1220,27 @@ fn show_bars(
 mod tests {
     use super::*;
 
-    /// En rafale, le recul se maintient ; au coup par coup, il repart de zéro.
+    /// En rafale, chaque recul se fond dans le suivant ; il retombe ensuite.
     #[test]
-    fn rapid_fire_does_not_restart_the_recoil() {
+    fn rapid_fire_blends_one_recoil_into_the_next() {
         let mut combat = Combat::default();
-        for index in 0..5 {
-            combat.note(None, false, f64::from(index) * 0.05);
+        let mut kicks = Vec::new();
+        for frame in 0..120 {
+            let now = f64::from(frame) / 240.0;
+            if frame % 12 == 0 && frame < 72 {
+                combat.note(None, false, now);
+            }
+            kicks.push(combat.kick(now));
         }
-        let shot = combat.shot(None, 0.22).unwrap();
-        assert!((shot.since - 0.02).abs() < 1e-5 && (shot.burst - 0.22).abs() < 1e-5);
-        assert!((combat.kick(0.2) - combat.kick(0.249)).abs() < 1e-5);
-        assert_eq!(combat.kick(0.5), 0.0);
-        combat.note(None, false, 0.35);
-        let shot = combat.shot(None, 0.36).unwrap();
-        assert_eq!(shot.since, shot.burst);
+        assert_eq!(kicks[0], 0.0);
+        assert!(
+            kicks
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0]).abs() < 0.13)
+        );
+        assert!(kicks[36..72].iter().all(|kick| (0.5..0.95).contains(kick)));
+        assert!(kicks[119] < 0.01, "{}", kicks[119]);
+        assert_eq!(combat.shot(None, 0.26).unwrap().ages[5], 0.26);
     }
 
     /// Hors ligne : le joueur tire sur ce qu'il voit, la touche est jugée,

@@ -352,6 +352,63 @@ pub fn settle(model: &Model, clip: &mut Clip, marks: &Landmarks, idle: &Clip) {
     }
 }
 
+/// Écart de place de la main gauche, vue de la droite, au-delà duquel une
+/// animation ne tient pas l'arme de ce héros, en mètres.
+const GRIP: f32 = 0.1;
+
+/// Le jeu prête des animations d'un héros à l'autre : les marches accroupies de
+/// Soldat 76 ont les bras de Tracer. Quand `clip` ne tient pas l'arme comme
+/// `run`, la course dans la même direction, il en reprend le buste et les bras.
+/// Renvoie faux, sans rien changer, s'il la tient.
+pub fn hold(model: &Model, clip: &mut Clip, marks: &Landmarks, run: &Clip) -> bool {
+    let grip = |clip: &Clip| {
+        let world = Player::new(model, clip).world(0.0);
+        let right = world[marks.hands[1]];
+        right
+            .inverse()
+            .transform_point3(world[marks.hands[0]].w_axis.truncate())
+    };
+    let parents =
+        |bone| std::iter::successors(Some(bone), |bone: &usize| model.bones[*bone].parent);
+    let torso = parents(marks.head)
+        .take_while(|bone| *bone != marks.pelvis)
+        .last();
+    let Some(torso) = torso.filter(|bone| model.bones[*bone].parent == Some(marks.pelvis)) else {
+        return false;
+    };
+    if grip(clip).distance(grip(run)) < GRIP {
+        return false;
+    }
+    let turn = |matrix: &Mat4| matrix.to_scale_rotation_translation().1;
+    let carried: Vec<usize> = (0..model.bones.len())
+        .filter(|bone| parents(*bone).any(|bone| bone == torso))
+        .collect();
+    let mut tracks: Vec<BoneTracks> = carried.iter().map(|_| BoneTracks::default()).collect();
+    {
+        let (legs, arms) = (Player::new(model, clip), Player::new(model, run));
+        let pace = (run.frames - 1) as f32 / (clip.frames - 1).max(1) as f32;
+        for frame in 0..clip.frames as u32 {
+            let at = frame as f32 * pace;
+            let local = arms.local(at);
+            // Le buste garde l'orientation de la course, quoi que fasse le bassin.
+            let wanted = turn(&legs.world(frame as f32)[marks.pelvis]).inverse()
+                * turn(&arms.world(at)[torso]);
+            for (bone, tracks) in carried.iter().zip(&mut tracks) {
+                let (place, turn, scale) = local[*bone];
+                let turn = if *bone == torso { wanted } else { turn };
+                tracks.positions.push((frame, place));
+                tracks.rotations.push((frame, turn));
+                tracks.scales.push((frame, scale));
+            }
+        }
+    }
+    for (bone, tracks) in carried.into_iter().zip(tracks) {
+        let name = model.bones[bone].name.clone();
+        *track(clip, model, bone) = BoneTracks { name, ..tracks };
+    }
+    true
+}
+
 /// Pistes d'un os, ajoutées si l'animation ne le bouge pas.
 fn track<'a>(clip: &'a mut Clip, model: &Model, bone: usize) -> &'a mut BoneTracks {
     let name = &model.bones[bone].name;

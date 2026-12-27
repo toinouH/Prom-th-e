@@ -31,7 +31,7 @@ const BIG_KICK: f32 = 0.1;
 
 /// Point que vise la caméra de la première personne, et de combien un tir peut
 /// le bouger, en mètres. Une ruée (le Blink de Tracer) recule aussi les mains,
-/// mais elle déplace ce point.
+/// mais elle déplace ce point, sans partir dès sa première image.
 const SIGHT_POINT: &str = "hardpoint_000F";
 const SIGHT: f32 = 0.005;
 
@@ -436,13 +436,13 @@ fn recoils(subject: &Subject, idle: &Seen, roles: &mut Roles) {
     let sight = attachment(&subject.model, SIGHT_POINT)
         .map(|(bone, _)| subject.model.bones[bone].name.as_str());
     let kicks: Vec<(&Seen, f32)> = layers
-        .filter(|seen| {
+        .map(|seen| {
             let mut tracks = seen.clip.bones.iter();
             let tracks = tracks.find(|tracks| Some(tracks.name.as_str()) == sight);
             let mut moves = tracks.into_iter().flat_map(|tracks| &tracks.positions);
-            moves.all(|(_, by)| by.length() < SIGHT)
+            (seen, moves.all(|(_, by)| by.length() < SIGHT))
         })
-        .filter_map(|seen| {
+        .filter_map(|(seen, aimed)| {
             let frames = hands(
                 &subject.model,
                 &over(&subject.model, &idle.clip, &seen.clip),
@@ -453,10 +453,13 @@ fn recoils(subject: &Subject, idle: &Seen, roles: &mut Roles) {
                     .map(|(now, idle)| at(now).distance(at(idle)))
                     .fold(0.0, f32::max)
             };
-            if away(frames.last()?) > 0.01 || away(&frames[0]) > 0.03 {
+            let peak = frames.iter().max_by(|a, b| away(a).total_cmp(&away(b)))?;
+            // Le coup part à la première image, ou presque sans décalage.
+            let sudden = away(&frames[0]) > 0.9 * away(peak);
+            let settled = aimed && away(&frames[0]) < 0.03;
+            if away(frames.last()?) > 0.01 || !(sudden || settled) {
                 return None;
             }
-            let peak = frames.iter().max_by(|a, b| away(a).total_cmp(&away(b)))?;
             let mut kick = f32::MAX;
             for (now, idle) in peak.iter().zip(&base[0]) {
                 let back = -(at(now) - at(idle)).dot(ahead(idle));
@@ -467,32 +470,39 @@ fn recoils(subject: &Subject, idle: &Seen, roles: &mut Roles) {
         })
         .collect();
     let of = |seen: &Seen| {
-        kicks
-            .iter()
-            .find(|(other, _)| other.path == seen.path)
-            .map_or(0.0, |(_, kick)| *kick)
+        let kick = kicks.iter().find(|(other, _)| other.path == seen.path);
+        kick.map_or(0.0, |(_, kick)| *kick)
     };
     let round = |kick: f32| (kick * 200.0).round();
-    let small = kicks
-        .iter()
-        .map(|(seen, _)| *seen)
-        .filter(|seen| of(seen) < BIG_KICK);
-    add(
-        roles,
-        "fire",
-        best(small, |seen| round(of(seen))),
-        Use::Layer,
-    );
-    let big = kicks
-        .iter()
-        .map(|(seen, _)| *seen)
-        .filter(|seen| of(seen) >= BIG_KICK);
-    add(
-        roles,
-        "rocket",
-        best(big, |seen| -round(of(seen))),
-        Use::Layer,
-    );
+    let sized = |big: bool| {
+        let kicks = kicks
+            .iter()
+            .filter(move |(_, kick)| (*kick >= BIG_KICK) == big);
+        kicks.map(|(seen, _)| *seen)
+    };
+    let fire = best(sized(false), |seen| round(of(seen)));
+    if fire.is_some() {
+        add(roles, "fire", fire, Use::Layer);
+        let rocket = best(sized(true), |seen| -round(of(seen)));
+        add(roles, "rocket", rocket, Use::Layer);
+        return;
+    }
+    // Une seule arme, qui recule beaucoup, en plusieurs variantes : la plus
+    // droite.
+    let stray = |seen: &Seen| {
+        let frames = hands(
+            &subject.model,
+            &over(&subject.model, &idle.clip, &seen.clip),
+        );
+        let aside = frames.iter().flat_map(|frame| frame.iter().zip(&base[0]));
+        let aside = aside.map(|(now, idle)| {
+            (at(now) - at(idle))
+                .reject_from_normalized(ahead(idle))
+                .length()
+        });
+        round(aside.fold(0.0, f32::max))
+    };
+    add(roles, "fire", best(sized(true), stray), Use::Layer);
 }
 
 /// Ce qui se reconnaît à plusieurs : le rechargement dure pareil pour l'arme
@@ -989,5 +999,71 @@ mod tests {
         }
         // Déjà dans la main : rien à faire.
         assert!(!in_hand(&gun.model, &mut clip, hands, WEAPON_POINT));
+    }
+
+    /// Les pistolets de Tracer partent en arrière d'un coup, l'œil compris ; sa
+    /// ruée aussi le déplace, mais après sa première image.
+    #[test]
+    fn a_sudden_kick_is_a_shot_but_a_dash_is_not() {
+        let bones = [
+            ("racine", None, Vec3::ZERO),
+            ("d", Some(0), Vec3::new(-0.2, 1.4, 0.4)),
+            ("œil", Some(0), Vec3::Y * 1.5),
+        ];
+        let arms = model(&bones, &[(WEAPON_POINT, 1), (SIGHT_POINT, 2)]);
+        let back = |start: usize, aside: f32| {
+            let by = move |frame: u32| match frame.checked_sub(start as u32) {
+                Some(0) => Vec3::new(aside, 0.0, -0.11),
+                Some(1) => Vec3::NEG_Z * 0.02,
+                _ => Vec3::ZERO,
+            };
+            let mut tracks = vec![places("d", 8, by), places("œil", 8, by)];
+            tracks.extend((0..RECOIL_BONES).map(|_| BoneTracks::default()));
+            tracks
+        };
+        let clips = vec![
+            ("arrêt", false, 61, Vec::new()),
+            ("ruée", true, 8, back(1, 0.0)),
+            ("tir de travers", true, 8, back(0, 0.02)),
+            ("tir droit", true, 8, back(0, 0.0)),
+        ];
+        let body = subject(Model::default(), Vec::new());
+        let found = hero(&body, Some(&subject(arms, clips)), None);
+        assert_eq!(
+            names(&found.arms),
+            [
+                ("fire", "tir droit", Use::Layer),
+                ("idle", "arrêt", Use::Whole),
+            ]
+        );
+    }
+
+    /// Une marche prêtée par un autre héros reprend les bras de la course ;
+    /// celle du héros n'est pas touchée.
+    #[test]
+    fn borrowed_walks_hold_the_weapon_like_the_run() {
+        let model = person();
+        let marks = Landmarks::find(&model).unwrap();
+        let clip = |bones| Clip {
+            fps: FPS,
+            frames: 5,
+            bones,
+        };
+        let arm = |angle: f32| turns("bras_g", 1, move |_| Quat::from_rotation_y(angle));
+        let hips = |angle: f32| turns("bassin", 1, move |_| Quat::from_rotation_y(angle));
+        let run = clip(vec![arm(-1.0), hips(0.3)]);
+        let mut own = clip(vec![arm(-1.0), hips(-0.5)]);
+        let before = own.clone();
+        assert!(!crate::motion::hold(&model, &mut own, &marks, &run));
+        assert_eq!(own, before);
+
+        let mut other = clip(vec![arm(0.5), hips(-0.5)]);
+        assert!(crate::motion::hold(&model, &mut other, &marks, &run));
+        let [ours, theirs] = [&other, &run].map(|clip| Player::new(&model, clip).world(3.0));
+        let feet = Player::new(&model, &before).world(3.0);
+        for bone in [marks.head, marks.hands[0], marks.hands[1]] {
+            assert!(at(&ours[bone]).distance(at(&theirs[bone])) < 1e-4);
+        }
+        assert!(at(&ours[marks.feet[0]]).distance(at(&feet[marks.feet[0]])) < 1e-4);
     }
 }

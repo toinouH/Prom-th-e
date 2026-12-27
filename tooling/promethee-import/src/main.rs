@@ -799,11 +799,16 @@ fn convert(
             recognize::in_hand(&model, clip, hands, point);
         }
     }
-    let mut fitted = Vec::new();
+    let (mut fitted, mut held) = (Vec::new(), Vec::new());
     if let Some(marks) = motion::Landmarks::find(&model) {
         let idle = animations.clips.iter().find(|(name, _)| name == "idle");
         let idle = idle.map(|(_, idle)| idle.clone());
+        let runs = animations.clips.iter();
+        let runs = runs.filter(|(name, _)| name.starts_with("run_"));
+        let runs: Vec<_> = runs.cloned().collect();
         for (name, clip) in &mut animations.clips {
+            let way = name.strip_prefix("crouch_").map(|way| format!("run_{way}"));
+            let run = way.and_then(|way| runs.iter().find(|(name, _)| *name == way));
             // Propres au héros, et leurs jambes s'étirent exprès.
             if name.contains("jump") || name.contains("fall") {
                 if let Some(idle) = &idle {
@@ -813,6 +818,11 @@ fn convert(
             }
             if motion::fit(&model, clip, &marks) {
                 fitted.push(name.clone());
+            }
+            if let Some((_, run)) = run
+                && motion::hold(&model, clip, &marks, run)
+            {
+                held.push(name.clone());
             }
         }
     }
@@ -839,6 +849,9 @@ fn convert(
     );
     if !fitted.is_empty() {
         println!("  adaptées à la taille du modèle : {}", fitted.join(", "));
+    }
+    if !held.is_empty() {
+        println!("  buste repris de la course : {}", held.join(", "));
     }
     for problem in &animations.problems {
         println!("  {problem}");
