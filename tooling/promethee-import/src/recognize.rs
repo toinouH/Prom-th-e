@@ -276,7 +276,7 @@ fn body_roles(body: &Subject) -> Roles {
         });
         // Plusieurs cycles d'affilée durent plus longtemps.
         best(moves, move |seen| {
-            seen.motion.as_ref().map_or(PI, &off) + seen.length()
+            seen.motion.as_ref().map_or(PI, off) + seen.length()
         })
     };
     for direction in 0..8 {
