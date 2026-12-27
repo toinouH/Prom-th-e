@@ -68,6 +68,8 @@ pub enum AssetKind {
     Gltf,
     /// Textures compressées GPU.
     Ktx2,
+    /// Texture DDS seule (effets d'un héros).
+    Dds,
     /// Matériau : shader Slang, paramètres, textures.
     Material,
     /// Scène de map : instances, lightmaps, sondes, zones.

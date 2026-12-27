@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use promethee_import::{motion, owanimclip, owmap, owmdl, to_gltf};
+use promethee_import::{effects, motion, owanimclip, owmap, owmdl, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
 const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\noption :\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
@@ -698,23 +698,43 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         }
         let (glb, collision) = import_map(&input)?;
         let kind = client_assets::AssetKind::Collision;
-        return write_output(output, glb, vec![(COLLISION_FILE, kind, collision)]);
+        return write_output(
+            output,
+            glb,
+            vec![(COLLISION_FILE.to_owned(), kind, collision)],
+        );
     }
-    let glb = convert(&input)?;
+    let effects = effects::Table::builtin();
+    let hero = effects.hero(&input);
+    let glb = convert(&input, None)?;
     // Un héros emporte son arme et ses bras à la première personne.
-    let mut extra = Vec::new();
+    let mut extra: Vec<(String, client_assets::AssetKind, Vec<u8>)> = Vec::new();
     if let Output::Package {
         kind: PackageKind::Hero,
         ..
     } = &output
     {
         let gear = promethee_import::animations::gear(&input);
+        let rocket = hero.and_then(|hero| hero.rocket(&input));
+        if let Some(hero) = hero {
+            let (files, problems) = effects.textures(hero, &input, gear.weapon.as_deref());
+            println!("{} texture(s) d'effets et d'écrans", files.len());
+            let kind = client_assets::AssetKind::Dds;
+            extra.extend(files.into_iter().map(|(file, bytes)| (file, kind, bytes)));
+            for problem in problems {
+                println!("  {problem}");
+            }
+        }
         for (file, path) in [
             (client_assets::model::WEAPON_FILE, gear.weapon),
             (client_assets::model::ARMS_FILE, gear.arms),
+            (client_assets::model::ROCKET_FILE, rocket),
         ] {
             match path {
-                Some(path) => extra.push((file, client_assets::AssetKind::Gltf, convert(&path)?)),
+                Some(path) => {
+                    let glb = convert(&path, hero)?;
+                    extra.push((file.to_owned(), client_assets::AssetKind::Gltf, glb));
+                }
                 None => println!("{file} : pas trouvé dans les entités exportées"),
             }
         }
@@ -723,7 +743,8 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
 }
 
 /// Convertit un modèle, avec ses matériaux et ses animations, en glTF.
-fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
+/// `hero` : le héros dont c'est l'arme, pour reconnaître ses écrans.
+fn convert(input: &std::path::Path, hero: Option<&effects::Hero>) -> Result<Vec<u8>, String> {
     let data = std::fs::read(input).map_err(|e| format!("{} : {e}", input.display()))?;
     let model = owmdl::read(&data).map_err(|e| format!("{} : {e}", input.display()))?;
     // Model look du modèle (`ModelLooks/<l>.owmat`, relatif au .owmdl) :
@@ -734,6 +755,11 @@ fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
     let materials = read_materials(base, [look.as_str()], &mut assets);
     let entries = assets.looks.get(&look).cloned().unwrap_or_default();
     let mut animations = promethee_import::animations::Table::builtin().load(input);
+    for path in entries.values() {
+        if let Some(name) = hero.and_then(|hero| hero.screen(path)) {
+            assets.screens.insert(path.clone(), name.to_owned());
+        }
+    }
     let mut fitted = Vec::new();
     if let Some(marks) = motion::Landmarks::find(&model) {
         for (name, clip) in &mut animations.clips {
@@ -741,6 +767,12 @@ fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
                 fitted.push(name.clone());
             }
         }
+    }
+    let idle = animations.clips.iter().find(|(name, _)| name == "idle");
+    if let Some((_, idle)) = idle.cloned() {
+        let layers = animations.layers.iter();
+        let over = layers.map(|(name, clip)| (name.clone(), motion::over(&model, &idle, clip)));
+        animations.clips.extend(over);
     }
     let (glb, report) = to_gltf::to_glb_with(&model, &assets, &entries, &animations.clips);
 
@@ -792,7 +824,7 @@ fn convert(input: &std::path::Path) -> Result<Vec<u8>, String> {
 fn write_output(
     output: Output,
     glb: Vec<u8>,
-    extra: Vec<(&str, client_assets::AssetKind, Vec<u8>)>,
+    extra: Vec<(String, client_assets::AssetKind, Vec<u8>)>,
 ) -> Result<(), String> {
     match output {
         Output::Glb(path) => {
@@ -804,7 +836,7 @@ fn write_output(
             for (file, kind, bytes) in extra {
                 // Côté « client » : même la collision, pour la prédiction.
                 package
-                    .add_file(file, kind, client_assets::Side::Client, bytes)
+                    .add_file(&file, kind, client_assets::Side::Client, bytes)
                     .map_err(|e| e.to_string())?;
             }
             let dir = package.write(&out).map_err(|e| e.to_string())?;

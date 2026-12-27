@@ -169,6 +169,37 @@ impl TextureData {
         })
     }
 
+    /// Fichier DDS de cette texture ; formats de l'en-tête DX10 seulement.
+    pub fn to_dds(&self) -> Vec<u8> {
+        let dxgi: u32 = match self.format {
+            Format::Bc1 => 71,
+            Format::Bc1Srgb => 72,
+            Format::Bc3 => 77,
+            Format::Bc3Srgb => 78,
+            Format::Bc4 => 80,
+            Format::Bc5 => 83,
+            Format::Bc7 => 98,
+            Format::Bc7Srgb => 99,
+            Format::Rgba8 => 28,
+            Format::Rgba8Srgb => 29,
+        };
+        // En-tête : taille 124, champs présents (dimensions, format, niveaux).
+        let mut header = [0u32; 31];
+        header[..3].copy_from_slice(&[124, 0x2_1007, self.height]);
+        header[3] = self.width;
+        header[6] = self.mips;
+        header[18] = 32;
+        header[19] = 4;
+        header[20] = u32::from_le_bytes(*b"DX10");
+        header[26] = 0x40_1008;
+        let mut bytes = b"DDS ".to_vec();
+        // Texture 2D, une seule couche.
+        let words = header.into_iter().chain([dxgi, 3, 0, 1, 0]);
+        bytes.extend(words.flat_map(u32::to_le_bytes));
+        bytes.extend_from_slice(&self.data);
+        bytes
+    }
+
     /// Dimensions du niveau `level`.
     pub fn level_extent(&self, level: u32) -> (u32, u32) {
         ((self.width >> level).max(1), (self.height >> level).max(1))

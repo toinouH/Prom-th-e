@@ -24,12 +24,16 @@ struct Entry {
     id: String,
     /// Nom dans le jeu → numéro du fichier.
     clips: BTreeMap<String, String>,
+    /// De même, pour les mouvements à superposer à une autre animation.
+    #[serde(default)]
+    layers: BTreeMap<String, String>,
 }
 
 /// Animations trouvées, et ce qui a manqué.
 #[derive(Debug, Default)]
 pub struct Found {
     pub clips: Vec<(String, Clip)>,
+    pub layers: Vec<(String, Clip)>,
     pub problems: Vec<String>,
 }
 
@@ -47,7 +51,9 @@ impl Table {
             return found;
         };
         let files = files(&folder.join("Animations"));
-        for (name, number) in &entry.clips {
+        let clips = entry.clips.iter().map(|entry| (entry, false));
+        let layers = entry.layers.iter().map(|entry| (entry, true));
+        for ((name, number), layer) in clips.chain(layers) {
             let Some(path) = files.get(number) else {
                 found
                     .problems
@@ -58,6 +64,7 @@ impl Table {
                 .map_err(|e| e.to_string())
                 .and_then(|data| owanimclip::read(&data).map_err(|e| e.to_string()));
             match clip {
+                Ok(clip) if layer => found.layers.push((name.clone(), clip)),
                 Ok(clip) => found.clips.push((name.clone(), clip)),
                 Err(error) => found.problems.push(format!("animation {name} : {error}")),
             }

@@ -314,6 +314,7 @@ fn textured_quad() -> ModelMesh {
     ModelMesh {
         rig: None,
         armature: None,
+        screens: Vec::new(),
         vertices: corners
             .iter()
             .map(|&[x, y]| Vertex {

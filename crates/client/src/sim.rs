@@ -28,7 +28,8 @@ use client_render::{ModelCamera, ModelInstance, ModelScene, PartMaterial};
 use crate::ContentLibrary;
 use crate::anim::{Animator, Motion};
 use crate::combat::{self, Combat, fallen};
-use crate::gear::Gear;
+use crate::effects::{self, Effects};
+use crate::gear::{Action, Gear, Status};
 use crate::sandbox::{Input, View};
 use crate::viewer::{Orbit, PreviewHero};
 
@@ -452,6 +453,25 @@ pub struct HeroModel {
     pub weapon: Option<Arc<Gear>>,
     /// Bras à la première personne.
     pub arms: Option<Arc<Gear>>,
+    pub effects: Option<Arc<Effects>>,
+}
+
+/// Matériau ordinaire, avec sa texture de couleur.
+pub fn material(base_color: Option<Arc<TextureData>>) -> PartMaterial {
+    PartMaterial {
+        color: [1.0; 3],
+        base_color,
+        cutout: false,
+        second_color: None,
+        hidden: false,
+        overlay: false,
+        translucent: None,
+        additive: false,
+        occlusion: None,
+        occlusion_uv1: false,
+        normals: None,
+        surface: None,
+    }
 }
 
 /// Matériaux d'un modèle, d'après la texture de couleur de chaque partie ;
@@ -460,20 +480,7 @@ pub fn materials(textures: Vec<Option<TextureData>>) -> Option<Arc<[PartMaterial
     textures.iter().any(Option::is_some).then(|| {
         textures
             .into_iter()
-            .map(|texture| PartMaterial {
-                color: [1.0; 3],
-                base_color: texture.map(Arc::new),
-                cutout: false,
-                second_color: None,
-                hidden: false,
-                overlay: false,
-                translucent: None,
-                additive: false,
-                occlusion: None,
-                occlusion_uv1: false,
-                normals: None,
-                surface: None,
-            })
+            .map(|texture| material(texture.map(Arc::new)))
             .collect()
     })
 }
@@ -486,21 +493,37 @@ impl HeroModel {
             let path = package.file(file);
             std::fs::read(&path).map_err(|error| format!("{} : {error}", path.display()))
         };
-        let gear = |file: &str| {
-            if !package.manifest.entries.iter().any(|e| e.path == file) {
-                return None;
-            }
-            match read(file).and_then(|bytes| Gear::from_glb(&bytes)) {
-                Ok(gear) => Some(Arc::new(gear)),
-                Err(error) => {
-                    warn!("héros « {} », {file} : {error}", package.name);
-                    None
-                }
-            }
+        // Fichier facultatif : `None` s'il manque ; signalé s'il est illisible.
+        fn known<T>(name: &str, file: &str, read: Result<T, String>) -> Option<T> {
+            read.map_err(|error| warn!("héros « {name} », {file} : {error}"))
+                .ok()
+        }
+        let listed = |file: &str| package.manifest.entries.iter().any(|e| e.path == file);
+        let gear = |file: &str, screens| {
+            listed(file).then_some(())?;
+            let gear = read(file).and_then(|bytes| Gear::from_glb(&bytes, screens));
+            known(&package.name, file, gear).map(Arc::new)
         };
+        let texture = |name: &str| {
+            let file = format!("{}/{name}.dds", model::EFFECTS_FOLDER);
+            listed(&file).then_some(())?;
+            let texture = read(&file)
+                .and_then(|bytes| TextureData::from_dds(&bytes).map_err(|e| e.to_string()));
+            known(&package.name, &file, texture)
+        };
+        let screens = ["ammo", "ability"].into_iter().filter_map(|name| {
+            let [full, empty] = ["full", "empty"].map(|state| texture(&format!("{name}_{state}")));
+            Some((name.to_owned(), full?, empty?))
+        });
+        let sprites = effects::SPRITES;
+        let sprites = sprites
+            .into_iter()
+            .filter_map(|name| Some((name, texture(name)?)));
+        let rocket = gear(model::ROCKET_FILE, Vec::new());
         Ok(Self {
-            weapon: gear(model::WEAPON_FILE),
-            arms: gear(model::ARMS_FILE),
+            weapon: gear(model::WEAPON_FILE, screens.collect()),
+            arms: gear(model::ARMS_FILE, Vec::new()),
+            effects: Effects::new(sprites.collect(), rocket).map(Arc::new),
             ..Self::from_glb(&read(model::MODEL_FILE)?)?
         })
     }
@@ -512,6 +535,7 @@ impl HeroModel {
             materials: materials(textures),
             weapon: None,
             arms: None,
+            effects: None,
         })
     }
 
@@ -523,6 +547,7 @@ impl HeroModel {
             materials: None,
             weapon: None,
             arms: None,
+            effects: None,
         }
     }
 
@@ -683,7 +708,7 @@ fn build_scene(
     let mut place = |who: Option<EntityId>,
                      model: &HeroModel,
                      transform: Mat4,
-                     motion: Motion,
+                     (motion, status): (Motion, Status),
                      combat: Option<&mut Combat>,
                      instances: &mut Vec<ModelInstance>| {
         let mut instance = model.instance(transform);
@@ -693,8 +718,16 @@ fn build_scene(
             if let Some(held) = posed.weapon {
                 let place = transform * held;
                 match (&model.weapon, combat) {
-                    (Some(weapon), _) => {
-                        instances.push(weapon.weapon(place, "reload_body", motion.reload));
+                    (Some(weapon), combat) => {
+                        let action = Action {
+                            reload: ("reload_body", motion.reload),
+                            shot: motion.shot,
+                            status,
+                        };
+                        instances.extend(weapon.weapon(place, &action));
+                        if let (Some(combat), Some(muzzle)) = (combat, weapon.muzzle()) {
+                            combat.aim_from(who, place.transform_point3(muzzle));
+                        }
                     }
                     (None, Some(combat)) => instances.push(combat.rifle(place)),
                     (None, None) => {}
@@ -742,7 +775,9 @@ fn build_scene(
                     armed: local.weapon.is_some(),
                     kick: combat.as_ref().map_or(0.0, |combat| combat.kick(now)),
                     reload: combat.as_mut().and_then(|combat| combat.reload(local, now)),
+                    shot: combat.as_ref().and_then(|combat| combat.shot(None, now)),
                 };
+                let motion = (motion, combat::status(local));
                 let combat = combat.as_deref_mut();
                 place(None, &preview.0, transform, motion, combat, &mut instances);
             }
@@ -775,9 +810,16 @@ fn build_scene(
             yaw: shown.yaw,
             crouch: shown.crouch,
             armed: remote.health.is_none() && game.local.weapon.is_some(),
+            shot: combat
+                .as_ref()
+                .and_then(|combat| combat.shot(Some(remote.id), now)),
             ..default()
         };
-        let combat = combat.as_deref_mut();
+        let motion = (motion, Status::FULL);
+        let mut combat = combat.as_deref_mut();
+        if let Some(combat) = &mut combat {
+            combat.dress(Some(remote.id), model.effects.as_ref());
+        }
         place(
             Some(remote.id),
             &model,
@@ -979,6 +1021,7 @@ mod pick_tests {
         let mut mesh = ModelMesh {
             rig: None,
             armature: None,
+            screens: Vec::new(),
             vertices: Vec::new(),
             indices: Vec::new(),
             parts: Vec::new(),
@@ -1032,6 +1075,7 @@ mod pick_tests {
         let mesh = ModelMesh {
             rig: None,
             armature: None,
+            screens: Vec::new(),
             vertices: corners
                 .iter()
                 .map(|&[x, y]| Vertex {

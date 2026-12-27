@@ -1,0 +1,27 @@
+# Effets de tir d'un héros. DataTool exporte les textures et les modèles, pas
+# la façon dont le jeu les assemble (issue #5) : ces textures ont été reconnues
+# à l'œil, et le client règle leur taille et leur durée. Rien n'est inventé pour
+# ce qu'on ne sait pas relier, comme l'explosion des roquettes.
+#
+# id : modèle du corps. rocket : modèle du projectile.
+# screens : écrans de l'arme, par numéro de matériau. ammo : balles restantes ;
+# ability : première capacité.
+# sprites : textures. bullet : balle, bas de l'image vers l'avant ; flash :
+# éclair au canon.
+
+# Textures d'un écran, par rôle : couleur, contenu qui se vide, cadre.
+[screen]
+color = 3580490186
+fill = 3523491283
+frame = 2768438597
+
+[[hero]]
+# Soldat 76.
+id = "000000001137"
+rocket = "000000001883"
+[hero.screens]
+ammo = "00000000142F"
+ability = "000000001438"
+[hero.sprites]
+bullet = { texture = "000000002FAD" }
+flash = { texture = "000000002E9F" }

@@ -13,6 +13,8 @@
 # Bras à la première personne : idle, run, sprint, reload.
 # Arme : idle, reload (vue à la première personne) et reload_body (avec le corps),
 # de même durée que le rechargement des bras et du corps.
+# Couches (layers) : mouvements que le jeu superpose aux autres. fire (tir) et
+# rocket (roquettes), pour le corps, les bras et l'arme.
 
 [[model]]
 # Soldat 76, corps (skin Overwatch Classic, 2.26.0.1).
@@ -46,6 +48,9 @@ crouch_5 = "00000000099E"
 crouch_6 = "000000000999"
 crouch_7 = "00000000099B"
 reload = "00000000217F"
+[model.layers]
+fire = "000000001FC4"
+rocket = "000000001F60"
 
 [[model]]
 # Soldat 76, bras à la première personne (entité Gameplay1P).
@@ -55,6 +60,9 @@ idle = "000000001BFA"
 run = "000000001C05"
 sprint = "000000001C27"
 reload = "000000001C00"
+[model.layers]
+fire = "000000008D46"
+rocket = "000000001D0A"
 
 [[model]]
 # Fusil de Soldat 76 (entité « Heavy Pulse Rifle »).
@@ -63,3 +71,12 @@ id = "0000000013C6"
 idle = "000000001CEB"
 reload = "000000001D8C"
 reload_body = "000000002181"
+[model.layers]
+fire = "000000001D02"
+rocket = "000000002183"
+
+[[model]]
+# Roquettes Helix de Soldat 76 : trois, en spirale.
+id = "000000001883"
+[model.clips]
+idle = "00000000235F"

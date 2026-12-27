@@ -16,6 +16,7 @@ mod cli;
 mod combat;
 mod config;
 mod diagnostics;
+mod effects;
 mod frame_limit;
 mod gear;
 #[cfg(not(target_arch = "wasm32"))]

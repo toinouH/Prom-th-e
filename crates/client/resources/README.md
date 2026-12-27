@@ -4,7 +4,7 @@ Ce dossier contient les héros et les maps que Prométhée charge au démarrage.
 
 ```
 resources/
-  heroes/<nom>/manifest.json, model.glb, et si l'export les a : weapon.glb (arme), arms.glb (bras)
+  heroes/<nom>/manifest.json, model.glb, et si l'export les a : weapon.glb (arme), arms.glb (bras), rocket.glb (projectile), effects/*.dds
   maps/<nom>/manifest.json, ...
 ```
 

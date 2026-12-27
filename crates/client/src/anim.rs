@@ -42,6 +42,22 @@ pub struct Motion {
     pub kick: f32,
     /// Avancée du rechargement, de 0 à 1.
     pub reload: Option<f32>,
+    /// Dernier tir, s'il est récent.
+    pub shot: Option<Firing>,
+}
+
+/// Un tir : balle ou roquettes, et le temps passé depuis, en secondes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Firing {
+    pub rocket: bool,
+    pub since: f32,
+}
+
+impl Firing {
+    /// Mouvement superposé aux autres animations.
+    fn clip(self) -> &'static str {
+        if self.rocket { "rocket" } else { "fire" }
+    }
 }
 
 /// Sans rien de neuf, la pose est refaite à cet intervalle, en secondes (elle
@@ -215,12 +231,14 @@ impl Animator {
         if let Some(part) = motion.reload {
             reload(full, &mut pose, part);
         }
+        let recoil = recoil(full, &mut pose, motion.shot);
+        let kick = if recoil { 0.0 } else { motion.kick };
         let mut globals = full.globals(&pose);
 
         // Visée : le buste, puis le haut du buste, se penchent comme le regard.
         let pitch = motion.pitch * (1.0 - self.run);
         for ((bone, carried), part) in [(&full.torso, 0.4), (&full.chest, 0.6)] {
-            let kick = 0.04 * motion.kick * part;
+            let kick = 0.04 * kick * part;
             let center = globals[*bone].w_axis.truncate();
             let bend = Mat4::from_translation(center)
                 * Mat4::from_rotation_x(-pitch * part - kick)
@@ -382,6 +400,25 @@ pub const WEAPON_POINT: &str = "hardpoint_000A";
 /// arrive et repart sans à-coup.
 pub fn presence(part: f32) -> f32 {
     smooth(part.min(1.0 - part) / 0.08)
+}
+
+/// Superpose à la pose le mouvement du dernier tir : son écart à l'arrêt.
+/// Renvoie faux si le modèle n'a pas ces animations.
+pub fn recoil(full: &Armature, pose: &mut [Local], shot: Option<Firing>) -> bool {
+    let known = |name| Some((full.clips.get(name)?, full.clips.get("idle")?));
+    if let Some(shot) = shot
+        && let Some((clip, idle)) = known(shot.clip())
+        && shot.since < clip.duration()
+    {
+        let action = blend(full, &[(clip, shot.since / clip.duration(), 1.0)]);
+        let base = blend(full, &[(idle, 0.0, 1.0)]);
+        for ((local, action), base) in pose.iter_mut().zip(action).zip(base) {
+            local.turn = (local.turn * base.turn.inverse() * action.turn).normalize();
+            local.place += action.place - base.place;
+            local.scale += action.scale - base.scale;
+        }
+    }
+    known("fire").is_some()
 }
 
 /// Le buste recharge ; les jambes continuent.
@@ -576,6 +613,7 @@ fn turn_between(from: Vec3, to: Vec3) -> Quat {
 mod tests {
     use super::*;
     use crate::combat::robot;
+    use std::collections::BTreeMap;
 
     const DT: f64 = 1.0 / 120.0;
 
@@ -858,5 +896,45 @@ mod tests {
         };
         near(settled(Vec3::ZERO, low), 40.0);
         near(settled(Vec3::Z * CROUCH_SPEED, low), 50.0);
+    }
+
+    /// Le recul s'ajoute à la pose en cours, puis disparaît.
+    #[test]
+    fn a_shot_is_added_to_the_current_pose() {
+        use client_assets::skeleton::{Bone, Points, Tracks};
+        let still = |turn: f32| {
+            vec![Tracks {
+                turns: vec![(0.0, Quat::from_rotation_y(turn)); 2],
+                ..default()
+            }]
+        };
+        let mut clips =
+            BTreeMap::from([("idle".to_owned(), still(0.3)), ("fire".into(), still(0.5))]);
+        for tracks in clips.values_mut() {
+            tracks[0].turns[1].0 = 0.4;
+        }
+        let bone = Bone {
+            parent: None,
+            base: Mat4::IDENTITY,
+            rest: Local {
+                place: Vec3::ZERO,
+                turn: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+            segment: 0,
+        };
+        let full = Armature::new(vec![bone], clips, Points::new()).unwrap();
+        let turned = |since: f32| {
+            let mut pose = full.bones.iter().map(|bone| bone.rest).collect::<Vec<_>>();
+            pose[0].turn = Quat::from_rotation_y(1.0);
+            let shot = Firing {
+                rocket: false,
+                since,
+            };
+            assert!(recoil(&full, &mut pose, Some(shot)));
+            pose[0].turn.to_euler(EulerRot::YXZ).0
+        };
+        assert!((turned(0.1) - 1.2).abs() < 1e-4);
+        assert!((turned(0.5) - 1.0).abs() < 1e-4);
     }
 }

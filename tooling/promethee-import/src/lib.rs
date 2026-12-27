@@ -7,6 +7,7 @@
 //! déchiffrement, ni clés. Formats décrits dans `FORMATS.md`.
 
 pub mod animations;
+pub mod effects;
 pub mod motion;
 pub mod owanimclip;
 pub mod owentity;

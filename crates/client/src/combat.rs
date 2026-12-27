@@ -7,6 +7,7 @@
 //! ([`Combat::judged`]), par le serveur ou, hors ligne, par [`Offline`], qui
 //! fait vivre les robots ici avec le même code.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -22,7 +23,9 @@ use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{aim, trace};
 use promethee_sim::heroes::{Kit, Rockets, SOLDIER_76};
 
-use crate::gear::{self, Hands};
+use crate::anim::Firing;
+use crate::effects::Effects;
+use crate::gear::{self, Hands, Status};
 use crate::menu::Fonts;
 use crate::sim::{Game, HeroModel, SimulationSet};
 
@@ -31,6 +34,13 @@ const TRACER: f64 = 0.06;
 const SPARK: f64 = 0.07;
 /// Durée d'une explosion affichée, en secondes.
 const BLAST: f64 = 0.35;
+/// Durée de l'éclair au canon, en secondes, et taille, en mètres.
+const FLASH: f64 = 0.05;
+const FLASH_SIZE: f32 = 0.45;
+/// Largeur d'une balle texturée, en mètres.
+const BULLET_WIDTH: f32 = 0.09;
+/// Au-delà, plus aucun mouvement de tir en cours, en secondes.
+const SETTLED: f64 = 2.0;
 /// Attente de l'explosion jugée, une fois la roquette arrivée.
 const PATIENCE: f64 = 0.5;
 const MARK: f64 = 12.0;
@@ -140,6 +150,8 @@ impl Offline {
 
 #[derive(Clone, Copy, Debug)]
 struct Trail {
+    /// `None` : le joueur.
+    shooter: Option<u32>,
     from: Vec3,
     to: Vec3,
     at: f64,
@@ -181,8 +193,11 @@ pub struct Combat {
     rockets: Vec<Flying>,
     blasts: Vec<(Vec3, f64)>,
     confirmed: Option<Confirmed>,
-    /// Dernier départ de balle du joueur (recul de l'arme).
-    fired_at: Option<f64>,
+    /// Dernier tir de chacun (`None` : le joueur) : roquettes ou non, et quand.
+    shots: HashMap<Option<u32>, (bool, f64)>,
+    /// Effets du héros de chacun, et bout de son canon affiché.
+    styles: HashMap<Option<u32>, Arc<Effects>>,
+    muzzles: HashMap<Option<u32>, Vec3>,
     pub downed: u32,
     /// Début du rechargement en cours.
     reload_at: Option<f64>,
@@ -200,8 +215,32 @@ pub struct Combat {
 impl Combat {
     /// Recul de l'arme du joueur, de 1 (coup parti) à 0.
     pub fn kick(&self, now: f64) -> f32 {
-        self.fired_at
-            .map_or(0.0, |at| (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0))
+        self.shots.get(&None).map_or(0.0, |(_, at)| {
+            (1.0 - (now - at) as f32 / 0.1).clamp(0.0, 1.0)
+        })
+    }
+
+    /// Dernier tir de ce personnage, s'il est récent.
+    pub fn shot(&self, who: Option<u32>, now: f64) -> Option<Firing> {
+        let (rocket, at) = *self.shots.get(&who)?;
+        let since = now - at;
+        (since < SETTLED).then_some(Firing {
+            rocket,
+            since: since.max(0.0) as f32,
+        })
+    }
+
+    /// Effets que montrent les tirs de ce personnage.
+    pub fn dress(&mut self, who: Option<u32>, effects: Option<&Arc<Effects>>) {
+        match effects {
+            Some(effects) => self.styles.insert(who, effects.clone()),
+            None => self.styles.remove(&who),
+        };
+    }
+
+    /// Bout du canon de ce personnage, à cette image.
+    pub fn aim_from(&mut self, who: Option<u32>, muzzle: Vec3) {
+        self.muzzles.insert(who, muzzle);
     }
 
     /// Avancée du rechargement du joueur, de 0 à 1. Elle suit l'horloge de
@@ -224,8 +263,10 @@ impl Combat {
 
     /// Départ des balles affiché, pour un œil et un regard donnés.
     fn muzzle(&self, eye: Vec3, look: Vec3) -> Vec3 {
-        self.muzzle
-            .map_or_else(|| muzzle(eye, look), |at| eye + view_rotation(look) * at)
+        let shown = self.muzzle.map(|at| eye + view_rotation(look) * at);
+        shown
+            .or_else(|| self.muzzles.get(&None).copied())
+            .unwrap_or_else(|| muzzle(eye, look))
     }
 
     /// Fusil en blocs d'un personnage sans modèle d'arme, posé en `place`.
@@ -250,8 +291,8 @@ impl Combat {
             targets,
         );
         let (eye, look) = (Vec3::from(origin), Vec3::from(direction));
-        self.fired_at = Some(now);
-        self.add(self.muzzle(eye, look), impact.point.into(), now);
+        self.shots.insert(None, (false, now));
+        self.add(None, self.muzzle(eye, look), impact.point.into(), now);
         if impact.target.is_none() {
             self.mark(impact.point.into(), impact.normal.into(), 1.0, now);
         }
@@ -262,7 +303,7 @@ impl Combat {
         let (origin, direction) = aim(state);
         let world = game.local.world.as_deref();
         let end = trace(origin, direction, rockets.range, world, []);
-        self.fired_at = Some(now);
+        self.shots.insert(None, (true, now));
         self.rockets.push(Flying {
             shooter: None,
             from: self.muzzle(origin.into(), direction.into()),
@@ -295,10 +336,16 @@ impl Combat {
             }
             return;
         }
-        let (from, to) = (Vec3::from(shot.from) - Vec3::Y * 0.2, Vec3::from(shot.to));
+        let who = Some(shot.shooter);
+        if matches!(shot.kind, ShotKind::Bullet | ShotKind::Launch) {
+            self.shots.insert(who, (shot.kind == ShotKind::Launch, now));
+        }
+        let from = self.muzzles.get(&who).copied();
+        let from = from.unwrap_or(Vec3::from(shot.from) - Vec3::Y * 0.2);
+        let to = Vec3::from(shot.to);
         match shot.kind {
             ShotKind::Bullet => {
-                self.add(from, to, now);
+                self.add(who, from, to, now);
                 if shot.hit.is_none() {
                     self.mark(to, shot.normal.into(), 1.0, now);
                 }
@@ -314,8 +361,13 @@ impl Combat {
         }
     }
 
-    fn add(&mut self, from: Vec3, to: Vec3, now: f64) {
-        self.trails.push(Trail { from, to, at: now });
+    fn add(&mut self, shooter: Option<u32>, from: Vec3, to: Vec3, now: f64) {
+        self.trails.push(Trail {
+            shooter,
+            from,
+            to,
+            at: now,
+        });
     }
 
     fn mark(&mut self, point: Vec3, normal: Vec3, size: f32, now: f64) {
@@ -345,6 +397,9 @@ impl Combat {
     ) {
         let kick = self.kick(now);
         let reload = self.reload(player, now);
+        let shot = self.shot(None, now);
+        self.dress(None, hero.and_then(|hero| hero.effects.as_ref()));
+        self.shots.retain(|_, (_, at)| now - *at < SETTLED);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
         self.blasts.retain(|(_, at)| now - at < BLAST);
@@ -381,6 +436,15 @@ impl Combat {
             let length = (path.length() * 0.5).min(12.0);
             // Tout le trait reste entre le canon et l'impact.
             let run = (path.length() - length) * part.clamp(0.0, 1.0);
+            let style = self.styles.get(&trail.shooter);
+            let (tail, head) = (trail.from + direction * run, run + length);
+            let head = trail.from + direction * head;
+            if let Some(bullet) =
+                style.and_then(|style| style.bullet(camera.eye, tail, head, BULLET_WIDTH))
+            {
+                out.push(bullet);
+                continue;
+            }
             let middle = trail.from + direction * (length * 0.5 + run);
             out.push(models.light.at(Mat4::from_scale_rotation_translation(
                 Vec3::new(0.012, 0.012, length),
@@ -396,11 +460,13 @@ impl Combat {
             };
             let turn = Quat::from_rotation_arc(Vec3::Z, direction);
             let place = rocket.from + direction * done;
-            out.push(
-                models
-                    .rocket
-                    .at(Mat4::from_rotation_translation(turn, place)),
-            );
+            let at = Mat4::from_rotation_translation(turn, place);
+            let style = self.styles.get(&rocket.shooter);
+            let real = style.and_then(|style| style.rocket.as_ref());
+            out.push(real.map_or_else(
+                || models.rocket.at(at),
+                |real| real.flying(at, now - rocket.at),
+            ));
             // Flamme, de plus en plus mince vers l'arrière.
             for index in 0..4u8 {
                 let back = 0.25 + 0.28 * f32::from(index);
@@ -423,6 +489,7 @@ impl Combat {
         }
         self.muzzle = None;
         if player.weapon.is_none() || !first_person {
+            self.flashes(camera, now, out);
             return;
         }
         let look = (camera.target - camera.eye).normalize_or(Vec3::Z);
@@ -441,6 +508,8 @@ impl Combat {
             sprint: self.run,
             kick,
             reload,
+            shot,
+            status: status(player),
         };
         let gear = hero.and_then(|hero| hero.arms.as_deref().zip(hero.weapon.as_deref()));
         if let Some((shown, muzzle)) =
@@ -448,6 +517,8 @@ impl Combat {
         {
             out.extend(shown);
             self.muzzle = Some(muzzle);
+            self.aim_from(None, camera.eye + view * muzzle);
+            self.flashes(camera, now, out);
             return;
         }
         // Fusil en blocs. Rechargement : il s'abaisse puis revient.
@@ -460,11 +531,43 @@ impl Combat {
             0.44 - kick * 0.03,
         );
         let tilt = Quat::from_rotation_x(lowered * 0.6 - kick * 0.03);
+        let models = self.models.get_or_insert_with(Models::new);
         out.push(models.rifle.at(Mat4::from_scale_rotation_translation(
             Vec3::splat(0.7),
             view * across * tilt,
             camera.eye + view * mirrored(offset),
         )));
+    }
+
+    /// Éclairs au canon des derniers tirs.
+    fn flashes(&self, camera: &ModelCamera, now: f64, out: &mut Vec<ModelInstance>) {
+        for (who, (_, at)) in &self.shots {
+            let part = ((now - at) / FLASH) as f32;
+            let (Some(style), Some(muzzle)) = (self.styles.get(who), self.muzzles.get(who)) else {
+                continue;
+            };
+            if part < 1.0 {
+                // Un angle différent à chaque tir.
+                let roll = (at * 997.0).fract() as f32 * std::f32::consts::TAU;
+                let size = FLASH_SIZE * (0.7 + 0.3 * part);
+                out.extend(style.flash(camera.eye, *muzzle, (size, roll), 1.0 - part));
+            }
+        }
+    }
+}
+
+/// Ce qui reste au joueur, pour les écrans de son arme.
+pub fn status(player: &LocalPlayer) -> Status {
+    let Some(weapon) = player.weapon else {
+        return Status::FULL;
+    };
+    let kit = player.kit;
+    let ability = kit.rockets.as_ref().map_or(1.0, |rockets| {
+        1.0 - weapon.rockets / rockets.cooldown.max(f32::EPSILON)
+    });
+    Status {
+        ammo: f32::from(weapon.ammo) / f32::from(kit.weapon.magazine.max(1)),
+        ability,
     }
 }
 
@@ -631,6 +734,7 @@ pub fn robot() -> HeroModel {
         materials: None,
         weapon: None,
         arms: None,
+        effects: None,
     }
 }
 

@@ -683,6 +683,8 @@ pub struct MapAssets {
     pub translucent: std::collections::HashMap<String, f32>,
     /// Matériaux en mélange additif (hologrammes).
     pub additive: std::collections::HashSet<String>,
+    /// Matériau d'un écran d'arme → son nom.
+    pub screens: std::collections::HashMap<String, String>,
     /// Matériau → teinte lue dans sa rampe de couleur (peut dépasser 1).
     pub tints: std::collections::HashMap<String, [f32; 3]>,
     /// Matériau → règles de collision d'un volume invisible
@@ -753,6 +755,10 @@ impl<'a> MaterialWriter<'a> {
         if let Some(rules) = assets.volumes.get(path) {
             // Volume de collision : invisible en jeu, règles pour la collision.
             material["extras"]["owVolume"] = json!(rules);
+        }
+        if let Some(name) = assets.screens.get(path) {
+            // Écran : le client lui met la texture qui correspond à son état.
+            material["extras"]["owScreen"] = json!(name);
         }
         if assets.additive.contains(path) {
             // Mélange additif : pas d'équivalent glTF, noté en extras.
@@ -1078,6 +1084,7 @@ mod map_tests {
             layers: Default::default(),
             translucent: Default::default(),
             additive: Default::default(),
+            screens: Default::default(),
             tints: Default::default(),
             part_volumes: Default::default(),
             volumes: Default::default(),

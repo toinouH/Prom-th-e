@@ -285,6 +285,40 @@ pub fn fit(model: &Model, clip: &mut Clip, marks: &Landmarks) -> bool {
     true
 }
 
+/// Mouvement `layer` superposé à la première image de `idle`. Ses valeurs sont
+/// relatives à la pose de l'os : le résultat est une animation ordinaire, dont
+/// l'écart à `idle` peut être ajouté à n'importe quelle autre.
+pub fn over(model: &Model, idle: &Clip, layer: &Clip) -> Clip {
+    let base = Player::new(model, idle).local(0.0);
+    let tracks: HashMap<&str, &BoneTracks> =
+        layer.bones.iter().map(|b| (b.name.as_str(), b)).collect();
+    let bones = model.bones.iter().zip(base);
+    let bones = bones.map(|(bone, (place, turn, scale))| {
+        let mut own = tracks
+            .get(bone.name.as_str())
+            .map_or_else(BoneTracks::default, |tracks| (*tracks).clone());
+        own.name.clone_from(&bone.name);
+        own.positions.iter_mut().for_each(|(_, p)| *p += place);
+        own.rotations.iter_mut().for_each(|(_, q)| *q = turn * *q);
+        own.scales.iter_mut().for_each(|(_, s)| *s *= scale);
+        if own.positions.is_empty() {
+            own.positions.push((0, place));
+        }
+        if own.rotations.is_empty() {
+            own.rotations.push((0, turn));
+        }
+        if own.scales.is_empty() {
+            own.scales.push((0, scale));
+        }
+        own
+    });
+    Clip {
+        fps: layer.fps,
+        frames: layer.frames,
+        bones: bones.collect(),
+    }
+}
+
 /// Pistes d'un os, ajoutées si l'animation ne le bouge pas.
 fn track<'a>(clip: &'a mut Clip, model: &Model, bone: usize) -> &'a mut BoneTracks {
     let name = &model.bones[bone].name;
@@ -396,6 +430,46 @@ mod tests {
         assert_eq!(at(3.0), Some(2.0));
         assert_eq!(at(9.0), Some(3.0));
         assert_eq!(sample(&[], 1.0, |a: f32, _, _| a), None);
+    }
+
+    #[test]
+    fn layers_are_added_to_the_idle_pose() {
+        let track = |place, turn| BoneTracks {
+            name: "os".into(),
+            positions: vec![(0, place)],
+            rotations: vec![(0, turn)],
+            scales: Vec::new(),
+        };
+        let clip = |tracks| Clip {
+            fps: 30.0,
+            frames: 1,
+            bones: tracks,
+        };
+        let model = Model {
+            bones: vec![Bone {
+                name: "os".into(),
+                parent: None,
+                translation: Vec3::ZERO,
+                scale: Vec3::splat(2.0),
+                rotation: Quat::IDENTITY,
+            }],
+            ..Model::default()
+        };
+        let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let bend = Quat::from_rotation_x(0.2);
+        let idle = clip(vec![track(Vec3::Y, quarter)]);
+        let added = over(&model, &idle, &clip(vec![track(Vec3::Z, bend)]));
+        assert_eq!(added.bones[0].positions, [(0, Vec3::Y + Vec3::Z)]);
+        assert!(
+            added.bones[0].rotations[0]
+                .1
+                .abs_diff_eq(quarter * bend, 1e-6)
+        );
+        assert_eq!(added.bones[0].scales, [(0, Vec3::splat(2.0))]);
+        // Sans piste : la pose d'arrêt.
+        let still = over(&model, &idle, &clip(Vec::new()));
+        assert_eq!(still.bones[0].positions, [(0, Vec3::Y)]);
+        assert_eq!(still.bones[0].rotations, [(0, quarter)]);
     }
 
     /// Une animation d'un corps aux cuisses plus courtes et aux chevilles plus

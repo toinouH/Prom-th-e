@@ -20,6 +20,8 @@
 use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::Gltf;
 
+use std::sync::Arc;
+
 use crate::rig::{self, Joint, Rig};
 use crate::skeleton::{Armature, Bone, Local, Points, Skeleton, Tracks};
 use crate::texture::{DDS_MIME, TextureData};
@@ -72,7 +74,9 @@ pub struct ModelMesh {
     pub rig: Option<Rig>,
     /// Os et animations d'un modèle qui n'est pas un personnage entier (arme,
     /// bras) ; [`Vertex::uv1`] porte alors les os.
-    pub armature: Option<Armature>,
+    pub armature: Option<Arc<Armature>>,
+    /// Écrans d'une arme : partie, et nom (`extras.owScreen` du matériau).
+    pub screens: Vec<(usize, String)>,
 }
 
 impl ModelMesh {
@@ -131,6 +135,9 @@ pub const MODEL_FILE: &str = "model.glb";
 /// Arme d'un héros, et ses bras à la première personne (facultatifs).
 pub const WEAPON_FILE: &str = "weapon.glb";
 pub const ARMS_FILE: &str = "arms.glb";
+/// Projectile d'un héros, et dossier des textures de ses effets (DDS).
+pub const ROCKET_FILE: &str = "rocket.glb";
+pub const EFFECTS_FOLDER: &str = "effects";
 /// Début du nom des nœuds qui sont des points d'attache.
 const POINT: &str = "hardpoint_";
 
@@ -204,7 +211,7 @@ fn load(bytes: &[u8], person: bool) -> Result<(ModelMesh, Vec<Option<TextureData
                 segments.into_iter().map(u16::from).collect()
             }
         } else {
-            mesh.armature = Some(whole(&vec![0; joints.len()])?);
+            mesh.armature = Some(Arc::new(whole(&vec![0; joints.len()])?));
             every
         };
         let segments: std::collections::HashMap<usize, u16> =
@@ -253,12 +260,21 @@ fn load(bytes: &[u8], person: bool) -> Result<(ModelMesh, Vec<Option<TextureData
                 bind(&mut mesh.vertices[first..], &primitive, blob, &of_joint);
             }
             if mesh.parts.len() > parts {
+                if let Some(name) = screen(&primitive.material()) {
+                    mesh.screens.push((parts, name));
+                }
                 textures.push(base_color_texture(&primitive.material(), blob, &mut cache));
             }
         }
     }
 
     finish(mesh).map(|mesh| (mesh, textures))
+}
+
+/// Nom de l'écran que porte ce matériau, si c'en est un.
+fn screen(material: &gltf::Material<'_>) -> Option<String> {
+    let extras: serde_json::Value = serde_json::from_str(material.extras().as_ref()?.get()).ok()?;
+    Some(extras.get("owScreen")?.as_str()?.to_owned())
 }
 
 /// Instances au plus dans une scène (garde-fou).
@@ -1190,6 +1206,7 @@ mod tests {
         let floor = |y: f32| ModelMesh {
             rig: None,
             armature: None,
+            screens: Vec::new(),
             vertices: [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
                 .map(|[x, z]| Vertex {
                     position: [x, y, z],
