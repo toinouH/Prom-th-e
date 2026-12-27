@@ -120,10 +120,7 @@ impl Animator {
                 Some(full) => self.cycle(full, motion.crouch),
                 None => stride(flat.length(), flat.normalize_or(Vec3::Z)) * size,
             };
-            // En l'air, un sprint se prolonge en longues foulées : à peu près
-            // une jambe par saut.
-            let pace = 1.0 - 0.65 * self.air;
-            self.phase = (self.phase + flat.length() * size * dt * pace / cycle).fract();
+            self.phase = (self.phase + flat.length() * size * dt / cycle).fract();
         }
         match &rig.skeleton {
             Some(full) => self.play(full, motion, now),
@@ -147,14 +144,7 @@ impl Animator {
     fn play(&self, full: &skeleton::Skeleton, motion: &Motion, now: f64) -> Posed {
         let flat = self.velocity.with_y(0.0);
         let moving = smooth(flat.length() / 2.5);
-        // Un saut pendant un sprint garde la course, ralentie.
-        let known = |name: &str| full.clips.contains_key(name);
-        let aloft = if known("sprint_0") {
-            self.air * (1.0 - self.run)
-        } else {
-            self.air
-        };
-        let ground = 1.0 - aloft;
+        let ground = 1.0 - self.air;
         let mut shares = Vec::with_capacity(6);
         let mut add = |name: &str, part: f32, weight: f32| {
             if weight > 1e-3
@@ -180,10 +170,12 @@ impl Animator {
             still("crouch_idle"),
             ground * low * (1.0 - moving),
         );
-        // En l'air, les jambes traînent à l'opposé du mouvement, puis se
-        // remettent dessous pour se poser.
-        let falling = smooth(-self.velocity.y / 5.0);
-        let drift = flat / MOVE_SPEED * (1.0 - 0.7 * falling);
+        // En l'air : penché en avant s'il courait, sinon les jambes traînent à
+        // l'opposé du mouvement.
+        let known = |name: &str| full.clips.contains_key(name);
+        let hop = if known("sprint_air") { self.run } else { 0.0 };
+        add("sprint_air", still("sprint_air"), self.air * hop);
+        let drift = flat / MOVE_SPEED;
         let sides = [
             ("air_0", drift.z),
             ("air_2", drift.x),
@@ -192,10 +184,11 @@ impl Animator {
         ]
         .map(|(name, part)| (name, if known(name) { part.max(0.0) } else { 0.0 }));
         let total: f32 = sides.iter().map(|(_, part)| part).sum();
+        let rest = self.air * (1.0 - hop);
         for (name, part) in sides {
-            add(name, still(name), aloft * part / total.max(1.0));
+            add(name, still(name), rest * part / total.max(1.0));
         }
-        add("air", still("air"), aloft * (1.0 - total.min(1.0)));
+        add("air", still("air"), rest * (1.0 - total.min(1.0)));
         // Entre les deux directions voisines, tous les 45° ; 2 : à gauche.
         let turn = flat.x.atan2(flat.z).rem_euclid(TAU) / (PI / 4.0);
         let (from, part) = (turn.floor() as usize % 8, turn.fract());
@@ -748,6 +741,7 @@ mod tests {
             .collect();
         clips.insert("idle".into(), clip(1.0, 1.0));
         clips.insert("sprint_0".into(), clip(20.0, 0.5));
+        clips.insert("sprint_air".into(), clip(30.0, 0.5));
         clips.insert("crouch_idle".into(), clip(40.0, 0.5));
         clips.insert("crouch_0".into(), clip(50.0, 0.5));
         // Rechargement : le buste se tourne d'un quart.
@@ -856,7 +850,7 @@ mod tests {
             sprinting: true,
             ..default()
         };
-        near(settled(Vec3::Z * 8.25, hop), 20.0);
+        near(settled(Vec3::Z * 8.25, hop), 30.0);
         let low = Motion {
             airborne: Some(false),
             crouch: 1.0,
