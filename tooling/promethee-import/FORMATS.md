@@ -209,3 +209,14 @@ Lu par `--logic` et `--abilities` ([`abilities.rs`](src/abilities.rs)). Fichiers
 - `.09E`, fiche d'une capacité : `m_name`, `m_category`, `m_logicalButton` (touche, `.096`), `m_13EF906E` (statistique du temps de recharge) et `m_51A1774F`, les lignes montrées au joueur. Une ligne a un texte à trous (`m_description`, `|Rfn%1$s:N1; m`) et ses statistiques (`m_0230ACA2`), ou un affichage (`m_37A4BBD9` : arguments `m_367CCBF5`, texte `m_6C54C35C`), parfois soumis à condition (valeur par défaut dans `m_A53100D5`). L'unité est ce qui suit le trou.
 - `.130`, statistique : la valeur est `m_3E5360A1`. Une valeur calculée par une formule n'est pas lue.
 - `.01B`, graphe : seuls comptent les types de ses nœuds et les capacités qu'il cite. Il est parcouru comme un texte : ses objets s'emboîtent trop profond pour un lecteur JSON ordinaire.
+
+### Table d'animations (`.021`), pas encore lue
+
+Chaque entité du héros (corps, bras, arme) a une table, `m_animBlendTreeSet`. Chaque entrée de `m_blendTreeItems` donne un arbre (`m_C0214513`, `.020`) et la liste ordonnée de ses animations (`m_F6E6D4B1.m_5AD927D3`, `.006`). Les arbres sont partagés entre les héros : la place dans la liste a le même sens partout. Vérifié avec Soldat 76 et Tracer, où elle confirme les rôles que `recognize.rs` déduit du mouvement :
+
+- arbre `02`, déplacements : 0 avant, 1 avant-droite, 2 droite, 3 arrière-droite, 4 arrière, 5 arrière-gauche, 6 gauche, 7 avant-gauche ;
+- arbre `05`, sauts : 0 à 8 impulsion, 9 à 17 envol, 18 à 26 chute, 27 à 35 atterrissage (huit directions dans le même ordre, puis sur place) ;
+- arbre `0F`, bras : 0 course, 1 arrêt ; arbre `10`, tirs ; arbre `09`, rechargement ;
+- arbre `0C`, bras de Tracer : quatre animations, sans doute le bond par direction.
+
+Reste à trouver quand le jeu choisit une entrée plutôt qu'une autre du même arbre (course ou sprint, par exemple) : les graphes nomment une animation par un alias (`.014`) dont la fiche n'est pas lisible.

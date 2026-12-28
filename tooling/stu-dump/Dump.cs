@@ -17,7 +17,10 @@ internal static class Dump
 {
     // Familles de fiches du jeu.
     private const ushort Entity = 0x003;
+    private const ushort AnimAlias = 0x014;
     private const ushort Graph = 0x01B;
+    private const ushort AnimTree = 0x020;
+    private const ushort AnimTreeSet = 0x021;
     private const ushort HeroSheet = 0x075;
     private const ushort Loadout = 0x09E;
     private const ushort Stat = 0x130;
@@ -74,6 +77,9 @@ internal static class Dump
                     Graph or Stat => true,
                     Entity => kind is HeroSheet or Entity,
                     Loadout => kind is HeroSheet,
+                    AnimTreeSet => kind is HeroSheet or Entity,
+                    AnimTree => kind is AnimTreeSet or AnimTree,
+                    AnimAlias => kind is Graph or AnimTreeSet or AnimTree,
                     _ => false,
                 };
                 if (follow)
