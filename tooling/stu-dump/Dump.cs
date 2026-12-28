@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+//! Parcours des fiches, d'un héros à ses graphes.
+
+using DataTool;
+using DataTool.Helper;
+using TACTLib.Client;
+using TACTLib.Client.HandlerArgs;
+using TACTLib.Core.Product.Tank;
+using TankLib;
+using TankLib.TACT;
+using TankLib.STU.Types;
+using Tool = DataTool.Program;
+
+namespace StuDump;
+
+internal static class Dump
+{
+    // Familles de fiches du jeu.
+    private const ushort Entity = 0x003;
+    private const ushort Graph = 0x01B;
+    private const ushort HeroSheet = 0x075;
+    private const ushort Loadout = 0x09E;
+
+    public static int Hero(string game, string wanted, string output)
+    {
+        var build = Open(game);
+
+        ulong found = 0;
+        var names = new List<string>();
+        foreach (var key in Tool.TrackedFiles[HeroSheet].Order())
+        {
+            var name = STUHelper.GetInstance<STUHero>(key) is { } sheet ? IO.GetCleanString(sheet.m_0EDCE350) : null;
+            if (string.IsNullOrWhiteSpace(name))
+                continue;
+            names.Add(name);
+            if (found == 0 && string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase))
+                found = key;
+        }
+        if (found == 0)
+        {
+            Console.Error.WriteLine($"Héros inconnu : {wanted}. Connus : {string.Join(", ", names.Distinct())}.");
+            return 1;
+        }
+
+        Directory.CreateDirectory(output);
+        var index = new List<string>();
+        var done = new HashSet<ulong>();
+        var pending = new Queue<ulong>([found]);
+        while (pending.TryDequeue(out var key))
+        {
+            if (key == 0 || !done.Add(key))
+                continue;
+            var kind = teResourceGUID.Type(key);
+            using var data = STUHelper.OpenSTUSafe(key);
+            if (data?.Instances is not [{ } main, ..])
+            {
+                index.Add($"{teResourceGUID.AsString(key)}\tillisible");
+                continue;
+            }
+            var json = new Json();
+            json.Write(main);
+            var file = teResourceGUID.AsString(key) + ".json";
+            File.WriteAllText(Path.Combine(output, file), json.ToString());
+            var label = main is STULoadout loadout ? IO.GetCleanString(loadout.m_name) : null;
+            index.Add($"{file}\t{main.GetType().Name}\t{label}");
+
+            foreach (var next in json.Assets)
+            {
+                // Un graphe crée aussi les entités d'autres héros et des modes de
+                // jeu : on ne suit que celles du héros.
+                var follow = teResourceGUID.Type(next) switch
+                {
+                    Graph => true,
+                    Entity => kind is HeroSheet or Entity,
+                    Loadout => kind is HeroSheet,
+                    _ => false,
+                };
+                if (follow)
+                    pending.Enqueue(next);
+            }
+        }
+        File.WriteAllLines(Path.Combine(output, "index.tsv"), index);
+        Console.WriteLine($"{index.Count} fiches écrites dans {output} (jeu {build}).");
+        return 0;
+    }
+
+    /// Ouvre l'installation, en lecture, comme `DataTool.Program.InitStorage`.
+    /// Mais sans son fichier de clés, qu'il télécharge à chaque fois : une fiche
+    /// protégée reste illisible.
+    private static string? Open(string game)
+    {
+        Tool.Flags = new ToolFlags { OverwatchDirectory = game };
+        LoadHelper.PreLoad();
+        Tool.Client = new ClientHandler(game, new ClientCreateArgs
+        {
+            // Langues de l'installation, et rien depuis le réseau.
+            Online = false,
+            LoadSupportKeyring = false,
+            HandlerArgs = new ClientCreateArgs_Tank { ManifestRegion = Tool.Flags.GetManifestRegion() },
+        });
+        LoadHelper.PostLoad(Tool.Client);
+        Tool.TankHandler = Tool.Client.ProductHandler as ProductHandler_Tank
+            ?? throw new InvalidDataException($"{game} n'est pas une installation d'Overwatch.");
+        Tool.InitTrackedFiles();
+        return Tool.Client.InstallationInfo.Values.GetValueOrDefault("Version");
+    }
+}

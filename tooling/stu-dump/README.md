@@ -1,0 +1,25 @@
+# stu-dump
+
+Écrit en JSON la logique d'un héros : sa fiche, ses capacités, ses entités et les graphes (« statescripts ») qui les pilotent. Sert à y lire des réglages (distances, durées, charges…), pas à être chargé par le client.
+
+- **Lecture seule.** Le dossier du jeu n'est jamais modifié, et la sortie ne peut pas y être placée. Rien n'est lancé ni injecté.
+- **Hors ligne.** Rien n'est téléchargé.
+- **Ni code d'archive, ni déchiffrement, ni clé.** C'est la bibliothèque du DataTool du joueur ([OWLib](https://github.com/overtools/OWLib), MIT) qui lit l'installation. Une fiche protégée reste illisible, et `index.tsv` le dit.
+- **La sortie reste chez le joueur** : c'est du contenu du jeu, jamais dans le dépôt.
+
+```powershell
+# Compiler (SDK .NET 10) avec le DataTool installé
+dotnet build tooling/stu-dump -c Release -p:DataToolDir=<dossier de DataTool.dll> -o target/stu-dump
+# Lire (runtime .NET 10) ; le nom du héros est dans la langue du jeu
+dotnet target/stu-dump/stu-dump.dll <dossier de DataTool.dll> "C:\Program Files (x86)\Overwatch" Tracer <sortie>
+```
+
+Essayé avec DataTool 2.26.0.0-1155 et le jeu 2.26.0.1.
+
+## Sortie
+
+Un fichier par fiche, et `index.tsv` qui donne le type de chacune (et le nom des capacités). Dans une fiche, `$type` est le type connu de DataTool, `$id` numérote les objets et `$ref` renvoie à un objet déjà écrit. Un champ sans nom connu garde son code (`m_6A79BD98`). Les nombres de 64 bits sont écrits en texte (`0x…`), les autres fiches par leur identifiant (`0000000000F1.00C`).
+
+L'outil suit les graphes cités par le héros, ses entités et leurs sous-graphes. Il ne suit pas les entités que créent les graphes : elles mèneraient aux autres héros et aux modes de jeu.
+
+Idée de départ : `stu_xml` d'[ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT).
