@@ -15,13 +15,14 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod udp;
 
+use promethee_sim::abilities::{AbilityState, SLOTS};
 use promethee_sim::combat::{Hit, Shot, ShotKind, WeaponState};
 use promethee_sim::{Command, PlayerState};
 
 /// En-tête de chaque datagramme.
 pub const MAGIC: [u8; 3] = *b"PRM";
 /// Version du protocole ; un pair d'une autre version est refusé.
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 /// Port UDP par défaut du serveur.
 pub const DEFAULT_PORT: u16 = 7777;
 /// Taille maximale d'un datagramme, proche d'un MTU Internet prudent.
@@ -98,6 +99,8 @@ pub enum ServerMessage {
         local: PlayerState,
         /// Arme du joueur après cette commande.
         weapon: WeaponState,
+        /// Capacités du joueur après cette commande.
+        abilities: AbilityState,
         /// Derniers tirs, les siens et ceux des autres (au plus
         /// [`MAX_SHOTS`]).
         shots: Vec<Shot>,
@@ -204,6 +207,14 @@ impl Writer {
         self.u8(u8::from(state.grounded));
         self.f32(state.crouch);
     }
+    fn abilities(&mut self, state: &AbilityState) {
+        for slot in &state.slots {
+            self.u8(slot.charges);
+            self.f32(slot.recharge);
+        }
+        self.u8(state.held);
+        self.f32(state.rewind);
+    }
     fn vector(&mut self, value: [f32; 3]) {
         for v in value {
             self.f32(v);
@@ -291,6 +302,16 @@ impl Reader<'_> {
             grounded: self.u8()? != 0,
             crouch: self.f32()?.clamp(0.0, 1.0),
         })
+    }
+    fn abilities(&mut self) -> Result<AbilityState, DecodeError> {
+        let mut state = AbilityState::default();
+        for slot in &mut state.slots {
+            slot.charges = self.u8()?;
+            slot.recharge = self.f32()?;
+        }
+        state.held = self.u8()?;
+        state.rewind = self.f32()?;
+        Ok(state)
     }
     fn vector(&mut self) -> Result<[f32; 3], DecodeError> {
         Ok([self.f32()?, self.f32()?, self.f32()?])
@@ -426,6 +447,7 @@ impl ServerMessage {
                 acknowledged,
                 local,
                 weapon,
+                abilities,
                 shots,
                 entities,
             } => {
@@ -437,6 +459,7 @@ impl ServerMessage {
                 w.f32(weapon.cooldown);
                 w.f32(weapon.reload);
                 w.f32(weapon.rockets);
+                w.abilities(abilities);
                 let shots = &shots[..shots.len().min(MAX_SHOTS)];
                 w.u8(shots.len() as u8);
                 for shot in shots {
@@ -487,6 +510,7 @@ impl ServerMessage {
                     reload: r.f32()?,
                     rockets: r.f32()?,
                 };
+                let abilities = r.abilities()?;
                 let count = usize::from(r.u8()?);
                 if count > MAX_SHOTS {
                     return Err(DecodeError::Malformed("trop de tirs"));
@@ -513,6 +537,7 @@ impl ServerMessage {
                     acknowledged,
                     local,
                     weapon,
+                    abilities,
                     shots,
                     entities,
                 }
@@ -528,14 +553,18 @@ impl ServerMessage {
     }
 }
 
+/// Octets des capacités dans un `Snapshot`.
+const ABILITIES_SIZE: usize = SLOTS * 5 + 1 + 4;
 /// Octets d'un tir dans un `Snapshot`.
 const SHOT_SIZE: usize = 4 + 1 + 4 + 36 + 7;
 
 /// Entités qui tiennent dans un `Snapshot` avec `shots` tirs (les premières
 /// de la liste), pour rester sous [`MAX_DATAGRAM`].
 pub fn fitting(entities: &[EntitySnapshot], shots: usize) -> usize {
-    // En-tête 5, tick 4, acquittement 4, état 37, arme 13, nombres 1 et 2.
-    let mut size = HEADER + 4 + 4 + 37 + 13 + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
+    // En-tête 5, tick 4, acquittement 4, état 37, arme 13, capacités, nombres
+    // 1 et 2.
+    let mut size =
+        HEADER + 4 + 4 + 37 + 13 + ABILITIES_SIZE + 1 + shots.min(MAX_SHOTS) * SHOT_SIZE + 2;
     for (index, entity) in entities.iter().enumerate() {
         size += 4 + 1 + entity.hero.len().min(MAX_HERO) + 21;
         if size > MAX_DATAGRAM {
@@ -548,6 +577,7 @@ pub fn fitting(entities: &[EntitySnapshot], shots: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use promethee_sim::abilities::Slot;
 
     fn command(sequence: u32) -> Command {
         Command {
@@ -585,7 +615,7 @@ mod tests {
             ClientMessage::Bye,
         ] {
             let bytes = message.encode().unwrap();
-            assert_eq!(&bytes[..4], b"PRM\x03");
+            assert_eq!(&bytes[..4], b"PRM\x04");
             assert_eq!(ClientMessage::decode(&bytes), Ok(message));
         }
     }
@@ -619,6 +649,17 @@ mod tests {
                     cooldown: 0.05,
                     reload: 0.0,
                     rockets: 3.5,
+                },
+                abilities: AbilityState {
+                    slots: [
+                        Slot {
+                            charges: 2,
+                            recharge: 1.5,
+                        },
+                        Slot::default(),
+                    ],
+                    held: 16,
+                    rewind: 0.25,
                 },
                 shots: vec![
                     shot(1, None),
@@ -663,7 +704,7 @@ mod tests {
             Err(DecodeError::Version(9))
         );
         assert_eq!(
-            ServerMessage::decode(b"PRM\x03\x63"),
+            ServerMessage::decode(b"PRM\x04\x63"),
             Err(DecodeError::Kind(0x63))
         );
         let mut ping = ClientMessage::Ping { id: 1 }.encode().unwrap();
@@ -720,6 +761,7 @@ mod tests {
                 acknowledged: 0,
                 local: PlayerState::default(),
                 weapon: WeaponState::default(),
+                abilities: AbilityState::default(),
                 shots: vec![shot(1, None); shots],
                 entities: entities[..count].to_vec(),
             };

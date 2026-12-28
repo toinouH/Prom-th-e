@@ -94,6 +94,8 @@ pub struct WeaponState {
 pub struct Fired {
     pub bullet: bool,
     pub rocket: bool,
+    /// Bouton de la capacité déclenchée ([`crate::abilities`]) ; 0 : aucune.
+    pub ability: u8,
 }
 
 impl WeaponState {
@@ -108,7 +110,7 @@ impl WeaponState {
     pub fn step(&mut self, kit: &Kit, buttons: u8, dt: f32) -> Fired {
         let mut fired = Fired {
             bullet: self.advance(&kit.weapon, buttons, dt),
-            rocket: false,
+            ..Fired::default()
         };
         self.rockets = (self.rockets - dt).max(0.0);
         if let Some(rockets) = &kit.rockets

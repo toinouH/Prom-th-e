@@ -6,6 +6,7 @@
 //! promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>
 //! promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>
 //! promethee-import --clips <dossier> [modèle.owmdl]
+//! promethee-import --abilities <dossier de stu-dump>
 //! ```
 //!
 //! Une carte (`.owmap`) est lue avec les modèles qu'elle place : DataTool les
@@ -16,17 +17,18 @@
 //! paquet dans `<dossier resources>/<heroes|maps>/<nom>/`. La seconde écrit
 //! seulement le `.glb`, pour l'inspecter dans un visualiseur. La dernière
 //! décrit les animations `.owanimclip` d'un dossier (durée, os, boucle), et les
-//! os que le modèle connaît.
+//! os que le modèle connaît. `--abilities` montre les capacités reconnues dans
+//! un export de `stu-dump` ; `--logic` les met dans le paquet d'un héros.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use promethee_import::animations::{LEFT_POINT, Table, WEAPON_POINT};
 use promethee_import::recognize::{self, Roles, Subject};
-use promethee_import::{effects, motion, owanimclip, owmap, owmdl, ramp, to_gltf};
+use promethee_import::{abilities, effects, motion, owanimclip, owmap, owmdl, ramp, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
-const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\noption :\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
+const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\n  promethee-import --abilities <dossier de stu-dump>\noptions :\n  --logic <dossier>       export de stu-dump du héros : ses capacités vont dans le paquet\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
 
 /// Table des rôles de couleur (`--roles`, sinon celle livrée).
 static ROLES: std::sync::OnceLock<promethee_import::owmat::ColorRoles> = std::sync::OnceLock::new();
@@ -41,6 +43,9 @@ fn volumes() -> &'static promethee_import::volumes::Volumes {
         std::sync::OnceLock::new();
     VOLUMES.get_or_init(promethee_import::volumes::Volumes::builtin)
 }
+
+/// Export de `stu-dump` du héros (`--logic`).
+static LOGIC: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 enum Output {
     Package {
@@ -77,6 +82,9 @@ fn parse_args() -> Result<(Output, PathBuf), String> {
                     .set(roles)
                     .map_err(|_| "--roles donné deux fois".to_owned())?;
             }
+            "--logic" => LOGIC
+                .set(PathBuf::from(value("--logic")?))
+                .map_err(|_| "--logic donné deux fois".to_owned())?,
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("option inconnue : {other}")),
             other => {
@@ -723,6 +731,20 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         ..
     } = &output
     {
+        match LOGIC.get() {
+            Some(folder) => {
+                let file = abilities::read(folder)?;
+                for line in abilities::report(&file) {
+                    println!("  {line}");
+                }
+                let json = file.to_json().map_err(|e| e.to_string())?;
+                let kind = client_assets::AssetKind::Abilities;
+                extra.push((promethee_kits::FILE.to_owned(), kind, json.into_bytes()));
+            }
+            None => println!(
+                "sans --logic : capacités de Prométhée, pas celles du jeu (voir tooling/stu-dump)"
+            ),
+        }
         let rocket = hero.and_then(|hero| hero.rocket(&input));
         if let Some(hero) = hero {
             let (files, problems) = effects.textures(hero, &input, gear.weapon.as_deref());
@@ -924,6 +946,22 @@ fn main() -> ExitCode {
     {
         return match list_clips(folder, model.first().map(PathBuf::as_path)) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("promethee-import : {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, folder] = args.as_slice()
+        && flag.as_os_str() == "--abilities"
+    {
+        return match abilities::read(folder) {
+            Ok(file) => {
+                for line in abilities::report(&file) {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
             Err(message) => {
                 eprintln!("promethee-import : {message}");
                 ExitCode::FAILURE

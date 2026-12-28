@@ -1,6 +1,6 @@
 # stu-dump
 
-Écrit en JSON la logique d'un héros : sa fiche, ses capacités, ses entités et les graphes (« statescripts ») qui les pilotent. Sert à y lire des réglages (distances, durées, charges…), pas à être chargé par le client.
+Écrit en JSON la logique d'un héros : sa fiche, ses capacités, ses entités et les graphes (« statescripts ») qui les pilotent. `promethee-import --logic <sortie>` y lit les réglages (distances, durées, charges…) ; le client ne charge pas ces fichiers.
 
 - **Lecture seule.** Le dossier du jeu n'est jamais modifié, et la sortie ne peut pas y être placée. Rien n'est lancé ni injecté.
 - **Hors ligne.** Rien n'est téléchargé.

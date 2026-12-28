@@ -6,6 +6,7 @@
 //! joueur a lui-même exportés : il ne contient ni code CASC, ni
 //! déchiffrement, ni clés. Formats décrits dans `FORMATS.md`.
 
+pub mod abilities;
 pub mod animations;
 pub mod effects;
 pub mod motion;

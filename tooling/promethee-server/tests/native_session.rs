@@ -10,6 +10,7 @@ use client_net::game::{Command, GameEvent, ShotKind};
 use client_net::native::{self, NativeConfig};
 use client_net::session::{NetEvent, SessionHandle};
 use promethee_server::{Config, Event, Server};
+use promethee_sim::combat::WeaponState;
 
 fn server() -> Server {
     Server::start(Config {
@@ -135,8 +136,8 @@ fn a_client_shoots_a_bot_down() {
     .expect("serveur");
     let handle = client(&server, "Tireur", "mannequin");
     let start = wait_for(&handle, |e| match e {
-        NetEvent::Game(GameEvent::LocalPlayer { state, weapon, .. }) => {
-            assert_eq!(weapon.unwrap().ammo, 30);
+        NetEvent::Game(GameEvent::LocalPlayer { state, gear, .. }) => {
+            assert_eq!(gear.unwrap().0.ammo, 30);
             Some(*state)
         }
         _ => None,
@@ -242,6 +243,72 @@ fn a_soldier_sprints_and_launches_rockets() {
     });
     assert_eq!(kinds, [ShotKind::Launch, ShotKind::Blast]);
     assert_eq!(hit.damage, 110);
+}
+
+/// Bond et retour en arrière donnent la même chose sur le serveur que dans la
+/// simulation partagée, avec les valeurs d'un paquet de héros.
+#[test]
+fn a_tracer_dashes_and_rewinds_with_the_values_of_her_package() {
+    use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Abilities, step_hero};
+    let heroes = std::env::temp_dir().join(format!("promethee-kits-{}", std::process::id()));
+    let folder = heroes.join("tracer");
+    std::fs::create_dir_all(&folder).unwrap();
+    let json = r#"{ "format": 1, "abilities": [
+        { "name": "Bond", "button": "ability1", "charges": 2, "cooldown": 1.0,
+          "effect": { "type": "dash", "distance": 4.0 } },
+        { "name": "Retour", "button": "ability2", "cooldown": 5.0,
+          "effect": { "type": "rewind", "window": 0.5, "duration": 0.2 } } ] }"#;
+    std::fs::write(folder.join(promethee_kits::FILE), json).unwrap();
+    let (kit, problem) = promethee_kits::load(&folder, "tracer");
+    assert!(problem.is_none());
+    let server = Server::start(Config {
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: 0,
+        heroes: Some(heroes.clone()),
+        ..Config::default()
+    })
+    .expect("serveur");
+    let handle = client(&server, "Tracer", "tracer");
+    let mut state = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::LocalPlayer { state, .. }) => Some(*state),
+        _ => None,
+    });
+    std::fs::remove_dir_all(&heroes).unwrap();
+    let mut weapon = WeaponState::full(&kit.weapon);
+    let mut abilities = Abilities::full(&kit);
+    let start = state;
+    for sequence in 1..=60 {
+        let command = Command {
+            sequence,
+            forward: 127,
+            buttons: match sequence {
+                10 => ABILITY_1,
+                40 => ABILITY_2,
+                _ => 0,
+            },
+            ..Command::default()
+        };
+        handle.commands.send(command).unwrap();
+        // Au rythme du jeu : le serveur ne garde qu'une seconde de commandes.
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        let gear = (&mut weapon, &mut abilities);
+        (state, _) = step_hero(&state, gear, &kit, &command, 0.016, None);
+        if sequence == 20 {
+            assert!(state.position[2] - start.position[2] > 5.5);
+        }
+    }
+    let (server_state, gear) = wait_for(&handle, |e| match e {
+        NetEvent::Game(GameEvent::LocalPlayer {
+            acknowledged: 60,
+            state,
+            gear,
+            ..
+        }) => Some((*state, gear.unwrap())),
+        _ => None,
+    });
+    assert!(server_state.distance(&state) < 1e-3);
+    assert!(gear.1.agrees(&abilities.state));
+    assert_eq!(gear.1.slots[1].charges, 0);
 }
 
 #[test]

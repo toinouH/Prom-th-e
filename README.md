@@ -93,7 +93,7 @@ Au démarrage, le client place le héros choisi (`[preview] hero`, ou `promethee
 
 ## Jouer en réseau : le serveur de Prométhée
 
-[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v3 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il ne lit aucune donnée d'Overwatch : la carte vient de l'export de celui qui héberge (`collision.bin` du paquet de carte).
+[`tooling/promethee-server`](tooling/promethee-server/) est le serveur de Prométhée : une partie qui fait autorité, avec la même simulation que la prédiction du client ([`promethee-sim`](crates/sim/)) et le protocole natif v4 ([`promethee-proto`](crates/proto/), UDP, port 7777). Il n'est livré avec aucune donnée d'Overwatch : la carte (`collision.bin`) et les capacités des héros (`abilities.json`) viennent de l'export de celui qui héberge, et les joueurs doivent avoir les mêmes.
 
 ```sh
 promethee-server --map practice-range            # collision lue dans resources/maps/practice-range/
@@ -112,7 +112,17 @@ La carte graphique déforme le maillage ([`pose.slang`](crates/client-shaders/sh
 
 ### Tir et robots d'entraînement
 
-Le client et le serveur partagent le même code de tir ([`combat.rs`](crates/sim/src/combat.rs)) : une arme générique, le fusil d'entraînement, dont les valeurs sont les nôtres. Le joueur voit partir sa balle tout de suite ; le serveur la rejoue contre les cibles telles que le joueur les voyait à ce moment (16 pas en arrière au plus) et lui seul décide des touches. Les cibles sont des robots ([`arena.rs`](crates/sim/src/arena.rs)) qui tombent puis réapparaissent : `--bots` côté serveur (6 par défaut) et `[preview] bots` pour jouer hors ligne. Les capacités de chaque héros sont des valeurs dans [`heroes.rs`](crates/sim/src/heroes.rs), elles aussi les nôtres. **Soldat 76** (`--hero soldier-76`), en version de base : son fusil, la course (Maj, vers l'avant, sans tirer) et les roquettes (clic droit), qui explosent au premier obstacle et blessent autour, sauf ceux qu'un mur abrite. Les autres héros ont le fusil d'entraînement. Face à un serveur ORPHEUS, le joueur n'a pas d'arme. Les captures (`--captures`) se font sans robots ni interface, à la troisième personne, pour rester comparables.
+Le client et le serveur partagent le même code de tir ([`combat.rs`](crates/sim/src/combat.rs)) : une arme générique, le fusil d'entraînement, dont les valeurs sont les nôtres. Le joueur voit partir sa balle tout de suite ; le serveur la rejoue contre les cibles telles que le joueur les voyait à ce moment (16 pas en arrière au plus) et lui seul décide des touches. Les cibles sont des robots ([`arena.rs`](crates/sim/src/arena.rs)) qui tombent puis réapparaissent : `--bots` côté serveur (6 par défaut) et `[preview] bots` pour jouer hors ligne. Les capacités de chaque héros sont des valeurs dans [`heroes.rs`](crates/sim/src/heroes.rs), elles aussi les nôtres, que remplacent celles du jeu du joueur s'il les a extraites (voir plus bas). **Soldat 76** (`--hero soldier-76`), en version de base : son fusil, la course (Maj, vers l'avant, sans tirer) et les roquettes (clic droit), qui explosent au premier obstacle et blessent autour, sauf ceux qu'un mur abrite. **Tracer** (`--hero tracer`) : ses deux pistolets, un bond (Maj, trois charges) et un retour en arrière (E). Les autres héros ont le fusil d'entraînement. Face à un serveur ORPHEUS, le joueur n'a pas d'arme. Les captures (`--captures`) se font sans robots ni interface, à la troisième personne, pour rester comparables.
+
+### Capacités extraites du jeu
+
+Une capacité est une brique écrite en Rust ([`abilities.rs`](crates/sim/src/abilities.rs)) et des réglages. Les réglages viennent du jeu du joueur :
+
+1. [`tooling/stu-dump`](tooling/stu-dump/) écrit en JSON les fiches et les graphes du héros ;
+2. `promethee-import --kind hero … --logic <dossier de stu-dump>` reconnaît chaque capacité (son graphe dit ce qu'elle fait, sa fiche donne les valeurs avec leur unité, voir [`data/abilities.toml`](tooling/promethee-import/data/abilities.toml)) et écrit `abilities.json` dans le paquet ; `promethee-import --abilities <dossier>` montre seulement ce qui est reconnu ;
+3. le client et `promethee-server` lisent ce fichier ([`promethee-kits`](crates/kits/)).
+
+Ce que l'importeur ne reconnaît pas est signalé et n'est pas deviné. Sans ce fichier, le jeu garde ses propres valeurs. L'état d'un joueur (position, arme, charges, chemin récent) est une simple valeur copiable et le temps se compte en pas : rejouer les mêmes commandes redonne exactement la même partie, ce dont se servent la prédiction et, plus tard, un mode replay.
 
 ## Rejoindre un serveur ORPHEUS
 

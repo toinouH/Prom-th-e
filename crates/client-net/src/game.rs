@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+pub use promethee_sim::abilities::AbilityState;
 pub use promethee_sim::combat::{Hit, Shot, ShotKind, WeaponState};
 pub use promethee_sim::{Command, PlayerState};
 
@@ -71,8 +72,8 @@ pub enum GameEvent {
         id: EntityId,
         acknowledged: u32,
         state: PlayerState,
-        /// Son arme, si le serveur en gère une.
-        weapon: Option<WeaponState>,
+        /// Son arme et ses capacités, si le serveur en gère.
+        gear: Option<(WeaponState, AbilityState)>,
     },
     /// Points de vie d'une entité qui peut être touchée ; 0 : à terre.
     EntityHealth { id: EntityId, health: u16, max: u16 },

@@ -18,6 +18,7 @@ use client_game::{GameWorld, LocalPlayer, Prediction};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
 use promethee_sim::PlayerState;
+use promethee_sim::abilities::Effect;
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{aim, trace};
@@ -589,7 +590,7 @@ pub fn status(player: &LocalPlayer) -> Status {
     let Some(weapon) = player.weapon else {
         return Status::FULL;
     };
-    let kit = player.kit;
+    let kit = &player.kit;
     let ability = kit.rockets.as_ref().map_or(1.0, |rockets| {
         1.0 - weapon.rockets / rockets.cooldown.max(f32::EPSILON)
     });
@@ -923,14 +924,18 @@ struct StatusText;
 
 /// Case d'une capacité, en bas de l'écran.
 #[derive(Component, Clone, Copy, PartialEq)]
-enum Ability {
-    Sprint,
-    Rockets,
+enum Cell {
+    /// Maj : course ou première capacité.
+    First,
+    /// E.
+    Second,
+    /// Clic droit.
+    Secondary,
 }
 
 /// Ce que la case dit de la capacité.
 #[derive(Component)]
-struct AbilityText(Ability);
+struct CellText(Cell);
 
 /// Trait de la confirmation de touche.
 #[derive(Component)]
@@ -1031,7 +1036,11 @@ fn spawn_hud(mut commands: Commands, fonts: Res<Fonts>) {
                 ..default()
             })
             .with_children(|row| {
-                for (ability, key) in [(Ability::Sprint, "Maj"), (Ability::Rockets, "Clic droit")] {
+                for (ability, key) in [
+                    (Cell::First, "Maj"),
+                    (Cell::Second, "E"),
+                    (Cell::Secondary, "Clic droit"),
+                ] {
                     row.spawn((
                         ability,
                         Node {
@@ -1044,7 +1053,7 @@ fn spawn_hud(mut commands: Commands, fonts: Res<Fonts>) {
                         BackgroundColor(READY),
                     ))
                     .with_children(|cell| {
-                        cell.spawn((AbilityText(ability), text(20.0, true)));
+                        cell.spawn((CellText(ability), text(20.0, true)));
                         let mut key_text = text(14.0, false);
                         key_text.0 = Text::new(key);
                         cell.spawn(key_text);
@@ -1084,7 +1093,7 @@ fn show_ammo(
     mut ammo: Query<(&mut Text, &mut TextColor), With<AmmoText>>,
     mut status: Query<&mut Text, (With<StatusText>, Without<AmmoText>)>,
 ) {
-    let (weapon, kit) = (game.local.weapon, game.local.kit);
+    let (weapon, kit) = (game.local.weapon, &game.local.kit);
     for mut visibility in &mut hud {
         visibility.set_if_neq(if weapon.is_some() {
             Visibility::Inherited
@@ -1113,33 +1122,64 @@ fn show_ammo(
     }
 }
 
+/// Nom et fond d'une case ; `None` : le héros n'a rien sur cette touche.
+fn cell(player: &LocalPlayer, cell: Cell) -> Option<(String, Color)> {
+    let kit = &player.kit;
+    let waiting = |wait: f32| format!("{} s", wait.ceil());
+    let index = match cell {
+        Cell::First if kit.sprint.is_some() => {
+            let shown = if player.sprinting { ACTIVE } else { READY };
+            return Some(("Course".to_owned(), shown));
+        }
+        Cell::First => 0,
+        Cell::Second => 1,
+        Cell::Secondary => {
+            let rockets = kit.rockets.as_ref()?;
+            let wait = player.weapon.map_or(0.0, |weapon| weapon.rockets);
+            return Some(if wait > 0.0 {
+                (waiting(wait), WAITING)
+            } else {
+                (rockets.name.to_string(), READY)
+            });
+        }
+    };
+    let ability = kit.abilities[index].as_ref()?;
+    let slot = player.abilities.state.slots[index];
+    if matches!(ability.effect, Effect::Rewind { .. }) && player.abilities.rewinding() {
+        return Some((ability.name.to_string(), ACTIVE));
+    }
+    Some(if slot.charges == 0 {
+        (waiting(slot.recharge), WAITING)
+    } else if ability.charges > 1 {
+        (format!("{} × {}", ability.name, slot.charges), READY)
+    } else {
+        (ability.name.to_string(), READY)
+    })
+}
+
 fn show_abilities(
     game: Res<Game>,
-    mut cells: Query<(&Ability, &mut Node, &mut BackgroundColor)>,
-    mut texts: Query<(&AbilityText, &mut Text)>,
+    mut cells: Query<(&Cell, &mut Node, &mut BackgroundColor)>,
+    mut texts: Query<(&CellText, &mut Text)>,
 ) {
-    let player = &game.local;
-    let wait = player.weapon.map_or(0.0, |weapon| weapon.rockets);
-    for (ability, mut node, mut color) in &mut cells {
-        let (known, shown) = match ability {
-            Ability::Sprint if player.sprinting => (true, ACTIVE),
-            Ability::Sprint => (player.kit.sprint.is_some(), READY),
-            Ability::Rockets if wait > 0.0 => (true, WAITING),
-            Ability::Rockets => (player.kit.rockets.is_some(), READY),
+    for (which, mut node, mut color) in &mut cells {
+        let shown = cell(&game.local, *which);
+        let display = if shown.is_some() {
+            Display::Flex
+        } else {
+            Display::None
         };
-        let display = if known { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
-        color.set_if_neq(BackgroundColor(shown));
+        if let Some((_, shown)) = shown {
+            color.set_if_neq(BackgroundColor(shown));
+        }
     }
-    for (AbilityText(ability), mut text) in &mut texts {
-        let shown = match (ability, player.kit.rockets) {
-            (Ability::Sprint, _) => "Course".to_owned(),
-            (Ability::Rockets, Some(_)) if wait > 0.0 => format!("{} s", wait.ceil()),
-            (Ability::Rockets, rockets) => rockets.map_or("", |r| r.name).to_owned(),
-        };
-        text.set_if_neq(Text(shown));
+    for (CellText(which), mut text) in &mut texts {
+        if let Some((shown, _)) = cell(&game.local, *which) {
+            text.set_if_neq(Text(shown));
+        }
     }
 }
 
@@ -1251,7 +1291,7 @@ mod tests {
         let mut offline = Offline::new(3);
         let mut game = GameWorld::default();
         let mut combat = Combat::default();
-        game.local.weapon = Some(offline.enter(game.local.kit, None, [0.0; 3]));
+        game.local.weapon = Some(offline.enter(&game.local.kit, None, [0.0; 3]));
         let dt = 0.016;
         let mut events = Vec::new();
         for step in 0..150 {
@@ -1273,7 +1313,7 @@ mod tests {
             if done.fired.bullet {
                 combat.fired(&state, &game, now);
             }
-            offline.step((game.local.kit, &state, &done), dt, None, &mut events);
+            offline.step((&game.local.kit, &state, &done), dt, None, &mut events);
             if combat.downed > 0 {
                 break;
             }
@@ -1291,8 +1331,8 @@ mod tests {
     fn an_offline_rocket_flies_then_explodes() {
         let mut offline = Offline::new(1);
         let mut game = GameWorld::default();
-        game.local.kit = &SOLDIER_76;
-        game.local.weapon = Some(offline.enter(game.local.kit, None, [0.0; 3]));
+        game.local.kit = Arc::new(SOLDIER_76);
+        game.local.weapon = Some(offline.enter(&game.local.kit, None, [0.0; 3]));
         let mut combat = Combat::default();
         let (dt, mut events, mut seen) = (0.016, Vec::new(), 0);
         for step in 0..60 {
@@ -1314,7 +1354,7 @@ mod tests {
                 let rockets = game.local.kit.rockets.as_ref().unwrap();
                 combat.launched(&state, rockets, &game, now);
             }
-            offline.step((game.local.kit, &state, &done), dt, None, &mut events);
+            offline.step((&game.local.kit, &state, &done), dt, None, &mut events);
         }
         assert!((5..20).contains(&seen), "{seen} pas de vol");
         assert!(combat.rockets.is_empty() && combat.confirmed.is_some());

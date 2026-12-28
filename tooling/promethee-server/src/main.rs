@@ -22,7 +22,9 @@ Usage : promethee-server [options]
   --max-players <n>        joueurs au plus (défaut 16)
   --bots <n>               robots d'entraînement (défaut 6, au plus 64)
 
-Aucune donnée d'Overwatch n'est lue : la carte vient de l'export de celui qui héberge.";
+Aucune donnée d'Overwatch n'est livrée : la carte et les capacités des héros
+(resources/heroes/<nom>/abilities.json) viennent de l'export de celui qui héberge.
+Les joueurs doivent avoir les mêmes.";
 
 fn parse() -> Result<Option<Config>, String> {
     let mut config = Config {
@@ -71,15 +73,16 @@ fn parse() -> Result<Option<Config>, String> {
             other => return Err(format!("option inconnue : {other}")),
         }
     }
+    let base = resources.unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("resources")))
+            .unwrap_or_else(|| "resources".into())
+    });
+    config.heroes = Some(base.join("heroes"));
     let path = match collision {
         Some(path) => Some(std::path::PathBuf::from(path)),
         None if !config.map.is_empty() => {
-            let base = resources.unwrap_or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|exe| exe.parent().map(|dir| dir.join("resources")))
-                    .unwrap_or_else(|| "resources".into())
-            });
             let path = base.join("maps").join(&config.map).join("collision.bin");
             path.is_file().then_some(path)
         }
@@ -140,6 +143,7 @@ fn main() -> ExitCode {
                 name,
                 hero,
             } => println!("joueur {id} « {name} » ({address}) entre avec {hero}"),
+            Event::Problem(problem) => println!("{problem}"),
             Event::Refused { address, reason } => println!("{address} refusé : {reason}"),
             Event::Left { id, name, reason } => println!("joueur {id} « {name} » parti : {reason}"),
         }

@@ -81,7 +81,7 @@ impl Bot {
 }
 
 /// Une roquette en vol.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Rocket {
     shooter: u32,
     kind: Rockets,
@@ -190,7 +190,7 @@ impl Arena {
         let (origin, direction) = aim(state);
         self.rockets.push(Rocket {
             shooter,
-            kind: *kind,
+            kind: kind.clone(),
             position: origin,
             direction,
             left: kind.range,

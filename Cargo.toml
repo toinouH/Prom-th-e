@@ -7,6 +7,7 @@ members = [
     "crates/client-render",
     "crates/client-shaders",
     "crates/game",
+    "crates/kits",
     "crates/proto",
     "crates/sim",
     "tooling/orpheus-bouchon",
@@ -20,6 +21,7 @@ default-members = [
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
+    "crates/kits",
     "crates/proto",
     "crates/sim",
     "tooling/orpheus-bouchon",
@@ -71,6 +73,7 @@ half = "2.7"
 client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }
 client-game = { path = "crates/game" }
+promethee-kits = { path = "crates/kits" }
 promethee-sim = { path = "crates/sim" }
 promethee-proto = { path = "crates/proto" }
 client-render = { path = "crates/client-render" }

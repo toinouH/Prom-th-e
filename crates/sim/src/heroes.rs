@@ -2,16 +2,21 @@
 //! Ce que chaque héros sait faire : son arme, sa course, ses roquettes.
 //!
 //! Un héros est un jeu de valeurs ([`Kit`]), partagé par le client et le
-//! serveur comme le reste de la simulation. Les valeurs sont celles de
-//! Prométhée : aucune n'est tirée des fichiers d'Overwatch.
+//! serveur comme le reste de la simulation. Les valeurs écrites ici sont
+//! celles de Prométhée : aucune n'est tirée des fichiers d'Overwatch. Celles
+//! que le joueur a extraites de son jeu les remplacent au chargement
+//! (`abilities.json` du paquet du héros, crate `promethee-kits`).
 
+use std::borrow::Cow;
+
+use crate::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
 use crate::combat::{FIRE, ROCKETS, TRAINING_RIFLE, Weapon};
 use crate::{CROUCH, Command, MOVE_SPEED, SPRINT};
 
 /// Roquettes : un projectile qui vole droit et explose au premier obstacle.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rockets {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// Dégâts à la cible touchée de plein fouet.
     pub direct: f32,
     /// Dégâts de l'explosion, à son centre et à son bord.
@@ -26,7 +31,7 @@ pub struct Rockets {
     pub cooldown: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Kit {
     pub weapon: Weapon,
     /// Vitesse au sol, en m/s.
@@ -34,6 +39,7 @@ pub struct Kit {
     /// Facteur de vitesse en course ; `None` : ne court pas.
     pub sprint: Option<f32>,
     pub rockets: Option<Rockets>,
+    pub abilities: [Option<Ability>; SLOTS],
 }
 
 /// Héros sans particularité : l'arme d'entraînement.
@@ -42,6 +48,7 @@ pub const TRAINING: Kit = Kit {
     pace: MOVE_SPEED,
     sprint: None,
     rockets: None,
+    abilities: [None, None],
 };
 
 /// Soldat 76, version de base.
@@ -61,7 +68,7 @@ pub const SOLDIER_76: Kit = Kit {
     pace: MOVE_SPEED,
     sprint: Some(1.5),
     rockets: Some(Rockets {
-        name: "Roquettes",
+        name: Cow::Borrowed("Roquettes"),
         direct: 110.0,
         blast: [75.0, 25.0],
         radius: 3.0,
@@ -69,9 +76,11 @@ pub const SOLDIER_76: Kit = Kit {
         range: 90.0,
         cooldown: 7.0,
     }),
+    abilities: [None, None],
 };
 
-/// Tracer, version de base : deux pistolets, sans ses capacités.
+/// Tracer, version de base : deux pistolets, un bond et un retour en
+/// arrière.
 pub const TRACER: Kit = Kit {
     weapon: Weapon {
         name: "Pistolets à impulsions",
@@ -88,6 +97,25 @@ pub const TRACER: Kit = Kit {
     pace: 6.0,
     sprint: None,
     rockets: None,
+    abilities: [
+        Some(Ability {
+            name: Cow::Borrowed("Bond"),
+            button: ABILITY_1,
+            charges: 3,
+            cooldown: 3.0,
+            effect: Effect::Dash { distance: 7.0 },
+        }),
+        Some(Ability {
+            name: Cow::Borrowed("Retour"),
+            button: ABILITY_2,
+            charges: 1,
+            cooldown: 12.0,
+            effect: Effect::Rewind {
+                window: 3.0,
+                duration: 1.0,
+            },
+        }),
+    ],
 };
 
 /// Kit du héros `name` (nom de paquet) ; inconnu : [`TRAINING`].

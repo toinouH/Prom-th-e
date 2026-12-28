@@ -32,6 +32,7 @@ bevy = { workspace = true, features = [
 client-assets = { workspace = true }
 client-game = { workspace = true }
 client-net = { workspace = true }
+promethee-kits = { workspace = true }
 promethee-sim = { workspace = true }
 client-render = { workspace = true }
 serde = { workspace = true }

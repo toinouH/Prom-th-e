@@ -82,6 +82,8 @@ pub enum AssetKind {
     AudioEvents,
     /// Référence à un graphe statescript.
     StateScript,
+    /// Réglages des capacités d'un héros (`abilities.json`).
+    Abilities,
 }
 
 /// Un fichier du paquet.

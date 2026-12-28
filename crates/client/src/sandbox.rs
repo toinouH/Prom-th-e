@@ -19,6 +19,7 @@ use client_game::{Flight, PlayerInput, shown_crouch, shown_position};
 use client_net::game::{Command, PlayerState};
 use client_render::ModelCamera;
 use promethee_sim::MAX_PITCH;
+use promethee_sim::abilities::Abilities;
 use promethee_sim::collision::flags;
 use promethee_sim::combat::eye_height;
 
@@ -203,7 +204,8 @@ fn enter_world(
         let (mesh, spawn) = world.as_ref().map_or((None, [0.0; 3]), |world| {
             (Some(world.mesh.as_ref()), world.spawn)
         });
-        player.weapon = Some(offline.enter(player.kit, mesh, spawn));
+        player.weapon = Some(offline.enter(&player.kit, mesh, spawn));
+        player.abilities = Abilities::full(&player.kit);
     }
     let Some(world) = world else {
         return;
@@ -306,9 +308,10 @@ fn read_input(
     input.forward = axis(KeyCode::KeyW, KeyCode::KeyS);
     input.right = axis(KeyCode::KeyD, KeyCode::KeyA);
     input.jump = keys.pressed(KeyCode::Space);
-    // Maj : courir, ou descendre en vol.
+    // Maj : première capacité, ou descendre en vol.
     input.descend = keys.pressed(KeyCode::ShiftLeft);
-    input.sprint = input.descend;
+    input.ability_1 = input.descend;
+    input.ability_2 = keys.pressed(KeyCode::KeyE);
     input.crouch = keys.pressed(KeyCode::ControlLeft);
     // Double appui sur Espace en moins de 0,3 s : bascule le vol (lu puis
     // remis à zéro par la prédiction).
@@ -352,13 +355,13 @@ fn predict(
     if done.fired.bullet {
         combat.fired(&state, &game, now);
     }
-    let kit = game.local.kit;
+    let kit = game.local.kit.clone();
     if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
         combat.launched(&state, rockets, &game, now);
     }
     if let Some(mut offline) = offline {
         let world = game.local.world.as_deref();
-        offline.step((kit, &state, &done), dt, world, &mut inbox.0);
+        offline.step((&kit, &state, &done), dt, world, &mut inbox.0);
     }
     outbox.0.push(done.command);
 }

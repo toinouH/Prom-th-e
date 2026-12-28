@@ -120,6 +120,7 @@ fn main() {
     };
     let hero = options.hero.as_deref().unwrap_or(&config.preview.hero);
     let shown = load_hero(&library, hero, &mut notes);
+    let kit = hero_kit(&library, hero, &mut notes);
     let map = options
         .map
         .as_deref()
@@ -230,7 +231,7 @@ fn main() {
             app.insert_resource(viewer::PreviewHero(hero));
         }
         app.add_plugins(sandbox::SandboxPlugin);
-        app.world_mut().resource_mut::<sim::Game>().local.kit = promethee_sim::heroes::kit(hero);
+        app.world_mut().resource_mut::<sim::Game>().local.kit = kit;
         if measuring {
             // Images comparables d'une version à l'autre : ni robots, ni
             // interface, et la caméra derrière le héros.
@@ -660,6 +661,25 @@ fn load_map(
 
 /// Charge le modèle du héros `name` (vide : aucun). Un héros absent ou
 /// illisible est signalé ; le jeu affiche alors le robot de secours.
+/// Ce que sait faire le héros : les capacités extraites que contient son
+/// paquet, sinon les valeurs de Prométhée.
+fn hero_kit(
+    library: &Library,
+    name: &str,
+    notes: &mut Vec<String>,
+) -> std::sync::Arc<promethee_sim::heroes::Kit> {
+    let package = library.of(Category::Hero).find(|p| p.name == name);
+    let folder = package.map(|p| p.dir.clone()).unwrap_or_default();
+    let (kit, problem) = promethee_kits::load(&folder, name);
+    if let Some(problem) = problem {
+        notes.push(format!(
+            "héros « {name} », {} : {problem}",
+            promethee_kits::FILE
+        ));
+    }
+    kit
+}
+
 fn load_hero(library: &Library, name: &str, notes: &mut Vec<String>) -> Option<sim::HeroModel> {
     if name.is_empty() {
         return None;

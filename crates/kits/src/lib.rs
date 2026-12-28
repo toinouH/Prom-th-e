@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: MIT
+//! `abilities.json` : les capacités d'un héros, telles que l'importeur les a
+//! reconnues dans le jeu du joueur.
+//!
+//! Le fichier ne contient que des réglages (distances, durées, charges…) : ce
+//! que fait chaque capacité est une brique de `promethee-sim`. Il remplace les
+//! valeurs de Prométhée du même héros, champ par champ ; une capacité que
+//! l'importeur n'a pas su traduire est listée dans `ignored`, jamais devinée.
+//!
+//! Le client et le serveur doivent lire les mêmes valeurs : sinon le serveur,
+//! qui fait autorité, corrige la prédiction du client.
+
+use std::borrow::Cow;
+use std::path::Path;
+use std::sync::Arc;
+
+use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
+use promethee_sim::heroes::{self, Kit, Rockets};
+use serde::{Deserialize, Serialize};
+
+/// Nom du fichier dans le paquet d'un héros.
+pub const FILE: &str = "abilities.json";
+/// Version du format.
+pub const FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AbilityFile {
+    pub format: u32,
+    pub abilities: Vec<AbilityEntry>,
+    /// Capacités vues mais pas traduites, et pourquoi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<Ignored>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ignored {
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AbilityEntry {
+    pub name: String,
+    pub button: Button,
+    #[serde(default = "one")]
+    pub charges: u8,
+    /// Secondes pour regagner une charge.
+    pub cooldown: f32,
+    pub effect: EffectEntry,
+}
+
+fn one() -> u8 {
+    1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Button {
+    /// Maj.
+    Ability1,
+    /// E.
+    Ability2,
+    /// Clic droit.
+    SecondaryFire,
+}
+
+/// Une brique et ses réglages : mètres, secondes, points de dégâts.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EffectEntry {
+    Dash {
+        distance: f32,
+    },
+    Rewind {
+        window: f32,
+        duration: f32,
+    },
+    /// Course : part de vitesse en plus (0,5 : moitié plus vite).
+    Sprint {
+        bonus: f32,
+    },
+    /// Projectile explosif. La cible touchée de plein fouet prend l'impact et
+    /// l'explosion.
+    Projectile {
+        speed: f32,
+        radius: f32,
+        impact: f32,
+        blast: f32,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KitError {
+    #[error("lecture : {0}")]
+    Read(#[from] std::io::Error),
+    #[error("JSON : {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("format {0}, {FORMAT} attendu : réimportez le héros")]
+    Format(u32),
+    #[error("{ability} : {what} = {value}, entre {low} et {high} attendu")]
+    Range {
+        ability: String,
+        what: &'static str,
+        value: f32,
+        low: f32,
+        high: f32,
+    },
+    #[error("{0} : ce bouton ne convient pas à cet effet, ou sert deux fois")]
+    Button(String),
+}
+
+impl AbilityFile {
+    pub fn from_json(text: &str) -> Result<Self, KitError> {
+        let file: Self = serde_json::from_str(text)?;
+        if file.format != FORMAT {
+            return Err(KitError::Format(file.format));
+        }
+        Ok(file)
+    }
+
+    pub fn to_json(&self) -> Result<String, KitError> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    /// `base`, avec les capacités de ce fichier à la place des siennes.
+    pub fn apply(&self, base: &Kit) -> Result<Kit, KitError> {
+        let mut kit = Kit {
+            abilities: [const { None }; SLOTS],
+            ..base.clone()
+        };
+        let mut buttons = Vec::new();
+        for entry in &self.abilities {
+            entry.check()?;
+            let button = entry.button;
+            let wrong = || KitError::Button(entry.name.clone());
+            if buttons.contains(&button) {
+                return Err(wrong());
+            }
+            buttons.push(button);
+            let effect = match entry.effect {
+                EffectEntry::Dash { distance } => Effect::Dash { distance },
+                EffectEntry::Rewind { window, duration } => Effect::Rewind { window, duration },
+                EffectEntry::Sprint { bonus } if button == Button::Ability1 => {
+                    kit.sprint = Some(1.0 + bonus);
+                    continue;
+                }
+                EffectEntry::Projectile {
+                    speed,
+                    radius,
+                    impact,
+                    blast,
+                } if button == Button::SecondaryFire => {
+                    // Ce que l'extraction ne dit pas reste celui de Prométhée.
+                    let known = base.rockets.as_ref();
+                    let edge = known.map_or(1.0 / 3.0, |r| r.blast[1] / r.blast[0]);
+                    kit.rockets = Some(Rockets {
+                        name: Cow::Owned(entry.name.clone()),
+                        direct: impact + blast,
+                        blast: [blast, blast * edge],
+                        radius,
+                        speed,
+                        range: known.map_or(90.0, |r| r.range),
+                        cooldown: entry.cooldown,
+                    });
+                    continue;
+                }
+                _ => return Err(wrong()),
+            };
+            let (slot, button) = match button {
+                Button::Ability1 => (0, ABILITY_1),
+                Button::Ability2 => (1, ABILITY_2),
+                Button::SecondaryFire => return Err(wrong()),
+            };
+            kit.abilities[slot] = Some(Ability {
+                name: Cow::Owned(entry.name.clone()),
+                button,
+                charges: entry.charges,
+                cooldown: entry.cooldown,
+                effect,
+            });
+        }
+        Ok(kit)
+    }
+}
+
+impl AbilityEntry {
+    fn check(&self) -> Result<(), KitError> {
+        let within = |what, value: f32, low, high| {
+            // Un NaN n'est dans aucun intervalle.
+            if (low..=high).contains(&value) {
+                return Ok(());
+            }
+            Err(KitError::Range {
+                ability: self.name.clone(),
+                what,
+                value,
+                low,
+                high,
+            })
+        };
+        within("charges", f32::from(self.charges), 1.0, 10.0)?;
+        within("recharge", self.cooldown, 0.0, 300.0)?;
+        match self.effect {
+            EffectEntry::Dash { distance } => within("distance", distance, 0.1, 50.0),
+            EffectEntry::Rewind { window, duration } => {
+                within("durée remontée", window, 0.1, 30.0)?;
+                within("durée", duration, 0.01, 10.0)
+            }
+            EffectEntry::Sprint { bonus } => within("vitesse en plus", bonus, 0.0, 5.0),
+            EffectEntry::Projectile {
+                speed,
+                radius,
+                impact,
+                blast,
+            } => {
+                within("vitesse", speed, 1.0, 500.0)?;
+                within("rayon", radius, 0.1, 50.0)?;
+                within("impact", impact, 0.0, 2000.0)?;
+                within("explosion", blast, 0.0, 2000.0)
+            }
+        }
+    }
+}
+
+/// Kit du héros `name`, avec les capacités extraites que contient `folder`
+/// (son paquet). Fichier absent : les valeurs de Prométhée. Illisible : aussi,
+/// avec l'erreur à montrer.
+pub fn load(folder: &Path, name: &str) -> (Arc<Kit>, Option<KitError>) {
+    let base = heroes::kit(name);
+    let read = match std::fs::read_to_string(folder.join(FILE)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (Arc::new(base.clone()), None);
+        }
+        read => read.map_err(KitError::from),
+    };
+    let kit = read
+        .and_then(|text| AbilityFile::from_json(&text))
+        .and_then(|file| file.apply(base));
+    match kit {
+        Ok(kit) => (Arc::new(kit), None),
+        Err(error) => (Arc::new(base.clone()), Some(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TRACER: &str = r#"{
+        "format": 1,
+        "abilities": [
+            { "name": "Saut", "button": "ability1", "charges": 2, "cooldown": 4.0,
+              "effect": { "type": "dash", "distance": 5.0 } },
+            { "name": "Repli", "button": "ability2", "cooldown": 9.0,
+              "effect": { "type": "rewind", "window": 2.0, "duration": 0.5 } }
+        ],
+        "ignored": [{ "name": "Bombe", "reason": "capacité ultime" }]
+    }"#;
+
+    #[test]
+    fn extracted_values_replace_ours() {
+        let file = AbilityFile::from_json(TRACER).unwrap();
+        assert_eq!(
+            AbilityFile::from_json(&file.to_json().unwrap()).unwrap(),
+            file
+        );
+        let base = heroes::kit("tracer");
+        let kit = file.apply(base).unwrap();
+        assert_eq!(kit.weapon, base.weapon);
+        let [Some(dash), Some(rewind)] = &kit.abilities else {
+            panic!("{:?}", kit.abilities);
+        };
+        assert_eq!((dash.charges, dash.button), (2, ABILITY_1));
+        assert_eq!(dash.effect, Effect::Dash { distance: 5.0 });
+        assert_eq!((rewind.charges, rewind.cooldown), (1, 9.0));
+    }
+
+    #[test]
+    fn a_soldier_keeps_his_places() {
+        let json = r#"{ "format": 1, "abilities": [
+            { "name": "Course", "button": "ability1", "cooldown": 0.3,
+              "effect": { "type": "sprint", "bonus": 0.4 } },
+            { "name": "Salve", "button": "secondary_fire", "cooldown": 6.0,
+              "effect": { "type": "projectile", "speed": 30.0, "radius": 2.0,
+                          "impact": 10.0, "blast": 60.0 } } ] }"#;
+        let base = heroes::kit("soldier-76");
+        let kit = AbilityFile::from_json(json).unwrap().apply(base).unwrap();
+        assert_eq!(kit.sprint, Some(1.4));
+        let rockets = kit.rockets.unwrap();
+        assert_eq!((rockets.direct, rockets.blast[0]), (70.0, 60.0));
+        assert_eq!(rockets.range, base.rockets.as_ref().unwrap().range);
+        assert_eq!(kit.abilities, [None, None]);
+    }
+
+    #[test]
+    fn absurd_values_are_refused() {
+        let base = heroes::kit("tracer");
+        for (from, to) in [
+            ("5.0 }", "-5.0 }"),
+            ("5.0 }", "1e30 }"),
+            ("\"charges\": 2", "\"charges\": 0"),
+            ("\"window\": 2.0", "\"window\": 1e9"),
+            ("ability2", "ability1"),
+            ("ability2", "secondary_fire"),
+        ] {
+            assert!(TRACER.contains(from));
+            let file = AbilityFile::from_json(&TRACER.replacen(from, to, 1)).unwrap();
+            assert!(file.apply(base).is_err(), "{from} → {to}");
+        }
+        assert!(AbilityFile::from_json(&TRACER.replace("dash", "fly")).is_err());
+        assert!(matches!(
+            AbilityFile::from_json(&TRACER.replace("\"format\": 1", "\"format\": 2")),
+            Err(KitError::Format(2))
+        ));
+    }
+
+    #[test]
+    fn a_missing_file_leaves_our_values() {
+        let nowhere = Path::new("dossier-qui-n-existe-pas");
+        let (kit, error) = load(nowhere, "tracer");
+        assert!(error.is_none());
+        assert_eq!(*kit, *heroes::kit("tracer"));
+    }
+}

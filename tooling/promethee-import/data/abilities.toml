@@ -1,0 +1,34 @@
+# Ce qui permet de reconnaître les capacités dans un export de stu-dump.
+#
+# Une capacité a une fiche (« loadout », .09E : nom, touche, temps de recharge
+# et valeurs affichées avec leur unité) et un graphe (.01B) qui la cite. Le
+# graphe dit ce qu'elle fait : certains nœuds n'existent que pour un effet. La
+# fiche donne les chiffres. Aucun chiffre du jeu n'est écrit ici.
+
+# Touches des fiches (.096).
+[buttons]
+"000000000078" = "ability1"
+"000000000079" = "ability2"
+"000000000066" = "secondary_fire"
+
+# Nœud qui trahit un effet, du plus sûr au moins sûr. DataTool ne connaît pas
+# le nom de ces deux-là : leurs réglages (une distance ; une durée remontée et
+# une durée de retour) disent ce qu'ils font.
+[[effect]]
+node = "STU_A807207A"
+effect = "dash"
+
+[[effect]]
+node = "STU_41B3FC2B"
+effect = "rewind"
+
+# Une salve : un projectile, si la fiche affiche une vitesse.
+[[effect]]
+node = "STUStatescriptStateWeaponVolley"
+effect = "projectile"
+
+# Corrections : fiches dont le graphe n'a aucun nœud qui les distingue.
+[[loadout]]
+# Course de Soldat 76 : seulement une vitesse en plus.
+id = "00000000008F"
+effect = "sprint"

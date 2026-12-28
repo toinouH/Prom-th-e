@@ -20,7 +20,9 @@ use promethee_proto::{
     ServerMessage,
 };
 
-use crate::game::{Appearance, Command, EntityState, GameEvent, Shot, WeaponState};
+use crate::game::{
+    AbilityState, Appearance, Command, EntityState, GameEvent, PlayerState, Shot, WeaponState,
+};
 use crate::session::{NetEvent, SessionHandle};
 
 /// Réglages d'une session native.
@@ -135,7 +137,7 @@ impl SnapshotDecoder {
         &mut self,
         tick: u32,
         acknowledged: u32,
-        local: (promethee_sim::PlayerState, WeaponState),
+        (local, weapon, abilities): (PlayerState, WeaponState, AbilityState),
         shots: Vec<Shot>,
         entities: Vec<EntitySnapshot>,
     ) -> Vec<GameEvent> {
@@ -149,8 +151,8 @@ impl SnapshotDecoder {
         let mut events = vec![GameEvent::LocalPlayer {
             id: self.player,
             acknowledged,
-            state: local.0,
-            weapon: Some(local.1),
+            state: local,
+            gear: Some((weapon, abilities)),
         }];
         let mut present = BTreeSet::new();
         for entity in entities {
@@ -333,15 +335,20 @@ fn run(
                     acknowledged,
                     local,
                     weapon,
+                    abilities,
                     shots,
                     entities,
                 } => {
                     count += 1;
                     last_tick = tick;
                     unacknowledged.retain(|command| command.sequence > acknowledged);
-                    for event in
-                        decoder.decode(tick, acknowledged, (local, weapon), shots, entities)
-                    {
+                    for event in decoder.decode(
+                        tick,
+                        acknowledged,
+                        (local, weapon, abilities),
+                        shots,
+                        entities,
+                    ) {
                         emit(NetEvent::Game(event));
                     }
                 }
@@ -399,6 +406,7 @@ mod tests {
         let local = (
             promethee_sim::PlayerState::default(),
             WeaponState::default(),
+            AbilityState::default(),
         );
         let shot = |number| Shot {
             number,

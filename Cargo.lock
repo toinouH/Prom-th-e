@@ -2160,6 +2160,7 @@ dependencies = [
  "client-net",
  "client-render",
  "half",
+ "promethee-kits",
  "promethee-sim",
  "serde",
  "toml",
@@ -4663,12 +4664,23 @@ dependencies = [
  "client-assets",
  "glam",
  "gltf",
+ "promethee-kits",
  "promethee-pack",
  "promethee-sim",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
  "toml",
+]
+
+[[package]]
+name = "promethee-kits"
+version = "0.1.0"
+dependencies = [
+ "promethee-sim",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -4693,6 +4705,7 @@ name = "promethee-server"
 version = "0.1.0"
 dependencies = [
  "client-net",
+ "promethee-kits",
  "promethee-proto",
  "promethee-sim",
 ]

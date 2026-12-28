@@ -12,11 +12,14 @@
 
 use std::collections::VecDeque;
 
-use client_net::game::{Command, EntityId, PlayerState};
+use std::sync::Arc;
+
+use client_net::game::{AbilityState, Command, EntityId, PlayerState};
 use glam::Vec3;
+use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Abilities, step_hero};
 use promethee_sim::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
 use promethee_sim::heroes::{Kit, TRAINING};
-use promethee_sim::{CROUCH, DESCEND, JUMP, MOVE_SPEED, SPRINT, step_at};
+use promethee_sim::{CROUCH, DESCEND, JUMP, MOVE_SPEED, step_at};
 
 /// Commandes gardées pour rejouer après une correction.
 pub const MAX_REPLAY: usize = 128;
@@ -36,7 +39,10 @@ pub struct PlayerInput {
     pub toggle_fly: bool,
     pub fire: bool,
     pub reload: bool,
-    pub sprint: bool,
+    /// Première capacité (Maj) : course, bond…
+    pub ability_1: bool,
+    /// Seconde capacité (E).
+    pub ability_2: bool,
     /// S'accroupir, tant que la touche est tenue.
     pub crouch: bool,
     pub rockets: bool,
@@ -66,6 +72,16 @@ pub struct Prediction {
     pub fired: Fired,
 }
 
+/// Une commande envoyée, et ce que la prédiction en a fait.
+#[derive(Debug, Clone, Copy)]
+pub struct Step {
+    pub command: Command,
+    /// États juste après la commande.
+    pub state: PlayerState,
+    pub weapon: Option<WeaponState>,
+    pub abilities: Abilities,
+}
+
 /// Joueur local et sa prédiction.
 #[derive(Debug)]
 pub struct LocalPlayer {
@@ -74,12 +90,14 @@ pub struct LocalPlayer {
     /// État prédit au dernier pas, et celui d'avant (pour l'interpolation).
     pub predicted: PlayerState,
     pub previous: PlayerState,
-    /// Commandes envoyées et état prédit juste après chacune.
-    pub history: VecDeque<(Command, PlayerState, Option<WeaponState>)>,
+    /// Commandes envoyées, pas encore acquittées.
+    pub history: VecDeque<Step>,
     /// Arme prédite ; `None` : sans arme (serveur qui n'en gère pas).
     pub weapon: Option<WeaponState>,
-    /// Capacités du héros ; elles ne comptent qu'avec une arme.
-    pub kit: &'static Kit,
+    /// Charges et recharges de ses capacités.
+    pub abilities: Abilities,
+    /// Ce que sait faire le héros ; ne compte qu'avec une arme.
+    pub kit: Arc<Kit>,
     /// Il court (dernier pas).
     pub sprinting: bool,
     pub next_sequence: u32,
@@ -88,7 +106,7 @@ pub struct LocalPlayer {
     /// Corrections faites (journal et tests).
     pub corrections: u32,
     /// Géométrie de collision, s'il y en a une.
-    pub world: Option<std::sync::Arc<promethee_sim::collision::CollisionMesh>>,
+    pub world: Option<Arc<promethee_sim::collision::CollisionMesh>>,
     /// Vol libre (double Espace, hors ligne).
     pub flying: bool,
     /// Face à un serveur : pas de vol (le serveur ne le connaît pas).
@@ -104,7 +122,8 @@ impl Default for LocalPlayer {
             previous: start,
             history: VecDeque::new(),
             weapon: None,
-            kit: &TRAINING,
+            abilities: Abilities::default(),
+            kit: Arc::new(TRAINING),
             sprinting: false,
             next_sequence: 1,
             correction: Vec3::ZERO,
@@ -129,7 +148,8 @@ impl LocalPlayer {
                 (input.descend, DESCEND),
                 (input.fire, FIRE),
                 (input.reload, RELOAD),
-                (input.sprint, SPRINT),
+                (input.ability_1, ABILITY_1),
+                (input.ability_2, ABILITY_2),
                 (input.crouch, CROUCH),
                 (input.rockets, ROCKETS),
             ]
@@ -151,29 +171,41 @@ impl LocalPlayer {
                 Flight::Stopped
             });
         }
-        self.predicted = match (&self.world, self.flying) {
-            (Some(world), true) => {
-                let (next, landed) = promethee_sim::step_fly(&self.predicted, &command, dt, world);
-                if landed {
-                    self.flying = false;
-                    flight = Some(Flight::Landed);
-                }
-                next
+        let mut fired = Fired::default();
+        if let (Some(world), true) = (&self.world, self.flying) {
+            let (next, landed) = promethee_sim::step_fly(&self.predicted, &command, dt, world);
+            self.predicted = next;
+            if let Some(weapon) = &mut self.weapon {
+                fired = weapon.step(&self.kit, command.buttons, dt);
             }
-            _ => self.walk(&self.predicted, &command, dt),
-        };
+            if landed {
+                self.flying = false;
+                flight = Some(Flight::Landed);
+            }
+        } else {
+            let mut step = Step {
+                command,
+                state: self.predicted,
+                weapon: self.weapon,
+                abilities: self.abilities,
+            };
+            fired = self.advance(&mut step, dt);
+            self.predicted = step.state;
+            self.weapon = step.weapon;
+            self.abilities = step.abilities;
+        }
         // Coincé sous un plafond bas, il reste accroupi et ne court pas.
         self.sprinting = self.weapon.is_some()
             && !self.flying
+            && !self.abilities.rewinding()
             && self.predicted.crouch < 0.5
             && self.kit.sprinting(&command);
-        let fired = self
-            .weapon
-            .as_mut()
-            .map(|w| w.step(self.kit, command.buttons, dt))
-            .unwrap_or_default();
-        self.history
-            .push_back((command, self.predicted, self.weapon));
+        self.history.push_back(Step {
+            command,
+            state: self.predicted,
+            weapon: self.weapon,
+            abilities: self.abilities,
+        });
         while self.history.len() > MAX_REPLAY {
             self.history.pop_front();
         }
@@ -184,28 +216,34 @@ impl LocalPlayer {
         }
     }
 
-    /// Un pas de marche ou de course. Un serveur sans arme ne connaît pas non
-    /// plus la course.
-    fn walk(&self, state: &PlayerState, command: &Command, dt: f32) -> PlayerState {
-        let speed = match self.weapon {
-            Some(_) => self.kit.speed(command),
-            None => MOVE_SPEED,
+    /// Applique la commande de `step` à son état. Un serveur sans arme ne
+    /// connaît pas non plus les capacités.
+    fn advance(&self, step: &mut Step, dt: f32) -> Fired {
+        let world = self.world.as_deref();
+        let Some(weapon) = &mut step.weapon else {
+            step.state = step_at(&step.state, &step.command, dt, world, MOVE_SPEED);
+            return Fired::default();
         };
-        step_at(state, command, dt, self.world.as_deref(), speed)
+        let gear = (weapon, &mut step.abilities);
+        let (state, fired) = step_hero(&step.state, gear, &self.kit, &step.command, dt, world);
+        step.state = state;
+        fired
     }
 
-    /// Le serveur a traité jusqu'à `acknowledged` et nous place en `server`.
-    /// Renvoie `true` s'il a fallu corriger.
+    /// Le serveur a traité jusqu'à `acknowledged` et nous place en `server`,
+    /// avec cette arme et ces capacités. Renvoie `true` s'il a fallu corriger
+    /// la position.
     pub fn reconcile(
         &mut self,
         acknowledged: u32,
         server: &PlayerState,
-        weapon: Option<WeaponState>,
+        gear: Option<(WeaponState, AbilityState)>,
         dt: f32,
     ) -> bool {
         // Première arme annoncée, ou plus d'arme.
-        if weapon.is_none() || self.weapon.is_none() {
-            self.weapon = weapon;
+        if gear.is_none() || self.weapon.is_none() {
+            self.weapon = gear.map(|(weapon, _)| weapon);
+            self.abilities.state = gear.map(|(_, state)| state).unwrap_or_default();
         }
         // Le serveur n'a encore rien traité de nous : il nous place au point
         // d'apparition. On s'y met, sans rejouer.
@@ -214,42 +252,58 @@ impl LocalPlayer {
             self.previous = *server;
             return false;
         }
-        let predicted = self
+        let known = self
             .history
             .iter()
-            .find(|(command, ..)| command.sequence == acknowledged)
-            .map(|(_, state, weapon)| (*state, *weapon));
+            .find(|step| step.command.sequence == acknowledged)
+            .copied();
         self.history
-            .retain(|(command, ..)| command.sequence > acknowledged);
-        // L'arme se corrige à part : elle ne déplace pas le joueur.
-        if let (Some(server), Some((_, Some(predicted)))) = (weapon, predicted)
-            && !predicted.agrees(&server)
-        {
-            let mut weapon = server;
-            for (command, _, kept) in &mut self.history {
-                weapon.step(self.kit, command.buttons, dt);
-                *kept = Some(weapon);
-            }
-            self.weapon = Some(weapon);
-        }
-        if predicted.is_some_and(|(p, _)| {
-            p.distance(server) <= TOLERANCE
-                && p.grounded == server.grounded
-                && (p.crouch - server.crouch).abs() < 0.02
-        }) {
+            .retain(|step| step.command.sequence > acknowledged);
+        let placed = known.is_some_and(|Step { state, .. }| {
+            state.distance(server) <= TOLERANCE
+                && state.grounded == server.grounded
+                && (state.crouch - server.crouch).abs() < 0.02
+        });
+        let equipped = match (gear, known) {
+            (Some((weapon, abilities)), Some(known)) => known
+                .weapon
+                .is_none_or(|w| w.agrees(&weapon) && known.abilities.state.agrees(&abilities)),
+            _ => true,
+        };
+        if placed && equipped {
             return false;
         }
+        // On repart de l'état du serveur et on rejoue la suite. Le chemin
+        // parcouru, que le serveur n'envoie pas, reste le nôtre.
         let before = Vec3::from(self.predicted.position);
-        let mut state = *server;
+        let mut last = Step {
+            command: Command::default(),
+            state: match known {
+                Some(known) if placed => known.state,
+                _ => *server,
+            },
+            weapon: gear.map(|(weapon, _)| weapon),
+            abilities: known.map_or(self.abilities, |known| known.abilities),
+        };
+        if let Some((_, state)) = gear {
+            last.abilities.state = state;
+        }
         let mut history = std::mem::take(&mut self.history);
-        for (command, kept, _) in &mut history {
-            state = self.walk(&state, command, dt);
-            *kept = state;
+        for step in &mut history {
+            last.command = step.command;
+            self.advance(&mut last, dt);
+            *step = last;
         }
         self.history = history;
-        let shift = before - Vec3::from(state.position);
-        self.predicted = state;
-        self.previous = state;
+        self.weapon = last.weapon;
+        self.abilities = last.abilities;
+        let shift = before - Vec3::from(last.state.position);
+        if placed && shift.length() <= TOLERANCE {
+            // Seule l'arme différait : elle ne déplace pas le joueur.
+            return false;
+        }
+        self.predicted = last.state;
+        self.previous = last.state;
         // Grand écart (téléportation, réapparition) : on ne lisse pas.
         self.correction = if shift.length() < 2.0 {
             self.correction + shift
@@ -280,7 +334,7 @@ pub fn shown_position(player: &LocalPlayer, overstep: f32) -> Vec3 {
 mod tests {
     use super::*;
     use promethee_sim::combat::TRAINING_RIFLE;
-    use promethee_sim::heroes::SOLDIER_76;
+    use promethee_sim::heroes::{SOLDIER_76, TRACER};
     use promethee_sim::{replay, step};
 
     const DT: f32 = 0.016;
@@ -370,7 +424,7 @@ mod tests {
             .map(|_| player.predict(&input, DT).command)
             .collect();
         // Le serveur nous a bloqués à 1 m (un mur, par exemple) après la 6e commande.
-        let mut server = player.history[5].1;
+        let mut server = player.history[5].state;
         server.position[2] = 1.0;
         assert!(player.reconcile(commands[5].sequence, &server, None, DT));
         let expected = replay(&server, &commands[6..], DT);
@@ -398,16 +452,27 @@ mod tests {
         assert_eq!(fired, 3, "0, 0,12 et 0,24 s");
         let ammo = player.weapon.unwrap().ammo;
         assert_eq!(ammo, 27);
-        let (command, state, weapon) = player.history[9];
-        let agreed = weapon.unwrap();
+        let Step {
+            command,
+            state,
+            weapon,
+            abilities,
+        } = player.history[9];
+        let agreed = (weapon.unwrap(), abilities.state);
         assert!(!player.reconcile(command.sequence, &state, Some(agreed), DT));
         assert_eq!(player.weapon.unwrap().ammo, ammo);
-        let (command, state, weapon) = player.history[0];
+        let Step {
+            command,
+            state,
+            weapon,
+            abilities,
+        } = player.history[0];
         let server = WeaponState {
             ammo: weapon.unwrap().ammo - 1,
             ..weapon.unwrap()
         };
-        assert!(!player.reconcile(command.sequence, &state, Some(server), DT));
+        let server = Some((server, abilities.state));
+        assert!(!player.reconcile(command.sequence, &state, server, DT));
         assert_eq!(player.weapon.unwrap().ammo, ammo - 1);
         assert_eq!(player.corrections, 0);
     }
@@ -416,11 +481,11 @@ mod tests {
     #[test]
     fn sprinting_is_replayed_at_the_same_speed() {
         let run = PlayerInput {
-            sprint: true,
+            ability_1: true,
             ..walking()
         };
         let mut player = LocalPlayer {
-            kit: &SOLDIER_76,
+            kit: Arc::new(SOLDIER_76),
             ..LocalPlayer::default()
         };
         player.predict(&run, DT);
@@ -430,12 +495,75 @@ mod tests {
             player.predict(&run, DT);
         }
         assert!(player.sprinting);
-        let (command, mut server, weapon) = player.history[3];
+        let Step {
+            command,
+            state: mut server,
+            weapon,
+            abilities,
+        } = player.history[3];
+        let gear = weapon.map(|weapon| (weapon, abilities.state));
         server.position[0] += 0.5;
         let expected = player.predicted.position[2];
-        assert!(player.reconcile(command.sequence, &server, weapon, DT));
+        assert!(player.reconcile(command.sequence, &server, gear, DT));
         assert!((player.predicted.position[2] - expected).abs() < 1e-4);
         assert!((player.predicted.position[0] - 0.5).abs() < 1e-4);
+    }
+
+    fn tracer() -> LocalPlayer {
+        LocalPlayer {
+            weapon: Some(WeaponState::full(&TRACER.weapon)),
+            abilities: Abilities::full(&TRACER),
+            kit: Arc::new(TRACER),
+            ..LocalPlayer::default()
+        }
+    }
+
+    /// Le serveur refuse un bond (pas de charge pour lui) : le joueur revient,
+    /// même si sa position d'avant était juste.
+    #[test]
+    fn a_dash_the_server_refuses_is_undone() {
+        let mut player = tracer();
+        player.predict(&walking(), DT);
+        let dash = PlayerInput {
+            ability_1: true,
+            ..walking()
+        };
+        player.predict(&dash, DT);
+        assert!(player.predicted.position[2] > 5.0);
+        let first = player.history[0];
+        let mut abilities = first.abilities.state;
+        abilities.slots[0].charges = 0;
+        abilities.slots[0].recharge = 2.0;
+        let gear = Some((first.weapon.unwrap(), abilities));
+        assert!(player.reconcile(first.command.sequence, &first.state, gear, DT));
+        assert!(player.predicted.position[2] < 0.5);
+        assert_eq!(player.abilities.state.slots[0].charges, 0);
+    }
+
+    /// Un retour en arrière prédit tombe juste après une correction : il se
+    /// rejoue sur le chemin gardé.
+    #[test]
+    fn a_rewind_is_replayed_on_the_same_path() {
+        let mut player = tracer();
+        for _ in 0..100 {
+            player.predict(&walking(), DT);
+        }
+        let back = PlayerInput {
+            ability_2: true,
+            ..PlayerInput::default()
+        };
+        for _ in 0..20 {
+            player.predict(&back, DT);
+        }
+        assert!(player.abilities.rewinding());
+        let expected = player.predicted;
+        let at = player.history[player.history.len() - 10];
+        let mut ammo = at.weapon.unwrap();
+        ammo.ammo -= 2;
+        let gear = Some((ammo, at.abilities.state));
+        assert!(!player.reconcile(at.command.sequence, &at.state, gear, DT));
+        assert_eq!(player.predicted, expected);
+        assert!(player.abilities.rewinding());
     }
 
     #[test]

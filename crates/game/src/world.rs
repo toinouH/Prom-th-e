@@ -118,13 +118,13 @@ impl GameWorld {
                 id,
                 acknowledged,
                 state,
-                weapon,
+                gear,
             } => {
                 let assigned = self.local.id != Some(id);
                 self.local.id = Some(id);
                 let corrected =
                     self.local
-                        .reconcile(acknowledged, &state, weapon, self.tick.as_secs_f32());
+                        .reconcile(acknowledged, &state, gear, self.tick.as_secs_f32());
                 if assigned {
                     Some(Change::LocalAssigned { id })
                 } else {
@@ -291,7 +291,7 @@ mod tests {
                     id: 3,
                     acknowledged: 0,
                     state: spawn,
-                    weapon: None,
+                    gear: None,
                 },
                 0.0
             ),

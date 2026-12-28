@@ -17,6 +17,7 @@ workspace = true
 
 [dependencies]
 promethee-proto = { workspace = true }
+promethee-kits = { workspace = true }
 promethee-sim = { workspace = true }
 
 [dev-dependencies]

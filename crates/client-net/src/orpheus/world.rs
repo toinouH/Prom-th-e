@@ -299,7 +299,7 @@ impl WorldDecoder {
                 id: local.id,
                 acknowledged: local.acknowledged,
                 state: local.state,
-                weapon: None,
+                gear: None,
             });
         }
         let mut present = BTreeSet::new();

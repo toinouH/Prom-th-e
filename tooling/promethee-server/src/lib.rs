@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -21,10 +22,11 @@ use promethee_proto::udp::receive_within;
 use promethee_proto::{
     ClientMessage, EntityId, EntitySnapshot, MAX_DATAGRAM, MAX_SHOTS, ServerMessage,
 };
+use promethee_sim::abilities::{Abilities, step_hero};
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
 use promethee_sim::combat::{Shot, WeaponState};
-use promethee_sim::heroes::{Kit, kit};
+use promethee_sim::heroes::Kit;
 use promethee_sim::{Command, PlayerState};
 
 /// Pas de simulation par défaut (62,5 Hz).
@@ -49,6 +51,9 @@ pub struct Config {
     pub collision: Option<Arc<CollisionMesh>>,
     /// Nom de la carte annoncé aux clients (dossier `resources/maps/<nom>/`).
     pub map: String,
+    /// Dossier des héros (`resources/heroes`) : leurs capacités extraites
+    /// (`abilities.json`) y sont lues. `None` : les valeurs de Prométhée.
+    pub heroes: Option<PathBuf>,
     pub max_players: usize,
     /// Robots d'entraînement.
     pub bots: usize,
@@ -62,6 +67,7 @@ impl Default for Config {
             tick: DEFAULT_TICK,
             collision: None,
             map: String::new(),
+            heroes: None,
             max_players: 16,
             bots: 0,
         }
@@ -111,15 +117,18 @@ pub enum Event {
         name: String,
         reason: String,
     },
+    /// Fichier ignoré ; les valeurs de Prométhée servent à la place.
+    Problem(String),
 }
 
 struct Player {
     id: EntityId,
     name: String,
     hero: String,
-    kit: &'static Kit,
+    kit: Arc<Kit>,
     state: PlayerState,
     weapon: WeaponState,
+    abilities: Abilities,
     /// Dernière commande appliquée (0 : aucune).
     last_command: u32,
     /// Commandes reçues, pas encore appliquées, dans l'ordre.
@@ -334,15 +343,21 @@ impl Game {
         self.next_id += 1;
         let state = self.config.spawn_point(self.joined);
         self.joined += 1;
+        let folder = self.config.heroes.as_ref().map(|heroes| heroes.join(&hero));
+        let (kit, problem) = promethee_kits::load(&folder.unwrap_or_default(), &hero);
+        if let Some(problem) = problem {
+            self.emit(Event::Problem(format!("héros « {hero} » : {problem}")));
+        }
         self.players.insert(
             from,
             Player {
                 id,
                 name: name.clone(),
                 hero: hero.clone(),
-                kit: kit(&hero),
                 state,
-                weapon: WeaponState::full(&kit(&hero).weapon),
+                weapon: WeaponState::full(&kit.weapon),
+                abilities: Abilities::full(&kit),
+                kit,
                 last_command: 0,
                 pending: Vec::new(),
                 heard: Instant::now(),
@@ -385,23 +400,23 @@ impl Game {
         for player in self.players.values_mut() {
             let count = player.pending.len().min(MAX_COMMANDS_PER_TICK);
             for command in player.pending.drain(..count) {
-                let speed = player.kit.speed(&command);
-                player.state =
-                    promethee_sim::step_at(&player.state, &command, dt, world.as_deref(), speed);
+                let gear = (&mut player.weapon, &mut player.abilities);
+                let world = world.as_deref();
+                let (state, fired) =
+                    step_hero(&player.state, gear, &player.kit, &command, dt, world);
+                player.state = state;
                 player.last_command = command.sequence;
-                let fired = player.weapon.step(player.kit, command.buttons, dt);
                 if fired.bullet {
                     let shot = self.arena.fire(
                         player.id,
                         &player.state,
                         &player.kit.weapon,
                         command.seen,
-                        world.as_deref(),
+                        world,
                     );
                     self.shots.push((self.tick, shot));
                 }
                 if let Some(rockets) = player.kit.rockets.as_ref().filter(|_| fired.rocket) {
-                    let world = world.as_deref();
                     let shot = self.arena.launch(player.id, &player.state, rockets, world);
                     self.shots.push((self.tick, shot));
                 }
@@ -455,6 +470,7 @@ impl Game {
                     acknowledged: player.last_command,
                     local: player.state,
                     weapon: player.weapon,
+                    abilities: player.abilities.state,
                     shots,
                     entities: list,
                 },

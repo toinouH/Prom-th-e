@@ -201,3 +201,11 @@ Puis, pour chaque os : nom (`string`, `bone_XXXX` comme dans le `.owmdl`), nombr
 - `promethee-import --clips <dossier> [modèle.owmdl]` décrit toutes celles d'un dossier.
 - Saut : le jeu en a un par direction de départ, et un sur place (Soldat 76 en a aussi en sprint). Chacun est une chaîne de trois fichiers aux numéros voisins : impulsion (0,10 s), envol (0,47 s, les jambes se replient) et chute (deux images, tenue). L'envol se reconnaît à ses jambes qui se replient, sa chute à la pose qui le continue, sa direction au côté où traînent les jambes au départ. L'impulsion n'est pas utilisée. Les hauteurs changent d'un héros à l'autre ; l'importeur remet le bassin à sa hauteur debout, c'est la simulation qui élève le corps. Le jeu allonge aussi le buste en chute (26 % pour Tracer, 30 % pour Soldat 76 sur place) ; l'importeur lui rend sa longueur de l'arrêt. Les poses en l'air du dossier `0/60` (`138A`, `269F`…) ne font pas partie de cette chaîne ; leur emploi n'est pas connu.
 - Rampes de couleur (DXGI 10, RGBA16F, 256 × 1) : elles colorent les images grises des effets selon leur luminosité. Le premier nombre semble être l'opacité, les trois suivants la couleur. Tracer a chaque effet en bleu et en orange (sans doute l'équipe adverse).
+
+## Export de `stu-dump` (capacités)
+
+Lu par `--logic` et `--abilities` ([`abilities.rs`](src/abilities.rs)). Fichiers utiles :
+
+- `.09E`, fiche d'une capacité : `m_name`, `m_category`, `m_logicalButton` (touche, `.096`), `m_13EF906E` (statistique du temps de recharge) et `m_51A1774F`, les lignes montrées au joueur. Une ligne a un texte à trous (`m_description`, `|Rfn%1$s:N1; m`) et ses statistiques (`m_0230ACA2`), ou un affichage (`m_37A4BBD9` : arguments `m_367CCBF5`, texte `m_6C54C35C`), parfois soumis à condition (valeur par défaut dans `m_A53100D5`). L'unité est ce qui suit le trou.
+- `.130`, statistique : la valeur est `m_3E5360A1`. Une valeur calculée par une formule n'est pas lue.
+- `.01B`, graphe : seuls comptent les types de ses nœuds et les capacités qu'il cite. Il est parcouru comme un texte : ses objets s'emboîtent trop profond pour un lecteur JSON ordinaire.

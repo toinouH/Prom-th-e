@@ -1,0 +1,545 @@
+// SPDX-License-Identifier: MIT
+//! Capacités d'un héros, reconnues dans un export de `stu-dump`.
+//!
+//! Le graphe d'une capacité dit ce qu'elle fait (un nœud propre à chaque
+//! effet, `data/abilities.toml`) ; sa fiche dit combien : chaque valeur que le
+//! jeu affiche au joueur y est une statistique, suivie de son unité dans le
+//! texte (`m`, `s`, `%`…). C'est l'unité, et non le libellé, qui donne son sens
+//! au nombre : rien à apprendre pour un nouveau héros ni une autre langue.
+//!
+//! Ce qui n'est pas reconnu sans ambiguïté est signalé, jamais deviné.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Dash,
+    Rewind,
+    Projectile,
+    Sprint,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Table {
+    buttons: HashMap<String, Button>,
+    #[serde(rename = "effect")]
+    effects: Vec<Sign>,
+    #[serde(rename = "loadout", default)]
+    loadouts: Vec<Correction>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sign {
+    node: String,
+    effect: Kind,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Correction {
+    id: String,
+    effect: Kind,
+}
+
+impl Table {
+    fn builtin() -> Self {
+        toml::from_str(include_str!("../data/abilities.toml")).expect("table livrée")
+    }
+}
+
+/// Unité d'une valeur affichée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    Count,
+    Metres,
+    MetresPerSecond,
+    Seconds,
+    Percent,
+    Other,
+}
+
+/// Valeur affichée par une fiche.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shown {
+    unit: Unit,
+    value: f32,
+    /// Ligne de la fiche.
+    row: usize,
+    /// Donnée directement par la ligne, sans calcul pour l'affichage.
+    plain: bool,
+}
+
+/// Emplacements d'un texte (`|Rfn%1$s:N1; m`) : numéro de l'argument (à partir
+/// de 1) et unité qui le suit.
+fn placeholders(text: &str) -> Vec<(usize, Unit)> {
+    let mut found: Vec<(usize, Option<Unit>)> = Vec::new();
+    for piece in text.split("|Rfn%").skip(1) {
+        let Some((argument, rest)) = piece.split_once("$s:") else {
+            continue;
+        };
+        let (Ok(argument), Some((format, after))) = (argument.parse(), rest.split_once(';')) else {
+            continue;
+        };
+        found.push((argument, unit(format, after)));
+    }
+    // « 1 - 3 m » : la première borne a l'unité de la seconde.
+    let mut next = Unit::Other;
+    for (_, unit) in found.iter_mut().rev() {
+        next = unit.unwrap_or(next);
+        *unit = Some(next);
+    }
+    let found = found.into_iter();
+    found.map(|(at, unit)| (at, unit.unwrap_or(next))).collect()
+}
+
+/// Unité d'après le format du nombre et ce qui le suit ; `None` : c'est le
+/// début d'un intervalle.
+fn unit(format: &str, after: &str) -> Option<Unit> {
+    if format.starts_with('P') {
+        return Some(Unit::Percent);
+    }
+    let line = after.lines().next().unwrap_or_default();
+    let line = line.split('<').next().unwrap_or_default().trim();
+    let (word, more) = line.split_once(' ').unwrap_or((line, ""));
+    let more = more.trim();
+    Some(match word {
+        "-" | "–" => return None,
+        "" => Unit::Count,
+        _ if word.starts_with('(') => Unit::Count,
+        "m" if more.is_empty() || more.starts_with('(') => Unit::Metres,
+        // « m par seconde », « m per second »…
+        "m" | "m/s" => Unit::MetresPerSecond,
+        "s" => Unit::Seconds,
+        _ if word.starts_with('%') => Unit::Percent,
+        _ => Unit::Other,
+    })
+}
+
+/// Fiches d'un export, par nom de fichier sans `.json`.
+struct Dump {
+    loadouts: BTreeMap<String, Value>,
+    statistics: HashMap<String, f32>,
+    /// Pour chaque capacité, les types des nœuds des graphes qui la citent.
+    nodes: HashMap<String, BTreeSet<String>>,
+}
+
+impl Dump {
+    fn read(folder: &Path) -> Result<Self, String> {
+        let failed = |path: &Path, error: String| format!("{} : {error}", path.display());
+        let (mut loadouts, mut statistics) = (BTreeMap::new(), HashMap::new());
+        let mut graphs = Vec::new();
+        let files = std::fs::read_dir(folder).map_err(|e| failed(folder, e.to_string()))?;
+        for file in files {
+            let path = file.map_err(|e| failed(folder, e.to_string()))?.path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            let Some(name) = name.and_then(|name| name.strip_suffix(".json")) else {
+                continue;
+            };
+            let kind = name.rsplit('.').next().unwrap_or_default();
+            if !matches!(kind, "09E" | "130" | "01B") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| failed(&path, e.to_string()))?;
+            if kind == "01B" {
+                graphs.push(text);
+                continue;
+            }
+            let text = text.trim_start_matches('\u{feff}');
+            let sheet: Value =
+                serde_json::from_str(text).map_err(|e| failed(&path, e.to_string()))?;
+            if kind == "09E" {
+                loadouts.insert(name.to_owned(), sheet);
+            } else if let Some(value) = sheet["m_3E5360A1"].as_f64() {
+                statistics.insert(name.to_owned(), value as f32);
+            }
+        }
+        if loadouts.is_empty() {
+            return Err(failed(
+                folder,
+                "aucune capacité (.09E) : est-ce bien un export de stu-dump ?".to_owned(),
+            ));
+        }
+        let mut nodes: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for graph in &graphs {
+            // Un graphe s'emboîte trop profond pour un lecteur JSON ; ses textes
+            // entre guillemets suffisent.
+            let words: BTreeSet<&str> = graph.split('"').collect();
+            let types: Vec<&str> = words
+                .iter()
+                .copied()
+                .filter(|word| word.starts_with("STU"))
+                .collect();
+            let cited = words.iter().filter(|word| loadouts.contains_key(**word));
+            for id in cited {
+                let nodes = nodes.entry((*id).to_owned()).or_default();
+                nodes.extend(types.iter().map(|kind| (*kind).to_owned()));
+            }
+        }
+        Ok(Self {
+            loadouts,
+            statistics,
+            nodes,
+        })
+    }
+
+    /// Valeur d'un argument : une statistique, citée directement ou par un
+    /// objet qui ne fait que la lire. Un calcul n'a pas de valeur connue.
+    fn value(&self, argument: &Value) -> Option<f32> {
+        match argument {
+            Value::String(id) => self.statistics.get(id).copied(),
+            Value::Object(fields) => self.value(fields.get("m_DBF61E9A")?),
+            _ => None,
+        }
+    }
+
+    /// Valeurs que la fiche affiche au joueur.
+    fn shown(&self, loadout: &Value) -> Vec<Shown> {
+        let mut shown = Vec::new();
+        for (row, line) in list(&loadout["m_51A1774F"]).iter().enumerate() {
+            let mut add = |text: &Value, arguments: &Value, plain: bool| {
+                let arguments = list(arguments);
+                for (at, unit) in placeholders(text.as_str().unwrap_or_default()) {
+                    let argument = at.checked_sub(1).and_then(|at| arguments.get(at));
+                    if let Some(value) = argument.and_then(|a| self.value(a)) {
+                        shown.push(Shown {
+                            unit,
+                            value,
+                            row,
+                            plain,
+                        });
+                    }
+                }
+            };
+            add(&line["m_description"], &line["m_0230ACA2"], true);
+            // Un affichage soumis à condition (atout choisi…) a une valeur par
+            // défaut.
+            let display = &line["m_37A4BBD9"];
+            let display = display.get("m_A53100D5").unwrap_or(display);
+            let text = &display["m_6C54C35C"]["m_displayText"];
+            add(text, &display["m_367CCBF5"], false);
+        }
+        shown
+    }
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Texte d'une fiche (`000000000393.07C Texte`), sans son identifiant.
+fn text(value: &Value) -> Option<&str> {
+    let (_, text) = value.as_str()?.split_once(' ')?;
+    Some(text.trim()).filter(|text| !text.is_empty())
+}
+
+/// Valeurs distinctes d'une unité, dans l'ordre de la fiche.
+fn of(shown: &[Shown], unit: Unit) -> Vec<f32> {
+    let mut values = Vec::new();
+    for one in shown.iter().filter(|one| one.unit == unit) {
+        if !values.contains(&one.value) {
+            values.push(one.value);
+        }
+    }
+    values
+}
+
+fn effect(kind: Kind, shown: &[Shown]) -> Result<EffectEntry, String> {
+    let only = |unit, what: &str| match of(shown, unit).as_slice() {
+        [value] => Ok(*value),
+        [] => Err(format!("{what} introuvable dans la fiche")),
+        several => Err(format!("{what} ambiguë : {several:?}")),
+    };
+    Ok(match kind {
+        Kind::Dash => EffectEntry::Dash {
+            distance: only(Unit::Metres, "distance")?,
+        },
+        Kind::Rewind => match of(shown, Unit::Seconds).as_slice() {
+            // On revient plus vite qu'on n'est parti.
+            [a, b] => EffectEntry::Rewind {
+                window: a.max(*b),
+                duration: a.min(*b),
+            },
+            other => return Err(format!("deux durées attendues, trouvé {other:?}")),
+        },
+        Kind::Sprint => {
+            // Une pénalité est négative.
+            let bonus = shown
+                .iter()
+                .find(|one| one.unit == Unit::Percent && one.value > 0.0)
+                .ok_or("vitesse en plus introuvable dans la fiche")?;
+            EffectEntry::Sprint { bonus: bonus.value }
+        }
+        Kind::Projectile => {
+            let speed = only(Unit::MetresPerSecond, "vitesse")?;
+            let radius = of(shown, Unit::Metres).into_iter().reduce(f32::max);
+            // Ligne des dégâts : l'impact est sa valeur brute, l'explosion
+            // la première qu'elle affiche.
+            let count = |one: &&Shown| one.unit == Unit::Count;
+            let impact = shown.iter().filter(count).find(|one| one.plain);
+            let impact = impact.ok_or("dégâts introuvables dans la fiche")?;
+            let blast = shown
+                .iter()
+                .filter(count)
+                .find(|one| one.row == impact.row && !one.plain)
+                .ok_or("dégâts de l'explosion introuvables dans la fiche")?;
+            EffectEntry::Projectile {
+                speed,
+                radius: radius.ok_or("rayon introuvable dans la fiche")?,
+                impact: impact.value,
+                blast: blast.value,
+            }
+        }
+    })
+}
+
+/// Lit l'export `folder` et traduit ce qui est reconnu.
+pub fn read(folder: &Path) -> Result<AbilityFile, String> {
+    let table = Table::builtin();
+    let dump = Dump::read(folder)?;
+    let mut file = AbilityFile {
+        format: FORMAT,
+        abilities: Vec::new(),
+        ignored: Vec::new(),
+    };
+    for (id, loadout) in &dump.loadouts {
+        let ultimate = match loadout["m_category"].as_str() {
+            Some("Ability") => false,
+            Some("UltimateAbility") => true,
+            // Armes, statistiques, rôles.
+            _ => continue,
+        };
+        let name = text(&loadout["m_name"]).unwrap_or(id).to_owned();
+        let translated = if ultimate {
+            Err("capacité ultime, pas encore jouée".to_owned())
+        } else {
+            translate(&table, &dump, id, loadout)
+        };
+        match translated {
+            Ok((button, charges, cooldown, effect)) => file.abilities.push(AbilityEntry {
+                name,
+                button,
+                charges,
+                cooldown,
+                effect,
+            }),
+            Err(reason) => file.ignored.push(Ignored { name, reason }),
+        }
+    }
+    Ok(file)
+}
+
+fn translate(
+    table: &Table,
+    dump: &Dump,
+    id: &str,
+    loadout: &Value,
+) -> Result<(Button, u8, f32, EffectEntry), String> {
+    let guid = |value: &Value| {
+        let id = value.as_str().and_then(|id| id.split('.').next());
+        id.unwrap_or_default().to_owned()
+    };
+    let button = guid(&loadout["m_logicalButton"]);
+    let button = table.buttons.get(&button).copied();
+    let button = button.ok_or("touche inconnue")?;
+    let own = id.split('.').next();
+    let corrected = table.loadouts.iter().find(|c| Some(c.id.as_str()) == own);
+    let nodes = dump.nodes.get(id);
+    let sign = || {
+        let sign = |sign: &&Sign| nodes.is_some_and(|nodes| nodes.contains(&sign.node));
+        table.effects.iter().find(sign).map(|sign| sign.effect)
+    };
+    let kind = corrected.map(|c| c.effect).or_else(sign);
+    let kind = kind.ok_or(if nodes.is_some() {
+        "effet inconnu : aucun nœud reconnu dans son graphe"
+    } else {
+        "aucun graphe ne la cite"
+    })?;
+    let shown = dump.shown(loadout);
+    if shown.is_empty() {
+        return Err("aucune valeur lisible : refaites l'export avec le stu-dump actuel".to_owned());
+    }
+    let effect = effect(kind, &shown)?;
+    let charges = match (kind, of(&shown, Unit::Count).as_slice()) {
+        (Kind::Dash | Kind::Rewind, [charges]) if (1.0..=10.0).contains(charges) => *charges as u8,
+        (Kind::Dash | Kind::Rewind, [_, ..]) => return Err("nombre de charges ambigu".to_owned()),
+        _ => 1,
+    };
+    let cooldown = dump.value(&loadout["m_13EF906E"]);
+    let cooldown = cooldown.ok_or("temps de recharge introuvable")?;
+    Ok((button, charges, cooldown, effect))
+}
+
+/// Une ligne par capacité, pour le journal de l'importeur.
+pub fn report(file: &AbilityFile) -> Vec<String> {
+    let translated = file.abilities.iter().map(|a| {
+        let charges = if a.charges > 1 {
+            format!("{} charges, ", a.charges)
+        } else {
+            String::new()
+        };
+        let (name, cooldown) = (&a.name, a.cooldown);
+        format!("{name} : {:?}, {charges}recharge {cooldown} s", a.effect)
+    });
+    let ignored = file.ignored.iter();
+    let ignored = ignored.map(|i| format!("{} : pas traduite, {}", i.name, i.reason));
+    translated.chain(ignored).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn units_come_from_what_follows_the_number() {
+        assert_eq!(placeholders("|Rfn%1$s:N1; m"), [(1, Unit::Metres)]);
+        assert_eq!(placeholders("|Rfn%1$s:N0;"), [(1, Unit::Count)]);
+        assert_eq!(
+            placeholders("|Rfn%1$s:N0; s avant Rappel"),
+            [(1, Unit::Seconds)]
+        );
+        assert_eq!(
+            placeholders("|Rfn%1$s:N0; - |Rfn%2$s:N0; m"),
+            [(1, Unit::Metres), (2, Unit::Metres)]
+        );
+        assert_eq!(
+            placeholders("Taille : |Rfn%1$s:N2; m\nVitesse : |Rfn%2$s:N0; m par seconde"),
+            [(1, Unit::Metres), (2, Unit::MetresPerSecond)]
+        );
+        assert_eq!(
+            placeholders("|Rfn%2$s:N0; - |Rfn%3$s:N0; (zone)\n+|Rfn%1$s:P0;"),
+            [(2, Unit::Count), (3, Unit::Count), (1, Unit::Percent)]
+        );
+        assert_eq!(placeholders("|Rfn%1$s:N0; par seconde"), [(1, Unit::Other)]);
+        assert_eq!(placeholders("|Rfn%x$s:N0; |Rfn%1"), []);
+    }
+
+    /// Export inventé : mêmes champs, autres nombres et autres textes.
+    fn export(name: &str, sheets: &[(&str, Value)]) -> Result<AbilityFile, String> {
+        let folder = std::env::temp_dir().join(format!("abilities-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (file, sheet) in sheets {
+            // Comme stu-dump : un indicateur d'ordre des octets en tête.
+            let text = format!("\u{feff}{sheet}");
+            std::fs::write(folder.join(format!("{file}.json")), text).unwrap();
+        }
+        let read = read(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        read
+    }
+
+    fn statistic(value: f32) -> Value {
+        json!({ "$type": "STU_A0E5F3ED", "m_3E5360A1": value })
+    }
+
+    fn display(text: &str, arguments: &[Value]) -> Value {
+        json!({ "m_367CCBF5": arguments,
+                "m_6C54C35C": { "m_displayText": format!("0A.07C {text}") } })
+    }
+
+    fn graph(loadout: &str, node: &str) -> Value {
+        json!({ "$type": "STUStatescriptGraph",
+                "m_nodes": [{ "$type": node }, { "$type": "STU_545AB3B8",
+                "m_loadout": { "m_loadout": loadout } }] })
+    }
+
+    #[test]
+    fn a_dash_and_a_rewind_are_recognised() {
+        let read = |stat: &str| json!({ "m_DBF61E9A": { "m_DBF61E9A": stat } });
+        let file = export(
+            "duo",
+            &[
+                (
+                    "A1.09E",
+                    json!({ "m_name": "01.07C Hop", "m_category": "Ability",
+                        "m_logicalButton": "000000000078.096", "m_13EF906E": "C1.130",
+                        "m_51A1774F": [
+                            { "m_description": "02.07C |Rfn%1$s:N1; m", "m_0230ACA2": ["C2.130"] },
+                            { "m_description": "03.07C |Rfn%1$s:N0;", "m_0230ACA2": ["C3.130"],
+                              "m_37A4BBD9": display("|Rfn%1$s:N0;", &[read("C3.130")]) } ] }),
+                ),
+                (
+                    "A2.09E",
+                    json!({ "m_name": "04.07C Back", "m_category": "Ability",
+                        "m_logicalButton": "000000000079.096", "m_13EF906E": "C4.130",
+                        "m_51A1774F": [
+                            { "m_37A4BBD9": display("|Rfn%1$s:N1; s", &[read("C5.130")]) },
+                            { "m_description": "05.07C |Rfn%1$s:N0; s ago", "m_0230ACA2": ["C1.130"] } ] }),
+                ),
+                (
+                    "A3.09E",
+                    json!({ "m_name": "06.07C Boom", "m_category": "UltimateAbility" }),
+                ),
+                (
+                    "A4.09E",
+                    json!({ "m_name": "07.07C Pistol", "m_category": "Weapon" }),
+                ),
+                ("B1.01B", graph("A1.09E", "STU_A807207A")),
+                ("B2.01B", graph("A2.09E", "STU_41B3FC2B")),
+                ("C1.130", statistic(4.0)),
+                ("C2.130", statistic(6.5)),
+                ("C3.130", statistic(2.0)),
+                ("C4.130", statistic(10.0)),
+                ("C5.130", statistic(0.5)),
+            ],
+        )
+        .unwrap();
+        let [hop, back] = file.abilities.as_slice() else {
+            panic!("{file:?}");
+        };
+        assert_eq!((hop.name.as_str(), hop.button), ("Hop", Button::Ability1));
+        assert_eq!((hop.charges, hop.cooldown), (2, 4.0));
+        assert_eq!(hop.effect, EffectEntry::Dash { distance: 6.5 });
+        assert_eq!((back.charges, back.cooldown), (1, 10.0));
+        let rewind = EffectEntry::Rewind {
+            window: 4.0,
+            duration: 0.5,
+        };
+        assert_eq!(back.effect, rewind);
+        assert_eq!(file.ignored.len(), 1);
+        assert_eq!(report(&file).len(), 3);
+    }
+
+    /// Un effet inconnu ou une valeur en double : signalés, pas devinés.
+    #[test]
+    fn doubts_are_reported() {
+        let loadout = |rows: Value| {
+            json!({ "m_name": "01.07C X", "m_category": "Ability", "m_13EF906E": "C1.130",
+                    "m_logicalButton": "000000000078.096", "m_51A1774F": rows })
+        };
+        let row = json!({ "m_description": "02.07C |Rfn%1$s:N1; m", "m_0230ACA2": ["C1.130"] });
+        let other = json!({ "m_description": "02.07C |Rfn%1$s:N1; m", "m_0230ACA2": ["C2.130"] });
+        for (name, rows, node, reason) in [
+            (
+                "noeud",
+                json!([row]),
+                "STUStatescriptState",
+                "effet inconnu",
+            ),
+            ("double", json!([row, other]), "STU_A807207A", "ambiguë"),
+            ("vide", json!([]), "STU_A807207A", "aucune valeur"),
+        ] {
+            let file = export(
+                name,
+                &[
+                    ("A1.09E", loadout(rows)),
+                    ("B1.01B", graph("A1.09E", node)),
+                    ("C1.130", statistic(4.0)),
+                    ("C2.130", statistic(5.0)),
+                ],
+            )
+            .unwrap();
+            assert!(file.abilities.is_empty());
+            assert!(file.ignored[0].reason.contains(reason), "{file:?}");
+        }
+        assert!(export("rien", &[("C1.130", statistic(1.0))]).is_err());
+    }
+}

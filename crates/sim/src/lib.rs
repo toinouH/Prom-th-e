@@ -13,6 +13,7 @@
 //! verticale : il se pose sur les sols, monte les marches, glisse le long
 //! des murs et se cogne aux plafonds.
 
+pub mod abilities;
 pub mod arena;
 pub mod collision;
 pub mod combat;
@@ -182,6 +183,20 @@ fn axis(value: i8) -> f32 {
     (f32::from(value) / 127.0).clamp(-1.0, 1.0)
 }
 
+/// Direction horizontale demandée, de longueur 1 au plus.
+fn heading(command: &Command) -> (f32, f32) {
+    let (sin, cos) = command.yaw.sin_cos();
+    let (forward, right) = (axis(command.forward), axis(command.right));
+    let mut x = sin * forward - cos * right;
+    let mut z = cos * forward + sin * right;
+    let length = (x * x + z * z).sqrt();
+    if length > 1.0 {
+        x /= length;
+        z /= length;
+    }
+    (x, z)
+}
+
 /// Avance la simulation d'un pas de `dt` secondes avec `command`.
 pub fn step(state: &PlayerState, command: &Command, dt: f32) -> PlayerState {
     step_flat(state, command, dt, MOVE_SPEED)
@@ -196,15 +211,7 @@ fn step_flat(state: &PlayerState, command: &Command, dt: f32, speed: f32) -> Pla
 
     // Déplacement horizontal : direction normalisée, vitesse constante au sol
     // comme en l'air (pas encore d'inertie ni de contrôle aérien réduit).
-    let (sin, cos) = command.yaw.sin_cos();
-    let (forward, right) = (axis(command.forward), axis(command.right));
-    let mut x = sin * forward - cos * right;
-    let mut z = cos * forward + sin * right;
-    let length = (x * x + z * z).sqrt();
-    if length > 1.0 {
-        x /= length;
-        z /= length;
-    }
+    let (x, z) = heading(command);
     next.velocity[0] = x * speed;
     next.velocity[2] = z * speed;
 
@@ -256,15 +263,7 @@ pub fn step_at(
     let speed = next.pace(speed);
     let height = next.height();
 
-    let (sin, cos) = command.yaw.sin_cos();
-    let (forward, right) = (axis(command.forward), axis(command.right));
-    let mut x = sin * forward - cos * right;
-    let mut z = cos * forward + sin * right;
-    let length = (x * x + z * z).sqrt();
-    if length > 1.0 {
-        x /= length;
-        z /= length;
-    }
+    let (x, z) = heading(command);
     next.velocity[0] = x * speed;
     next.velocity[2] = z * speed;
     if state.grounded && command.buttons & JUMP != 0 {
@@ -372,6 +371,58 @@ fn slide(
     next.velocity[1] = vy;
 }
 
+/// Bond instantané de `distance` mètres à l'horizontale : dans la direction du
+/// déplacement, sinon devant soi. Il monte les marches et suit les pentes où
+/// l'on marche, s'arrête aux murs et annule la chute en cours.
+fn dash(
+    state: &PlayerState,
+    command: &Command,
+    distance: f32,
+    world: Option<&collision::CollisionMesh>,
+) -> PlayerState {
+    let mut next = *state;
+    next.velocity[1] = 0.0;
+    let (x, z) = heading(command);
+    let length = (x * x + z * z).sqrt();
+    let (x, z) = if length > 1e-3 {
+        (x / length, z / length)
+    } else {
+        let (sin, cos) = command.yaw.sin_cos();
+        (sin, cos)
+    };
+    let Some(world) = world else {
+        next.position[0] += x * distance;
+        next.position[2] += z * distance;
+        return next;
+    };
+    let height = next.height();
+    let steps = (distance / (RADIUS * 0.5)).ceil().max(1.0);
+    let part = distance / steps;
+    for _ in 0..steps as u32 {
+        let from = next.position;
+        advance(world, &mut next.position, height, x * part, z * part);
+        let [px, py, pz] = next.position;
+        let reach = STEP_HEIGHT + if next.grounded { SNAP } else { 0.0 };
+        match world.raycast([px, py + STEP_HEIGHT, pz], [0.0, -1.0, 0.0], reach) {
+            Some(hit) if world.walkable(&hit, WALKABLE) => {
+                next.position[1] = py + STEP_HEIGHT - hit.distance;
+                next.grounded = true;
+            }
+            // Une pente trop raide arrête comme un mur.
+            Some(hit) if hit.distance < STEP_HEIGHT => {
+                next.position = from;
+                break;
+            }
+            _ => next.grounded = false,
+        }
+        let along = (next.position[0] - from[0]) * x + (next.position[2] - from[2]) * z;
+        if along < 0.1 * part {
+            break;
+        }
+    }
+    next
+}
+
 /// Vol libre (bac à sable hors ligne, pour se placer sur une carte) : pas de
 /// gravité, saut pour monter, [`DESCEND`] pour descendre, collisions avec
 /// les murs, sols et plafonds. Renvoie aussi `true` quand le joueur se pose
@@ -387,15 +438,7 @@ pub fn step_fly(
     next.pitch = command.pitch.clamp(-MAX_PITCH, MAX_PITCH);
     next.bend(false, dt, Some(world));
     let height = next.height();
-    let (sin, cos) = command.yaw.sin_cos();
-    let (forward, right) = (axis(command.forward), axis(command.right));
-    let mut x = sin * forward - cos * right;
-    let mut z = cos * forward + sin * right;
-    let length = (x * x + z * z).sqrt();
-    if length > 1.0 {
-        x /= length;
-        z /= length;
-    }
+    let (x, z) = heading(command);
     let up = f32::from(u8::from(command.buttons & JUMP != 0))
         - f32::from(u8::from(command.buttons & DESCEND != 0));
     next.velocity = [x * FLY_SPEED, up * FLY_CLIMB, z * FLY_SPEED];
