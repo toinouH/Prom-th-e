@@ -20,6 +20,7 @@ internal static class Dump
     private const ushort Graph = 0x01B;
     private const ushort HeroSheet = 0x075;
     private const ushort Loadout = 0x09E;
+    private const ushort Stat = 0x130;
 
     public static int Hero(string game, string wanted, string output)
     {
@@ -70,7 +71,7 @@ internal static class Dump
                 // jeu : on ne suit que celles du héros.
                 var follow = teResourceGUID.Type(next) switch
                 {
-                    Graph => true,
+                    Graph or Stat => true,
                     Entity => kind is HeroSheet or Entity,
                     Loadout => kind is HeroSheet,
                     _ => false,

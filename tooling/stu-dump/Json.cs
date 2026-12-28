@@ -7,6 +7,7 @@ using System.Runtime.Serialization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using DataTool.Helper;
 using TankLib;
 using TankLib.STU;
 
@@ -16,6 +17,8 @@ namespace StuDump;
 /// un `$id`, et n'est écrite qu'une fois ; ensuite, seulement `$ref`.
 internal sealed class Json
 {
+    private const ushort DisplayText = 0x07C;
+
     private readonly MemoryStream _bytes = new();
     private readonly Utf8JsonWriter _out;
     private readonly Dictionary<object, int> _seen = new(ReferenceEqualityComparer.Instance);
@@ -76,7 +79,10 @@ internal sealed class Json
             return;
         }
         Assets.Add(asset);
-        _out.WriteStringValue(teResourceGUID.AsString(asset));
+        var name = teResourceGUID.AsString(asset);
+        // Texte affiché par le jeu : le lire évite d'avoir à le chercher.
+        var text = teResourceGUID.Type(asset) == DisplayText ? IO.GetCleanString(asset) : null;
+        _out.WriteStringValue(text is null ? name : $"{name} {text}");
     }
 
     private void List(IEnumerable list)

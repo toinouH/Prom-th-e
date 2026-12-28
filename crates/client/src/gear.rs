@@ -287,10 +287,9 @@ pub struct Hands {
     pub status: Status,
 }
 
-/// Champ de vision vertical des mains et de l'arme, en degrés. DataTool
-/// n'exporte pas la fiche du jeu qui décrit cette vue (issue #5) ; mesuré sur
-/// des images du jeu : le même convient à Tracer et à Soldat 76.
-const HAND_FOV: f32 = 51.0;
+/// Champ de vision vertical des mains et de l'arme, en degrés : `m_4B75D84E`
+/// de `STUFirstPersonComponent`, le même pour Tracer et Soldat 76.
+const HAND_FOV: f32 = 50.0;
 
 /// Agrandissement des mains et de l'arme par rapport au décor.
 pub fn hand_zoom(camera: &ModelCamera) -> f32 {
