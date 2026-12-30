@@ -90,7 +90,8 @@ fn native_client_plays_against_the_server() {
     });
     let travelled = moved.position[2] - start.position[2];
     assert!(
-        (travelled - 30.0 * 0.016 * promethee_sim::MOVE_SPEED).abs() < 0.01,
+        // Le départ n'est pas tout à fait instantané.
+        (0.0..0.1).contains(&(30.0 * 0.016 * promethee_sim::MOVE_SPEED - travelled)),
         "parcouru {travelled} m"
     );
 
@@ -221,7 +222,7 @@ fn a_soldier_sprints_and_launches_rockets() {
     });
     let run = after.position[2] - start.position[2];
     let expected = 20.0 * 0.016 * promethee_sim::MOVE_SPEED * 1.5;
-    assert!((run - expected).abs() < 0.01, "{run} m");
+    assert!((0.0..0.1).contains(&(expected - run)), "{run} m");
     let [dx, dz] = [0, 2].map(|k| place[k] - after.position[k]);
     handle
         .commands

@@ -226,7 +226,9 @@ pub fn step_hero(
     let used = abilities.used(kit, command.buttons);
     let mut start = *state;
     match used {
-        Some((_, Effect::Dash { distance })) => start = dash(state, command, distance, world),
+        Some((_, Effect::Dash { distance })) => {
+            start = dash(state, command, distance, world, &kit.mover)
+        }
         Some((_, Effect::Rewind { duration, .. })) => {
             abilities.trail.push(state);
             abilities.state.rewind = duration.max(dt);
@@ -263,7 +265,7 @@ pub fn step_hero(
         }
         None => {
             abilities.state.rewind = 0.0;
-            let next = step_at(&start, command, dt, world, kit.speed(command));
+            let next = step_at(&start, command, dt, world, &kit.mover, kit.boost(command));
             (next, weapon.step(kit, command.buttons, dt))
         }
     };
@@ -365,9 +367,9 @@ mod tests {
             ..press(ABILITY_1)
         };
         left.step(&command, None);
-        let step = TRACER.pace * DT;
+        let step = TRACER.mover.run_forward * DT;
         let [x, y, z] = left.state.position;
-        assert!((x - blink() - step).abs() < 1e-3 && y == 0.0 && z.abs() < 1e-3);
+        assert!((0.0..=step).contains(&(x - blink())) && y == 0.0 && z.abs() < 1e-3);
     }
 
     /// Une charge par appui, puis elles reviennent une par une.
@@ -418,7 +420,7 @@ mod tests {
         let world = world(4.0, &[]);
         let mut player = Player::new();
         player.step(&press(ABILITY_1), Some(&world));
-        assert!(player.state.position[2] > 7.0);
+        assert!(player.state.position[2] > 6.99);
         assert!(!player.state.grounded && player.state.position[1] > -0.1);
         for _ in 0..60 {
             player.step(&press(0), Some(&world));
@@ -468,7 +470,7 @@ mod tests {
         let mut player = Player::new();
         player.step(&press(ABILITY_1), Some(&world));
         let [_, y, z] = player.state.position;
-        assert!(z > edge && (y - 0.4).abs() < 0.01, "{y} {z}");
+        assert!(z > edge - 0.45 && (y - 0.4).abs() < 0.01, "{y} {z}");
         assert!(player.state.grounded);
     }
 

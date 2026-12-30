@@ -11,7 +11,8 @@ use std::borrow::Cow;
 
 use crate::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
 use crate::combat::{FIRE, ROCKETS, TRAINING_RIFLE, Weapon};
-use crate::{CROUCH, Command, MOVE_SPEED, SPRINT};
+use crate::mover::Mover;
+use crate::{CROUCH, Command, SPRINT};
 
 /// Roquettes : un projectile qui vole droit et explose au premier obstacle.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,10 +35,8 @@ pub struct Rockets {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kit {
     pub weapon: Weapon,
-    /// Vitesse au sol, en m/s.
-    pub pace: f32,
-    /// La même en reculant.
-    pub retreat: f32,
+    /// Fiche de déplacement.
+    pub mover: Mover,
     /// Facteur de vitesse en course ; `None` : ne court pas.
     pub sprint: Option<f32>,
     pub rockets: Option<Rockets>,
@@ -47,8 +46,7 @@ pub struct Kit {
 /// Héros sans particularité : l'arme d'entraînement.
 pub const TRAINING: Kit = Kit {
     weapon: TRAINING_RIFLE,
-    pace: MOVE_SPEED,
-    retreat: MOVE_SPEED * 0.9,
+    mover: Mover::COMMON,
     sprint: None,
     rockets: None,
     abilities: [None, None],
@@ -68,8 +66,7 @@ pub const SOLDIER_76: Kit = Kit {
         falloff: [30.0, 55.0],
         far: 0.5,
     },
-    pace: MOVE_SPEED,
-    retreat: MOVE_SPEED * 0.9,
+    mover: Mover::COMMON,
     sprint: Some(1.5),
     rockets: Some(Rockets {
         name: Cow::Borrowed("Roquettes"),
@@ -98,8 +95,12 @@ pub const TRACER: Kit = Kit {
         falloff: [10.0, 20.0],
         far: 0.3,
     },
-    pace: 6.0,
-    retreat: 5.4,
+    mover: Mover {
+        run_forward: 6.0,
+        run_backward: 5.4,
+        run_strafe: 6.0,
+        ..Mover::COMMON
+    },
     sprint: None,
     rockets: None,
     abilities: [
@@ -142,13 +143,10 @@ impl Kit {
             && command.forward > 0
     }
 
-    /// Vitesse au sol pendant cette commande, en m/s.
-    pub fn speed(&self, command: &Command) -> f32 {
-        match self.sprint {
-            Some(factor) if self.sprinting(command) => self.pace * factor,
-            _ if command.forward < 0 => self.retreat,
-            _ => self.pace,
-        }
+    /// Ce qui multiplie les vitesses de [`Self::mover`] pendant cette commande.
+    pub fn boost(&self, command: &Command) -> f32 {
+        let factor = self.sprint.filter(|_| self.sprinting(command));
+        factor.unwrap_or(1.0)
     }
 }
 
@@ -156,19 +154,6 @@ impl Kit {
 mod tests {
     use super::*;
     use crate::combat::WeaponState;
-
-    #[test]
-    fn walking_back_is_slower() {
-        let speed = |forward, right| {
-            TRACER.speed(&Command {
-                forward,
-                right,
-                ..Command::default()
-            })
-        };
-        assert_eq!([speed(127, 0), speed(0, 127), speed(127, 127)], [6.0; 3]);
-        assert_eq!([speed(-127, 0), speed(-127, 127)], [5.4; 2]);
-    }
 
     /// Deux balles par tir : quarante balles font vingt tirs, en une seconde.
     #[test]
@@ -189,8 +174,8 @@ mod tests {
             buttons: SPRINT,
             ..Command::default()
         };
-        assert_eq!(SOLDIER_76.speed(&run), MOVE_SPEED * 1.5);
-        assert_eq!(TRAINING.speed(&run), MOVE_SPEED);
+        assert_eq!(SOLDIER_76.boost(&run), 1.5);
+        assert_eq!(TRAINING.boost(&run), 1.0);
         for slow in [
             Command {
                 forward: -127,
@@ -212,7 +197,7 @@ mod tests {
             Command { buttons: 0, ..run },
         ] {
             assert!(!SOLDIER_76.sprinting(&slow), "{slow:?}");
-            assert!(SOLDIER_76.speed(&slow) <= MOVE_SPEED, "{slow:?}");
+            assert_eq!(SOLDIER_76.boost(&slow), 1.0, "{slow:?}");
         }
     }
 }

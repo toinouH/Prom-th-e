@@ -11,11 +11,13 @@
 //! qui fait autorité, corrige la prédiction du client.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
 use promethee_sim::heroes::{self, Kit, Rockets};
+use promethee_sim::mover::Mover;
 use serde::{Deserialize, Serialize};
 
 /// Nom du fichier dans le paquet d'un héros.
@@ -28,20 +30,13 @@ pub const FORMAT: u32 = 1;
 pub struct AbilityFile {
     pub format: u32,
     pub abilities: Vec<AbilityEntry>,
-    /// Absent : les vitesses de Prométhée.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speeds: Option<Speeds>,
+    /// Fiche de déplacement : réglages de [`Mover::FIELDS`], par nom. Ceux qui
+    /// manquent restent ceux de Prométhée.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mover: BTreeMap<String, f32>,
     /// Capacités vues mais pas traduites, et pourquoi.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<Ignored>,
-}
-
-/// Vitesses au sol, en m/s.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Speeds {
-    pub forward: f32,
-    pub backward: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +114,8 @@ pub enum KitError {
         low: f32,
         high: f32,
     },
+    #[error("déplacement : réglage {0} inconnu")]
+    Mover(String),
     #[error("{0} : ce bouton ne convient pas à cet effet, ou sert deux fois")]
     Button(String),
 }
@@ -142,11 +139,12 @@ impl AbilityFile {
             abilities: [const { None }; SLOTS],
             ..base.clone()
         };
-        if let Some(speeds) = self.speeds {
-            for (what, value) in [("vitesse", speeds.forward), ("recul", speeds.backward)] {
-                within("déplacement", what, value, 0.5, 20.0)?;
-            }
-            (kit.pace, kit.retreat) = (speeds.forward, speeds.backward);
+        for (name, value) in &self.mover {
+            let known = Mover::FIELDS.iter().find(|(field, ..)| field == name);
+            let known = known.zip(kit.mover.field(name));
+            let ((what, low, high), field) = known.ok_or_else(|| KitError::Mover(name.clone()))?;
+            within("déplacement", what, *value, *low, *high)?;
+            *field = *value;
         }
         let mut buttons = Vec::new();
         for entry in &self.abilities {
@@ -284,6 +282,25 @@ mod tests {
         ],
         "ignored": [{ "name": "Bombe", "reason": "capacité ultime" }]
     }"#;
+
+    #[test]
+    fn a_movement_sheet_replaces_only_what_it_names() {
+        let file = |name: &str, value: f32| AbilityFile {
+            format: FORMAT,
+            abilities: Vec::new(),
+            mover: [(name.to_owned(), value)].into(),
+            ignored: Vec::new(),
+        };
+        let kit = file("jump", 7.5).apply(&heroes::TRACER).unwrap();
+        let expected = Mover {
+            jump: 7.5,
+            ..heroes::TRACER.mover
+        };
+        assert_eq!(kit.mover, expected);
+        assert!(file("jump", f32::NAN).apply(&heroes::TRACER).is_err());
+        assert!(file("jump", 900.0).apply(&heroes::TRACER).is_err());
+        assert!(file("saut", 6.0).apply(&heroes::TRACER).is_err());
+    }
 
     #[test]
     fn extracted_values_replace_ours() {

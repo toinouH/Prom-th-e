@@ -543,7 +543,7 @@ impl HeroModel {
         let kit = heroes::kit(&package.name);
         Ok(Self {
             pair: kit.weapon.rounds > 1,
-            pace: kit.pace,
+            pace: kit.mover.run_forward,
             weapon: gear(model::WEAPON_FILE, screens.collect()),
             arms: gear(model::ARMS_FILE, Vec::new()),
             effects: Effects::new(sprites.collect(), rocket, abilities).map(Arc::new),

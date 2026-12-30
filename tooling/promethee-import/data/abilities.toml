@@ -33,9 +33,32 @@ effect = "projectile"
 id = "00000000008F"
 effect = "sprint"
 
-# Vitesses au sol, dans la fiche de déplacement du héros. DataTool ne connaît
-# pas le nom de ces champs : ce sont les seuls à suivre la vitesse connue de
-# chaque héros (le second en vaut 90 %).
-[speeds]
-forward = "m_CFD3E635"
-backward = "m_61D6B4E9"
+# Fiche de déplacement du héros (STUCharacterMoverComponent) : nos réglages
+# (crates/sim/src/mover.rs) et leurs champs. DataTool ne connaît pas leur nom ;
+# leur sens vient d'ORPHEUS (MIT, rust/crates/assets/src/movers.rs).
+[mover]
+height = "m_1972C687"
+radius = "m_7A70E3E3"
+lift = "m_4A576BC2"
+crouch_height = "m_03E04168"
+crouch_lift = "m_D97B3735"
+footing = "m_D4AE9D05"
+slope = "m_AEBAD1B0"
+step_down = "m_08FFAA0A"
+run_forward = "m_CFD3E635"
+run_backward = "m_61D6B4E9"
+run_strafe = "m_19452F15"
+crouch_forward = "m_B470B8DA"
+crouch_backward = "m_AA6F4CE1"
+crouch_strafe = "m_0DDD18C3"
+accel_ground = "m_DAA0618B"
+accel_air = "m_E631BA84"
+brake_ground = "m_E0A0FE25"
+brake_ground_from = "m_6F25AA23"
+brake_ground_more = "m_4E03E892"
+brake_air = "m_142DA8D4"
+brake_air_from = "m_031FE7EE"
+brake_air_more = "m_8895A9C8"
+jump = "m_EC289987"
+gravity = "m_C2C40969"
+terminal = "m_B74245E8"

@@ -12,7 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored, Speeds};
+use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored};
+use promethee_sim::mover::Mover;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,18 +34,12 @@ struct Table {
     effects: Vec<Sign>,
     #[serde(rename = "loadout", default)]
     loadouts: Vec<Correction>,
-    speeds: Fields,
+    /// Réglage de [`Mover`], et son champ dans la fiche du jeu.
+    mover: BTreeMap<String, String>,
 }
 
-/// Fiche de déplacement d'un personnage, et ses champs utiles.
+/// Fiche de déplacement d'un personnage.
 const MOVER: &str = "\"STUCharacterMoverComponent\"";
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fields {
-    forward: String,
-    backward: String,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -345,7 +340,7 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
     let mut file = AbilityFile {
         format: FORMAT,
         abilities: Vec::new(),
-        speeds: speeds(folder, &table.speeds)?,
+        mover: mover(folder, &table.mover)?,
         ignored: Vec::new(),
     };
     let (mut aliases, mut graphs) = (Aliases::new(), Vec::new());
@@ -392,9 +387,12 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
     })
 }
 
-/// Vitesses de la fiche de déplacement du héros ; `None` si l'export n'en a pas
-/// exactement une.
-fn speeds(folder: &Path, fields: &Fields) -> Result<Option<Speeds>, String> {
+/// Fiche de déplacement du héros ; vide si l'export n'en a pas exactement une.
+/// Une valeur hors de ses bornes est laissée de côté.
+fn mover(
+    folder: &Path,
+    fields: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, f32>, String> {
     let mut found = Vec::new();
     for file in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
         let path = file.map_err(|e| e.to_string())?.path();
@@ -404,18 +402,25 @@ fn speeds(folder: &Path, fields: &Fields) -> Result<Option<Speeds>, String> {
         }
         let text = std::fs::read_to_string(&path);
         let text = text.map_err(|e| format!("{} : {e}", path.display()))?;
-        let Some((_, mover)) = text.split_once(MOVER) else {
+        let Some((_, sheet)) = text.split_once(MOVER) else {
             continue;
         };
-        let field = |name: &str| -> Option<f32> {
-            let (_, value) = mover.split_once(&format!("\"{name}\":"))?;
-            value.split([',', '}', '\n']).next()?.trim().parse().ok()
+        // Que des nombres : la fiche s'arrête à sa première accolade.
+        let sheet = sheet.split('}').next().unwrap_or_default();
+        let read = |(name, field): (&String, &String)| {
+            let (_, value) = sheet.split_once(&format!("\"{field}\":"))?;
+            let value: f32 = value.split([',', '\n']).next()?.trim().parse().ok()?;
+            let (_, low, high) = Mover::FIELDS.iter().find(|(known, ..)| known == name)?;
+            (*low..=*high)
+                .contains(&value)
+                .then(|| (name.clone(), value))
         };
-        found.extend(field(&fields.forward).zip(field(&fields.backward)));
+        found.push(fields.iter().filter_map(read).collect());
     }
-    Ok(match found[..] {
-        [(forward, backward)] => Some(Speeds { forward, backward }),
-        _ => None,
+    Ok(if found.len() == 1 {
+        found.remove(0)
+    } else {
+        BTreeMap::new()
     })
 }
 
@@ -473,15 +478,12 @@ pub fn report(file: &AbilityFile) -> Vec<String> {
     });
     let ignored = file.ignored.iter();
     let ignored = ignored.map(|i| format!("{} : pas traduite, {}", i.name, i.reason));
-    let speeds = file.speeds.map(|speeds| {
-        let (forward, backward) = (speeds.forward, speeds.backward);
-        format!("déplacement : {forward} m/s, {backward} en reculant")
+    let speed = file.mover.get("run_forward");
+    let mover = speed.map(|speed| {
+        let count = file.mover.len();
+        format!("fiche de déplacement : {count} réglages, {speed} m/s")
     });
-    speeds
-        .into_iter()
-        .chain(translated)
-        .chain(ignored)
-        .collect()
+    mover.into_iter().chain(translated).chain(ignored).collect()
 }
 
 #[cfg(test)]
@@ -489,28 +491,28 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Une seule fiche de déplacement : ses vitesses ; aucune, ou deux : rien.
+    /// Une seule fiche de déplacement : ses réglages ; aucune, ou deux : rien.
     #[test]
-    fn speeds_come_from_the_only_movement_sheet() {
-        let folder = std::env::temp_dir().join(format!("vitesses-{}", std::process::id()));
+    fn a_hero_has_only_one_movement_sheet() {
+        let folder = std::env::temp_dir().join(format!("fiche-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let fields = Table::builtin().speeds;
+        let fields = Table::builtin().mover;
+        // Chaque réglage du jeu est lu, et existe chez nous.
+        assert_eq!(fields.len(), Mover::FIELDS.len());
         let sheet = |name: &str, value: &Value| {
             let text = serde_json::to_string_pretty(value).unwrap();
             std::fs::write(folder.join(name), text).unwrap();
         };
-        assert_eq!(speeds(&folder, &fields), Ok(None));
-        let mover = json!({ "0x1": { "$type": "STUCharacterMoverComponent",
-            fields.forward.as_str(): 6, fields.backward.as_str(): 5.4 } });
-        sheet("1.003.json", &mover);
+        assert_eq!(mover(&folder, &fields), Ok(BTreeMap::new()));
+        let own = json!({ "0x1": { "$type": "STUCharacterMoverComponent",
+            fields["run_forward"].as_str(): 6, fields["jump"].as_str(): -1 },
+            "0x2": { fields["slope"].as_str(): 30 } });
+        sheet("1.003.json", &own);
         sheet("2.003.json", &json!({ "$type": "Autre" }));
-        let found = Speeds {
-            forward: 6.0,
-            backward: 5.4,
-        };
-        assert_eq!(speeds(&folder, &fields), Ok(Some(found)));
-        sheet("3.003.json", &mover);
-        assert_eq!(speeds(&folder, &fields), Ok(None));
+        let found = BTreeMap::from([("run_forward".to_owned(), 6.0)]);
+        assert_eq!(mover(&folder, &fields), Ok(found));
+        sheet("3.003.json", &own);
+        assert_eq!(mover(&folder, &fields), Ok(BTreeMap::new()));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

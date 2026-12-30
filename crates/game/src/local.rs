@@ -19,7 +19,8 @@ use glam::Vec3;
 use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Abilities, step_hero};
 use promethee_sim::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
 use promethee_sim::heroes::{Kit, TRAINING};
-use promethee_sim::{CROUCH, DESCEND, JUMP, MOVE_SPEED, step_at};
+use promethee_sim::mover::Mover;
+use promethee_sim::{CROUCH, DESCEND, JUMP, step_at};
 
 /// Commandes gardées pour rejouer après une correction.
 pub const MAX_REPLAY: usize = 128;
@@ -173,7 +174,8 @@ impl LocalPlayer {
         }
         let mut fired = Fired::default();
         if let (Some(world), true) = (&self.world, self.flying) {
-            let (next, landed) = promethee_sim::step_fly(&self.predicted, &command, dt, world);
+            let (next, landed) =
+                promethee_sim::step_fly(&self.predicted, &command, dt, world, &self.kit.mover);
             self.predicted = next;
             if let Some(weapon) = &mut self.weapon {
                 fired = weapon.step(&self.kit, command.buttons, dt);
@@ -221,7 +223,7 @@ impl LocalPlayer {
     fn advance(&self, step: &mut Step, dt: f32) -> Fired {
         let world = self.world.as_deref();
         let Some(weapon) = &mut step.weapon else {
-            step.state = step_at(&step.state, &step.command, dt, world, MOVE_SPEED);
+            step.state = step_at(&step.state, &step.command, dt, world, &Mover::COMMON, 1.0);
             return Fired::default();
         };
         let gear = (weapon, &mut step.abilities);
@@ -489,7 +491,8 @@ mod tests {
             ..LocalPlayer::default()
         };
         player.predict(&run, DT);
-        assert!((player.predicted.position[2] - MOVE_SPEED * DT).abs() < 1e-5);
+        let expected = step(&PlayerState::at([0.0; 3]), &player.history[0].command, DT);
+        assert_eq!(player.predicted.position, expected.position);
         player.weapon = Some(WeaponState::full(&SOLDIER_76.weapon));
         for _ in 0..10 {
             player.predict(&run, DT);
