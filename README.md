@@ -235,6 +235,6 @@ Le client embarque le SPIR-V (bureau) et le WGSL (navigateur). Les autres traduc
 
 Chaque fichier source porte son identifiant SPDX (`SPDX-License-Identifier`). Le client ne dépend jamais du code GPL.
 
-Le protocole réseau s'appuie sur la crate `orpheus-wire` d'[ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT, © 2026 Arlecchino, © 2026 leafall903 et les contributeurs d'ORPHEUS), figée à un commit dans `Cargo.toml` ; la lecture du canal de messages de partie (`crates/client-net/src/orpheus/channel.rs`) en est portée. Voir [`tooling/`](tooling/) pour la chaîne d'assets.
+Le protocole réseau s'appuie sur la crate `orpheus-wire` d'[ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT, © 2026 Arlecchino, © 2026 leafall903 et les contributeurs d'ORPHEUS), figée à un commit dans `Cargo.toml` ; la lecture du canal de messages de partie (`crates/client-net/src/orpheus/channel.rs`) en est portée, comme le sens de la fiche de déplacement et sa loi de vitesse (`crates/sim/src/mover.rs`). Voir [`tooling/`](tooling/) pour la chaîne d'assets.
 
 Overwatch et ses assets appartiennent à leurs ayants droit ; ce projet n'est ni affilié à Blizzard Entertainment ni approuvé par elle.
