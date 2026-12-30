@@ -24,6 +24,8 @@ use promethee_sim::{CROUCH_SPEED, MOVE_SPEED};
 const LEG_LENGTH: f32 = 0.9;
 /// Passage de l'envol à la pose de chute, en secondes.
 const LANDING: f32 = 0.1;
+/// Vitesse de chute d'une réception entière, en m/s.
+const FULL_LANDING: f32 = 5.0;
 /// Au-delà, un déplacement est une téléportation, en m/s.
 const JUMP_CUT: f32 = 40.0;
 
@@ -113,6 +115,36 @@ impl Cast {
     }
 }
 
+impl Landed {
+    /// Superpose la réception de sa direction, ou celle sur place.
+    fn over(&self, full: &Armature, pose: &mut [Local], now: f64) {
+        let age = (now - self.at) as f32;
+        let mut shares = Vec::new();
+        for (kind, share) in [("", 1.0 - self.run), ("sprint_", self.run)] {
+            let known = |name: &str| full.clips.contains_key(&format!("{kind}{name}"));
+            let ways: Vec<usize> = (0..8).filter(|way| known(&format!("land_{way}"))).collect();
+            let gone = match (ways.is_empty(), known("land")) {
+                (true, _) => 0.0,
+                (false, false) => 1.0,
+                (false, true) => smooth(self.toward.length() / 2.5),
+            };
+            let ways = between(&ways, self.toward);
+            let ways = ways.map(|(way, part)| (format!("_{way}"), part * gone));
+            for (way, part) in ways.into_iter().chain([(String::new(), 1.0 - gone)]) {
+                let clip = full.clips.get(&format!("{kind}land{way}"));
+                let Some(clip) = clip.filter(|clip| age < clip.duration()) else {
+                    continue;
+                };
+                let weight = share * part * self.force;
+                if weight > 1e-3 {
+                    shares.push((clip, age / clip.duration(), weight));
+                }
+            }
+        }
+        superpose(full, pose, shares);
+    }
+}
+
 /// Tirs retenus pour le recul.
 pub const RECENT: usize = 6;
 /// Fondu d'une animation de tir dans la suivante, en secondes. Mesuré à
@@ -189,8 +221,21 @@ pub struct Animator {
     /// Vitesse verticale précédente, et saut repris sans toucher le sol.
     climb: f32,
     bounce: bool,
+    /// En l'air à l'image précédente, et dernière réception.
+    flying: bool,
+    landed: Option<Landed>,
     /// Dernière pose, et ce dont elle vient.
     shown: Option<(Motion, Posed)>,
+}
+
+/// Une réception : quand, dans quelle direction, en sprint ou non, et avec
+/// quelle force (0 à 1).
+#[derive(Clone, Copy, Debug)]
+struct Landed {
+    at: f64,
+    toward: Vec3,
+    run: f32,
+    force: f32,
 }
 
 /// Une pose, et la place de l'arme (repère du personnage) s'il en tient une.
@@ -264,8 +309,19 @@ impl Animator {
                 self.leap = Some(now);
             }
             self.leap = self.leap.filter(|_| airborne);
+            if self.flying && !airborne {
+                self.landed = Some(Landed {
+                    at: now,
+                    toward: self.velocity.with_y(0.0),
+                    run: self.run,
+                    force: smooth(-self.climb / FULL_LANDING),
+                });
+            }
+            self.flying = airborne;
             self.climb = local.y;
-            self.air += (f32::from(u8::from(airborne)) - self.air) * ease(12.0);
+            // L'impulsion est brève : un saut quitte le sol d'un coup.
+            let rate = if self.leap.is_some() { 30.0 } else { 12.0 };
+            self.air += (f32::from(u8::from(airborne)) - self.air) * ease(rate);
             // Sans appui, le corps ne se retourne pas d'un coup quand le joueur
             // change de direction ; sauf les bras, pour tirer.
             let free = airborne && motion.shot.is_none();
@@ -371,17 +427,24 @@ impl Animator {
             let ways = ways.map(|(way, part)| (format!("_{way}"), part * gone));
             for (way, part) in ways.into_iter().chain([(String::new(), 1.0 - gone)]) {
                 let weight = self.air * share * part;
+                // Impulsion, si on l'a, puis envol.
+                let push = format!("{kind}leap{way}");
+                let pushing = full.clips.get(&push).map_or(0.0, |clip| clip.duration());
                 let name = format!("{kind}jump{way}");
                 let leap = self.leap.zip(full.clips.get(&name));
-                let (part, rising) = leap.map_or((1.0, 0.0), |(start, clip)| {
-                    let since = (now - start) as f32;
-                    let left = clip.duration() - since;
-                    // Rebond : la pose de chute rejoint l'envol sans à-coup.
-                    let join = if self.bounce { since / LANDING } else { 1.0 };
-                    let rising = smooth(left / LANDING) * smooth(join);
-                    ((since / clip.duration()).min(1.0), rising)
+                let (since, length) = leap.map_or((1.0, 0.0), |(start, clip)| {
+                    ((now - start) as f32, clip.duration())
                 });
-                add(&name, part, weight * rising);
+                // Rebond : la pose de chute rejoint l'envol sans à-coup.
+                let join = if self.bounce { since / LANDING } else { 1.0 };
+                let left = pushing + length - since;
+                let rising = smooth(left / LANDING) * smooth(join);
+                if since < pushing {
+                    add(&push, since / pushing, weight * rising);
+                } else {
+                    let part = (since - pushing) / length.max(1e-3);
+                    add(&name, part.min(1.0), weight * rising);
+                }
                 add(&format!("{kind}fall{way}"), 0.0, weight * (1.0 - rising));
             }
         }
@@ -401,6 +464,9 @@ impl Animator {
         let mut pose = blend(full, &shares);
         if let Some(part) = motion.reload {
             reload(full, &mut pose, part);
+        }
+        if let Some(landed) = &self.landed {
+            landed.over(full, &mut pose, now);
         }
         if let Some(cast) = motion.cast {
             if let Some((clip, part, weight)) = cast.whole(full) {
@@ -1154,6 +1220,28 @@ mod tests {
                 assert!((height - 60.0).abs() < 0.5, "{height}");
             }
         }
+    }
+
+    /// Toucher le sol se retient avec sa force ; descendre une marche, presque
+    /// pas.
+    #[test]
+    fn a_landing_is_as_strong_as_the_fall() {
+        let rig = animated();
+        let force = |drop: f32| {
+            let mut animator = Animator::default();
+            for index in 0..80u32 {
+                let height = (1.0 - index as f32 * DT as f32 * drop).max(0.0);
+                let motion = Motion {
+                    position: Vec3::Y * height,
+                    airborne: Some(height > 0.0),
+                    ..default()
+                };
+                animator.update(&rig, &motion, f64::from(index) * DT);
+            }
+            animator.landed.map(|landed| landed.force)
+        };
+        assert_eq!(force(8.0), Some(1.0));
+        assert!(force(1.0).is_none_or(|force| force < 0.2));
     }
 
     /// Saut maintenu : chaque rebond rejoue l'envol, même si le sol n'est

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! Animations des capacités, d'après les tables du jeu.
+//! Animations des capacités et des sauts, d'après les tables du jeu.
 //!
 //! Le graphe d'une capacité joue une animation par son alias (`.014`), le même
 //! pour le corps, les bras et l'arme. Chacun a sa table (`.021`) : à un alias
 //! correspond un arbre (`.020`) et ses fichiers. Rien n'est deviné d'après le
 //! mouvement ; un alias absent de la table est simplement laissé de côté.
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use promethee_kits::Button;
 use serde_json::Value;
@@ -30,6 +30,8 @@ struct Entry {
     clips: Vec<Option<String>>,
     /// Enchaîné quand l'animation finit.
     end: Option<String>,
+    /// Pareil, mais selon le cas : son numéro (`.06E`), et l'animation.
+    ends: Vec<(u32, String)>,
 }
 
 /// Tables d'un export de `stu-dump`.
@@ -65,12 +67,26 @@ fn entries(set: &Value) -> HashMap<u64, Entry> {
             let ids = data.filter_map(|data| data["m_animationID"].as_u64());
             clips = ids.map(|id| Some(format!("{id:012X}"))).collect();
         }
-        let end = match list(&item["m_onFinished"]["m_slotAnims"]) {
+        let slots = list(&item["m_onFinished"]["m_slotAnims"]);
+        let end = match slots {
             [only] => number(&only["m_animation"]),
             _ => None,
         };
+        let slot = |slot: &Value| {
+            let id = u32::from_str_radix(&number(&slot["m_animSlotID"])?, 16).ok()?;
+            Some((id, number(&slot["m_animation"])?))
+        };
+        let ends = slots.iter().filter_map(slot).collect();
         let tree = number(&item["m_C0214513"])?;
-        Some((alias.as_u64()?, Entry { tree, clips, end }))
+        Some((
+            alias.as_u64()?,
+            Entry {
+                tree,
+                clips,
+                end,
+                ends,
+            },
+        ))
     });
     items.collect()
 }
@@ -137,6 +153,9 @@ impl Moves {
             return;
         };
         let files = files(&path.parent().unwrap_or(Path::new(".")).join("Animations"));
+        for kind in ["", "sprint_"] {
+            leaps(table, &files, kind, roles);
+        }
         let idle = roles.get("idle").map(|(path, _)| path.clone());
         for (button, aliases) in &self.aliases {
             let button = match button {
@@ -176,11 +195,145 @@ impl Moves {
     }
 }
 
+/// Directions d'un saut, dans l'ordre du jeu : avant, avant-droite, droite…
+const TURNS: [usize; 8] = [0, 7, 6, 5, 4, 3, 2, 1];
+
+/// Complète les sauts reconnus au mouvement par ce que dit la table : son
+/// entrée est celle où ils se trouvent. Un saut y a quatre temps de même
+/// longueur, une place par direction et une sur place : impulsion (`leap`),
+/// envol (`jump`), chute (`fall`), et un quatrième qui ne sert pas ici ; puis la
+/// réception (`land`), choisie par numéro quand il finit.
+fn leaps(
+    table: &HashMap<u64, Entry>,
+    files: &BTreeMap<String, PathBuf>,
+    kind: &str,
+    roles: &mut Roles,
+) {
+    let known = |name: &str| {
+        let (path, _) = roles.get(&format!("{kind}{name}"))?;
+        Some(path.file_stem()?.to_str()?.to_owned())
+    };
+    // Directions de chaque temps ; sur place vient en dernier.
+    let layout = |entry: &Entry| match entry.clips.len() {
+        36 => Some(&TURNS[..]),
+        20 => Some(&WAYS[..]),
+        _ => None,
+    };
+    let names: Vec<(usize, Option<usize>, String)> = ["jump", "fall"]
+        .into_iter()
+        .zip(1..)
+        .flat_map(|(name, time)| {
+            (0..8)
+                .map(Some)
+                .chain([None])
+                .map(move |way| (name, time, way))
+        })
+        .filter_map(|(name, time, way)| {
+            let name = way.map_or(name.to_owned(), |way| format!("{name}_{way}"));
+            Some((time, way, known(&name)?))
+        })
+        .collect();
+    // Combien de fichiers reconnus sont bien à leur place.
+    let agreed = |entry: &Entry, ways: &[usize]| {
+        let there = |(time, way, clip): &&(usize, Option<usize>, String)| {
+            let at = way.map_or(Some(ways.len()), |way| ways.iter().position(|w| *w == way));
+            at.is_some_and(|at| entry.clips[time * (ways.len() + 1) + at].as_ref() == Some(clip))
+        };
+        names.iter().filter(there).count()
+    };
+    let found = table
+        .iter()
+        .filter_map(|(alias, entry)| {
+            let ways = layout(entry)?;
+            Some((agreed(entry, ways), std::cmp::Reverse(*alias), entry, ways))
+        })
+        .max_by_key(|(count, alias, ..)| (*count, *alias));
+    let Some((_, _, entry, ways)) = found.filter(|(count, ..)| count * 2 > names.len()) else {
+        return;
+    };
+    let mut add = |name: String, clip: &str, way: Use| {
+        if let Some(path) = files.get(clip) {
+            roles.insert(format!("{kind}{name}"), (path.clone(), way));
+        }
+    };
+    let times = [
+        ("leap", Use::Whole),
+        ("jump", Use::Whole),
+        ("fall", Use::First),
+    ];
+    for (time, (name, way)) in times.into_iter().enumerate() {
+        let clip = |at: usize| entry.clips[time * (ways.len() + 1) + at].as_deref();
+        if let Some(clip) = clip(ways.len()) {
+            add(name.to_owned(), clip, way);
+        }
+        for (at, turn) in ways.iter().enumerate() {
+            if let Some(clip) = clip(at) {
+                add(format!("{name}_{turn}"), clip, way);
+            }
+        }
+    }
+    for (id, clip) in &entry.ends {
+        match id {
+            1 => add("land".to_owned(), clip, Use::Layer),
+            2..=9 => add(
+                format!("land_{}", TURNS[*id as usize - 2]),
+                clip,
+                Use::Layer,
+            ),
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeSet;
+
+    /// Une table à quatre directions : les sauts reconnus la désignent, elle
+    /// donne l'impulsion et la réception, et corrige une direction.
+    #[test]
+    fn a_table_completes_the_recognised_jumps() {
+        let clips = (0..20).map(|at| Some(format!("{at:012X}")));
+        let entry = Entry {
+            clips: clips.collect(),
+            ends: vec![(1, "A1".to_owned()), (4, "A4".to_owned())],
+            ..Entry::default()
+        };
+        let other = Entry {
+            clips: vec![None; 36],
+            ..Entry::default()
+        };
+        let table = HashMap::from([(7, entry), (6, other)]);
+        let names = (0..20).map(|at| format!("{at:012X}"));
+        let names = names.chain(["A1".to_owned(), "A4".to_owned()]);
+        let files = names.map(|name| {
+            (
+                name.clone(),
+                PathBuf::from(format!("0/32/{name}.owanimclip")),
+            )
+        });
+        let files: BTreeMap<_, _> = files.collect();
+        let role = |clip: &str, way| (files[&format!("{clip:0>12}")].clone(), way);
+        let mut roles = Roles::from([
+            ("jump_0".to_owned(), role("5", Use::Whole)),
+            ("jump_6".to_owned(), role("6", Use::Whole)),
+            ("jump_2".to_owned(), role("9", Use::Whole)),
+            ("fall_0".to_owned(), role("A", Use::First)),
+        ]);
+        leaps(&table, &files, "", &mut roles);
+        assert_eq!(roles["leap_0"], role("0", Use::Whole));
+        assert_eq!(roles["leap"], role("4", Use::Whole));
+        assert_eq!(roles["jump"], role("9", Use::Whole));
+        assert_eq!(roles["jump_2"], role("8", Use::Whole));
+        assert_eq!(roles["fall"], role("E", Use::First));
+        assert_eq!(roles["land"].1, Use::Layer);
+        assert!(roles["land_6"].0.ends_with("A4.owanimclip"));
+        // Sans saut de sprint reconnu, rien n'est inventé.
+        leaps(&table, &files, "sprint_", &mut roles);
+        assert!(!roles.keys().any(|name| name.starts_with("sprint")));
+    }
 
     /// Export et fichiers inventés : un bond par direction, et un geste qui
     /// s'enchaîne.
