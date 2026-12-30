@@ -407,17 +407,19 @@ impl Game {
                 player.state = state;
                 player.last_command = command.sequence;
                 if fired.bullet {
-                    let shot = self.arena.fire(
-                        player.id,
-                        &player.state,
-                        &player.kit.weapon,
-                        command.seen,
-                        world,
-                    );
+                    let shot =
+                        self.arena
+                            .fire(player.id, &player.state, &player.kit, command.seen, world);
                     self.shots.push((self.tick, shot));
                 }
                 if let Some(rockets) = player.kit.rockets.as_ref().filter(|_| fired.rocket) {
-                    let shot = self.arena.launch(player.id, &player.state, rockets, world);
+                    let shot = self.arena.launch(
+                        player.id,
+                        &player.state,
+                        rockets,
+                        &player.kit.mover,
+                        world,
+                    );
                     self.shots.push((self.tick, shot));
                 }
             }

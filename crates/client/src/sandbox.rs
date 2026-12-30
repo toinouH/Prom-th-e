@@ -21,7 +21,6 @@ use client_render::ModelCamera;
 use promethee_sim::MAX_PITCH;
 use promethee_sim::abilities::Abilities;
 use promethee_sim::collision::flags;
-use promethee_sim::combat::eye_height;
 
 use crate::combat::{Combat, Offline};
 use crate::menu::Menu;
@@ -408,7 +407,7 @@ fn follow_camera(
 
     let position = shown_position(player, fixed.overstep_fraction());
     let crouch = shown_crouch(player, fixed.overstep_fraction());
-    let mut target = position + Vec3::Y * eye_height(crouch);
+    let mut target = position + Vec3::Y * player.kit.mover.eye_height(crouch);
     let (sin_yaw, cos_yaw) = input.yaw.sin_cos();
     let (sin_pitch, cos_pitch) = input.pitch.sin_cos();
     let look = Vec3::new(sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch);

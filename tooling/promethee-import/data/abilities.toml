@@ -35,13 +35,16 @@ effect = "sprint"
 
 # Fiche de déplacement du héros (STUCharacterMoverComponent) : nos réglages
 # (crates/sim/src/mover.rs) et leurs champs. DataTool ne connaît pas leur nom ;
-# leur sens vient d'ORPHEUS (MIT, rust/crates/assets/src/movers.rs).
+# leur sens vient d'ORPHEUS (MIT, rust/crates/assets/src/movers.rs). Les yeux
+# sont dans la fiche de la vue à la première personne (STUFirstPersonComponent).
 [mover]
 height = "m_1972C687"
 radius = "m_7A70E3E3"
 lift = "m_4A576BC2"
+eyes = "m_E29993A5"
 crouch_height = "m_03E04168"
 crouch_lift = "m_D97B3735"
+crouch_eyes = "m_816B830F"
 footing = "m_D4AE9D05"
 slope = "m_AEBAD1B0"
 step_down = "m_08FFAA0A"
@@ -53,6 +56,7 @@ crouch_backward = "m_AA6F4CE1"
 crouch_strafe = "m_0DDD18C3"
 accel_ground = "m_DAA0618B"
 accel_air = "m_E631BA84"
+accel_wall = "m_D24BF4E6"
 brake_ground = "m_E0A0FE25"
 brake_ground_from = "m_6F25AA23"
 brake_ground_more = "m_4E03E892"

@@ -6,9 +6,13 @@
 use std::collections::VecDeque;
 
 use crate::collision::{CollisionMesh, SPAWN_CLEARANCE, flags};
-use crate::combat::{EYE_HEIGHT, Hit, Shot, ShotKind, Weapon, aim, body_distance, trace};
-use crate::heroes::Rockets;
+use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, trace};
+use crate::heroes::{Kit, Rockets};
+use crate::mover::Mover;
 use crate::{Command, PlayerState, step_in};
+
+/// Hauteur d'où l'on doit voir un robot, et où l'on doit le voir.
+const EYES: f32 = Mover::COMMON.eyes;
 
 /// Points de vie d'un robot.
 pub const BOT_HEALTH: u16 = 200;
@@ -106,7 +110,7 @@ impl Arena {
     pub fn new(count: usize, world: Option<&CollisionMesh>, spawn: [f32; 3]) -> Self {
         let mut arena = Self::default();
         let count = count.min(MAX_BOTS);
-        let eyes = [spawn[0], spawn[1] + EYE_HEIGHT, spawn[2]];
+        let eyes = [spawn[0], spawn[1] + EYES, spawn[2]];
         // Des cercles de plus en plus larges, en partant de devant.
         'rings: for ring in 0..8 {
             let radius = 7.0 + 4.0 * ring as f32;
@@ -129,7 +133,7 @@ impl Arena {
                     let (dx, dz) = (bot.home[0] - x, bot.home[2] - z);
                     dx * dx + dz * dz >= SPACING * SPACING
                 });
-                let toward = [x - eyes[0], y + EYE_HEIGHT - eyes[1], z - eyes[2]];
+                let toward = [x - eyes[0], y + EYES - eyes[1], z - eyes[2]];
                 let distance =
                     (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
                 let hidden = world.is_some_and(|w| w.blocked(eyes, toward, distance));
@@ -185,9 +189,10 @@ impl Arena {
         shooter: u32,
         state: &PlayerState,
         kind: &Rockets,
+        mover: &Mover,
         world: Option<&CollisionMesh>,
     ) -> Shot {
-        let (origin, direction) = aim(state);
+        let (origin, direction) = aim(state, mover);
         self.rockets.push(Rocket {
             shooter,
             kind: kind.clone(),
@@ -310,11 +315,12 @@ impl Arena {
         &mut self,
         shooter: u32,
         state: &PlayerState,
-        weapon: &Weapon,
+        kit: &Kit,
         seen: u32,
         world: Option<&CollisionMesh>,
     ) -> Shot {
-        let (origin, direction) = aim(state);
+        let (origin, direction) = aim(state, &kit.mover);
+        let weapon = &kit.weapon;
         let at = match seen {
             0 => f64::INFINITY,
             seen => f64::from(seen) / SEEN_UNIT,
@@ -373,8 +379,7 @@ fn sheltered(from: [f32; 3], feet: [f32; 3], world: Option<&CollisionMesh>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat::TRAINING_RIFLE;
-    use crate::heroes::SOLDIER_76;
+    use crate::heroes::{SOLDIER_76, TRAINING};
 
     const DT: f32 = 0.016;
 
@@ -382,7 +387,7 @@ mod tests {
     fn aiming_at(point: [f32; 3]) -> PlayerState {
         PlayerState {
             yaw: point[0].atan2(point[2]),
-            pitch: ((point[1] + 0.8 - EYE_HEIGHT) / point[0].hypot(point[2])).atan(),
+            pitch: ((point[1] + 0.8 - EYES) / point[0].hypot(point[2])).atan(),
             ..PlayerState::at([0.0; 3])
         }
     }
@@ -407,7 +412,7 @@ mod tests {
         let mut arena = Arena::new(1, None, [0.0; 3]);
         let shooter = aiming_at(arena.bots[0].state.position);
         let shots: Vec<Shot> = (0..11)
-            .map(|_| arena.fire(1000, &shooter, &TRAINING_RIFLE, 0, None))
+            .map(|_| arena.fire(1000, &shooter, &TRAINING, 0, None))
             .collect();
         let damage: u16 = shots.iter().filter_map(|s| s.hit).map(|h| h.damage).sum();
         assert_eq!(damage, BOT_HEALTH);
@@ -427,7 +432,7 @@ mod tests {
     /// Lance une roquette et avance jusqu'à l'explosion.
     fn blast(arena: &mut Arena, shooter: &PlayerState, world: Option<&CollisionMesh>) -> Vec<Shot> {
         let rockets = SOLDIER_76.rockets.unwrap();
-        let launch = arena.launch(1000, shooter, &rockets, world);
+        let launch = arena.launch(1000, shooter, &rockets, &Mover::COMMON, world);
         assert_eq!((launch.kind, launch.hit), (ShotKind::Launch, None));
         for tick in 0..200 {
             let shots = arena.step(tick, DT, world);
@@ -500,7 +505,7 @@ mod tests {
             let mut arena = arena.clone();
             let shooter = aiming_at(places[59 - back]);
             let seen = ((60 - back) as f64 * SEEN_UNIT) as u32;
-            arena.fire(1000, &shooter, &TRAINING_RIFLE, seen, None).hit
+            arena.fire(1000, &shooter, &TRAINING, seen, None).hit
         };
         assert!(judge(0).is_some());
         assert!(judge(12).is_some(), "0,2 s de retard");
@@ -508,6 +513,6 @@ mod tests {
         // Sans indication, l'instant présent : viser le passé rate.
         let shooter = aiming_at(places[59 - 25]);
         let mut now = arena.clone();
-        assert_eq!(now.fire(1000, &shooter, &TRAINING_RIFLE, 0, None).hit, None);
+        assert_eq!(now.fire(1000, &shooter, &TRAINING, 0, None).hit, None);
     }
 }

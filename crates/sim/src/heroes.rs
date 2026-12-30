@@ -96,6 +96,8 @@ pub const TRACER: Kit = Kit {
         far: 0.3,
     },
     mover: Mover {
+        eyes: 1.25,
+        crouch_eyes: 0.875,
         run_forward: 6.0,
         run_backward: 5.4,
         run_strafe: 6.0,

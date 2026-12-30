@@ -20,7 +20,7 @@ pub mod combat;
 pub mod heroes;
 pub mod mover;
 
-use mover::Mover;
+use mover::{Hold, Mover};
 
 /// Vitesse de déplacement au sol, en m/s (celle de la plupart des héros).
 pub const MOVE_SPEED: f32 = Mover::COMMON.run_forward;
@@ -46,8 +46,6 @@ pub const CROUCH: u8 = 64;
 /// Vitesse au sol accroupi, en m/s : celle pour laquelle sont faites les
 /// animations du jeu.
 pub const CROUCH_SPEED: f32 = Mover::COMMON.crouch_forward;
-/// De combien baissent les yeux et les zones touchables une fois accroupi, en mètres.
-pub const CROUCH_DROP: f32 = 0.5;
 /// Durée pour s'accroupir ou se relever, en secondes.
 pub const CROUCH_TIME: f32 = 0.15;
 /// Vitesse horizontale en vol, en m/s.
@@ -239,8 +237,14 @@ pub fn step_at(
         next.velocity[1] = mover.jump;
         next.grounded = false;
     }
-    let stance = (next.grounded, next.crouch > 0.5);
-    next.velocity = mover.velocity(next.velocity, command, stance, boost, dt);
+    let before = next.velocity;
+    let crouched = next.crouch > 0.5;
+    let hold = if next.grounded {
+        Hold::Ground
+    } else {
+        Hold::Air
+    };
+    next.velocity = mover.velocity(before, command, (hold, crouched), boost, dt);
     if next.grounded {
         next.velocity[1] = 0.0;
     }
@@ -262,19 +266,18 @@ pub fn step_at(
     // traverser un mur fin ; après chaque pas, la capsule est repoussée
     // hors des murs.
     let from = next.position;
-    let (dx, dz) = (next.velocity[0] * dt, next.velocity[2] * dt);
-    let distance = dx.hypot(dz);
-    let steps = ((distance / (body.radius * 0.5)).ceil() as u32).clamp(1, 16);
-    for _ in 0..steps {
-        let part = [dx / steps as f32, dz / steps as f32];
-        advance(world, &mut next.position, body, part[0], part[1]);
+    let mut go = walk(world, from, body, next.velocity, dt);
+    if hold == Hold::Air && go.blocked {
+        // Contre un mur, on se dirige bien moins : le pas est refait.
+        next.velocity = mover.velocity(before, command, (Hold::Wall, crouched), boost, dt);
+        go = walk(world, from, body, next.velocity, dt);
     }
+    next.position = go.to;
+    let moved = go.moved;
     // Ce qu'un mur a pris à l'élan est perdu.
-    let (mx, mz) = (next.position[0] - from[0], next.position[2] - from[2]);
-    let moved = mx.hypot(mz);
-    if moved < distance * 0.999 {
-        next.velocity[0] = mx / dt;
-        next.velocity[2] = mz / dt;
+    if go.blocked {
+        next.velocity[0] = (go.to[0] - from[0]) / dt;
+        next.velocity[2] = (go.to[2] - from[2]) / dt;
     }
 
     // Vertical.
@@ -334,6 +337,38 @@ pub fn step_at(
         }
     }
     next
+}
+
+/// Déplacement horizontal d'un pas.
+struct Walk {
+    to: [f32; 3],
+    /// Distance faite, à l'horizontale.
+    moved: f32,
+    /// Un mur en a pris une part.
+    blocked: bool,
+}
+
+/// Avance de `from` à la vitesse horizontale de `velocity`, contre les murs.
+fn walk(
+    world: &collision::CollisionMesh,
+    from: [f32; 3],
+    body: Body,
+    velocity: [f32; 3],
+    dt: f32,
+) -> Walk {
+    let (dx, dz) = (velocity[0] * dt, velocity[2] * dt);
+    let distance = dx.hypot(dz);
+    let steps = ((distance / (body.radius * 0.5)).ceil() as u32).clamp(1, 16);
+    let mut to = from;
+    for _ in 0..steps {
+        advance(world, &mut to, body, dx / steps as f32, dz / steps as f32);
+    }
+    let moved = (to[0] - from[0]).hypot(to[2] - from[2]);
+    Walk {
+        to,
+        moved,
+        blocked: moved < distance * 0.999,
+    }
 }
 
 /// Part d'une marche franchie à chaque pas de simulation.
@@ -1303,5 +1338,31 @@ mod tests {
         // Bouton lâché : toujours accroupi, il ressort et se relève.
         let out = walk(stuck, upright, 200);
         assert!(out.position[2] > 8.0 && out.crouch == 0.0, "{out:?}");
+    }
+
+    /// Un mur qu'on pousse en l'air prend l'essentiel du contrôle ; dès qu'on ne
+    /// le pousse plus, tout revient.
+    #[test]
+    fn a_wall_weakens_control_in_the_air() {
+        let world = arena();
+        let mover = &Mover::COMMON;
+        let along = |pushing| {
+            let mut state = PlayerState::at([0.0, 1.5, 4.5]);
+            state.grounded = false;
+            // Vers +X, et vers le mur (+Z) si `pushing`.
+            let yaw = std::f32::consts::FRAC_PI_4 * if pushing { 1.0 } else { 2.0 };
+            let command = Command {
+                forward: 127,
+                yaw,
+                ..Command::default()
+            };
+            for _ in 0..5 {
+                state = step_at(&state, &command, DT, Some(&world), mover, 1.0);
+            }
+            state.velocity[0]
+        };
+        let (free, pushed) = (along(false), along(true));
+        assert!(free > 1.4, "{free}");
+        assert!((0.05..0.4).contains(&pushed), "{pushed}");
     }
 }

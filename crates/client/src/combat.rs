@@ -107,13 +107,12 @@ impl Offline {
     ) {
         if done.fired.bullet {
             let seen = done.command.seen;
-            let shot = self
-                .arena
-                .fire(OFFLINE_SHOOTER, state, &kit.weapon, seen, world);
+            let shot = self.arena.fire(OFFLINE_SHOOTER, state, kit, seen, world);
             events.push(GameEvent::Shot(shot));
         }
         if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
-            self.arena.launch(OFFLINE_SHOOTER, state, rockets, world);
+            self.arena
+                .launch(OFFLINE_SHOOTER, state, rockets, &kit.mover, world);
         }
         self.tick += 1;
         let blasts = self.arena.step(self.tick, dt, world);
@@ -338,7 +337,7 @@ impl Combat {
     /// Une balle du joueur part de `state` : effets immédiats, d'après ce
     /// que montre l'écran.
     pub fn fired(&mut self, state: &PlayerState, game: &GameWorld, now: f64) {
-        let (origin, direction) = aim(state);
+        let (origin, direction) = aim(state, &game.local.kit.mover);
         let targets: Vec<_> = game
             .remotes_at(now)
             .filter(|(remote, _)| remote.health.is_some_and(|(health, _)| health > 0))
@@ -363,7 +362,7 @@ impl Combat {
 
     /// Les roquettes du joueur partent de `state`.
     pub fn launched(&mut self, state: &PlayerState, rockets: &Rockets, game: &GameWorld, now: f64) {
-        let (origin, direction) = aim(state);
+        let (origin, direction) = aim(state, &game.local.kit.mover);
         let world = game.local.world.as_deref();
         let end = trace(origin, direction, rockets.range, world, []);
         self.note(None, true, now);

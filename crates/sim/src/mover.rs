@@ -44,8 +44,11 @@ mover! {
     radius = 0.5, 0.1, 2.0;
     /// Des pieds au bas du corps : hauteur de marche.
     lift = 0.5, 0.05, 2.0;
+    /// Des pieds aux yeux, debout : départ des tirs et de la vue.
+    eyes = 1.55, 0.2, 5.0;
     crouch_height = 1.25, 0.5, 6.0;
     crouch_lift = 0.25, 0.05, 2.0;
+    crouch_eyes = 1.085, 0.2, 5.0;
     /// Rayon du cercle d'appui.
     footing = 0.45, 0.05, 2.0;
     /// Pente la plus raide où l'on tient, en degrés.
@@ -61,6 +64,8 @@ mover! {
     /// Accélérations, en vitesses de course par seconde.
     accel_ground = 35.0, 0.1, 200.0;
     accel_air = 3.5, 0.0, 200.0;
+    /// En l'air, contre un mur qu'on pousse.
+    accel_wall = 0.5, 0.0, 200.0;
     /// Freinage au sol : base, puis part en plus par m/s au-delà d'une vitesse,
     /// en vitesses de course par seconde.
     brake_ground = 15.0, 0.0, 200.0;
@@ -78,6 +83,15 @@ mover! {
     terminal = 30.0, 1.0, 200.0;
 }
 
+/// Ce qui tient le joueur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Ground,
+    Air,
+    /// En l'air, arrêté par un mur.
+    Wall,
+}
+
 impl Mover {
     pub fn gravity(&self) -> f32 {
         WORLD_GRAVITY * self.gravity
@@ -86,6 +100,11 @@ impl Mover {
     /// Hauteur du corps ; `crouch` : de 0, debout, à 1, accroupi.
     pub fn body_height(&self, crouch: f32) -> f32 {
         self.height + (self.crouch_height - self.height) * crouch
+    }
+
+    /// Hauteur des yeux au-dessus des pieds.
+    pub fn eye_height(&self, crouch: f32) -> f32 {
+        self.eyes + (self.crouch_eyes - self.eyes) * crouch
     }
 
     /// Hauteur sous le corps.
@@ -120,10 +139,11 @@ impl Mover {
         &self,
         [x, mut y, z]: [f32; 3],
         command: &Command,
-        (grounded, crouched): (bool, bool),
+        (hold, crouched): (Hold, bool),
         boost: f32,
         dt: f32,
     ) -> [f32; 3] {
+        let grounded = hold == Hold::Ground;
         let (sin, cos) = command.yaw.sin_cos();
         let speeds = self.speeds(crouched, boost);
         let before = x.hypot(z);
@@ -154,10 +174,10 @@ impl Mover {
         let ahead = ahead * speeds[usize::from(ahead < 0.0)];
         let side = side * speeds[2];
         let wish = [sin * ahead - cos * side, cos * ahead + sin * side];
-        let accel = if grounded {
-            self.accel_ground
-        } else {
-            self.accel_air
+        let accel = match hold {
+            Hold::Ground => self.accel_ground,
+            Hold::Air => self.accel_air,
+            Hold::Wall => self.accel_wall,
         };
         let step = accel * self.run_forward * boost * dt;
         // Vitesse permise dans une direction : entre celle de côté et celle de
@@ -223,11 +243,11 @@ mod tests {
         mover: &Mover,
         start: [f32; 3],
         command: &Command,
-        grounded: bool,
+        hold: Hold,
         steps: u32,
     ) -> [f32; 3] {
         (0..steps).fold(start, |v, _| {
-            mover.velocity(v, command, (grounded, false), 1.0, DT)
+            mover.velocity(v, command, (hold, false), 1.0, DT)
         })
     }
 
@@ -243,7 +263,7 @@ mod tests {
     fn the_ground_answers_at_once_and_each_way_has_its_speed() {
         let mover = Mover::COMMON;
         let speed = |forward, right| {
-            let [x, _, z] = after(&mover, [0.0; 3], &keys(forward, right), true, 6);
+            let [x, _, z] = after(&mover, [0.0; 3], &keys(forward, right), Hold::Ground, 6);
             x.hypot(z)
         };
         assert!((speed(127, 0) - 5.5).abs() < 1e-3);
@@ -253,17 +273,17 @@ mod tests {
         // De côté et en reculant : entre les deux.
         assert!((4.95..5.5).contains(&speed(-127, 127)));
         // Touches lâchées : arrêté en un dixième de seconde.
-        let still = after(&mover, [0.0, 0.0, 5.5], &keys(0, 0), true, 6);
+        let still = after(&mover, [0.0, 0.0, 5.5], &keys(0, 0), Hold::Ground, 6);
         assert_eq!(still, [0.0; 3]);
     }
 
     #[test]
     fn the_air_keeps_its_momentum() {
         let mover = Mover::COMMON;
-        let [_, _, z] = after(&mover, [0.0, 0.0, 5.5], &keys(0, 0), false, 30);
+        let [_, _, z] = after(&mover, [0.0, 0.0, 5.5], &keys(0, 0), Hold::Air, 30);
         assert_eq!(z, 5.5);
         // À contresens, il faut plus d'un quart de seconde pour s'arrêter.
-        let back = |steps| after(&mover, [0.0, 0.0, 5.5], &keys(-127, 0), false, steps)[2];
+        let back = |steps| after(&mover, [0.0, 0.0, 5.5], &keys(-127, 0), Hold::Air, steps)[2];
         assert!(
             back(10) > 1.0 && back(40) < -4.0,
             "{} {}",
@@ -271,7 +291,7 @@ mod tests {
             back(40)
         );
         // La chute s'arrête d'accélérer.
-        let [_, y, _] = after(&mover, [0.0; 3], &keys(0, 0), false, 600);
+        let [_, y, _] = after(&mover, [0.0; 3], &keys(0, 0), Hold::Air, 600);
         assert!((y + mover.terminal).abs() < 0.5, "{y}");
     }
 

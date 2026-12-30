@@ -40,6 +40,8 @@ struct Table {
 
 /// Fiche de déplacement d'un personnage.
 const MOVER: &str = "\"STUCharacterMoverComponent\"";
+/// Fiche de sa vue à la première personne, dans le même fichier.
+const FIRST_PERSON: &str = "\"STUFirstPersonComponent\"";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -407,8 +409,11 @@ fn mover(
         };
         // Que des nombres : la fiche s'arrête à sa première accolade.
         let sheet = sheet.split('}').next().unwrap_or_default();
+        // Celle de la vue en contient d'autres : on y cherche plus loin.
+        let view = text.split_once(FIRST_PERSON).map_or("", |(_, view)| view);
         let read = |(name, field): (&String, &String)| {
-            let (_, value) = sheet.split_once(&format!("\"{field}\":"))?;
+            let key = format!("\"{field}\":");
+            let (_, value) = sheet.split_once(&key).or_else(|| view.split_once(&key))?;
             let value: f32 = value.split([',', '\n']).next()?.trim().parse().ok()?;
             let (_, low, high) = Mover::FIELDS.iter().find(|(known, ..)| known == name)?;
             (*low..=*high)
@@ -506,10 +511,12 @@ mod tests {
         assert_eq!(mover(&folder, &fields), Ok(BTreeMap::new()));
         let own = json!({ "0x1": { "$type": "STUCharacterMoverComponent",
             fields["run_forward"].as_str(): 6, fields["jump"].as_str(): -1 },
-            "0x2": { fields["slope"].as_str(): 30 } });
+            "0x2": { fields["slope"].as_str(): 30 },
+            "0x3": { "$type": "STUFirstPersonComponent", "autre": { "a": 1 },
+                fields["eyes"].as_str(): 1.25 } });
         sheet("1.003.json", &own);
         sheet("2.003.json", &json!({ "$type": "Autre" }));
-        let found = BTreeMap::from([("run_forward".to_owned(), 6.0)]);
+        let found = BTreeMap::from([("eyes".to_owned(), 1.25), ("run_forward".to_owned(), 6.0)]);
         assert_eq!(mover(&folder, &fields), Ok(found));
         sheet("3.003.json", &own);
         assert_eq!(mover(&folder, &fields), Ok(BTreeMap::new()));
