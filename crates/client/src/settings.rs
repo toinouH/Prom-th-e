@@ -7,10 +7,8 @@
 
 use bevy::prelude::*;
 use bevy::window::{PresentMode, PrimaryWindow};
-use bevy::winit::WinitSettings;
 
 use crate::config::{Graphics, LightingSetting, QualitySetting, ReflectionSetting, ShadowSetting};
-use crate::frame_limit;
 
 /// Un réglage du menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -342,7 +340,6 @@ pub fn apply(
     mut lighting: ResMut<client_render::Lighting>,
     mut resolution: ResMut<client_render::Resolution>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut winit: Option<ResMut<WinitSettings>>,
 ) {
     if !graphics.is_changed() || graphics.is_added() {
         return; // au démarrage, tout est déjà en place
@@ -354,13 +351,6 @@ pub fn apply(
         if window.present_mode != wanted {
             window.present_mode = wanted;
         }
-    }
-    if let Some(winit) = &mut winit
-        && !cfg!(target_arch = "wasm32")
-    {
-        let mode = frame_limit::update_mode(graphics.max_fps);
-        winit.focused_mode = mode;
-        winit.unfocused_mode = mode;
     }
 }
 
