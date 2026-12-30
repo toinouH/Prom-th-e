@@ -2,7 +2,8 @@
 //! Compteur d'images par seconde dans le journal (`[debug] log_fps`).
 //!
 //! Chaque seconde, une ligne donne le nombre d'images réellement produites
-//! et la plus longue frame. Sert à vérifier le limiteur, par exemple pendant
+//! la frame la plus longue, la médiane, celle que 1 % des frames dépassent, et
+//! l'écart moyen d'une frame à la suivante (la régularité). Sert à vérifier le limiteur, par exemple pendant
 //! un déplacement de fenêtre.
 
 use std::time::{Duration, Instant};
@@ -15,6 +16,11 @@ const WINDOW: Duration = Duration::from_secs(1);
 /// Statistiques d'une fenêtre de mesure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
+    pub median: Duration,
+    /// 1 % des frames durent plus.
+    pub slow: Duration,
+    /// Écart moyen entre une frame et la précédente.
+    pub jitter: Duration,
     pub frames: u32,
     pub fps: f64,
     pub longest: Duration,
@@ -25,8 +31,7 @@ pub struct Sample {
 pub struct FpsCounter {
     started: Instant,
     last: Instant,
-    frames: u32,
-    longest: Duration,
+    frames: Vec<Duration>,
 }
 
 impl FpsCounter {
@@ -34,29 +39,33 @@ impl FpsCounter {
         Self {
             started: now,
             last: now,
-            frames: 0,
-            longest: Duration::ZERO,
+            frames: Vec::new(),
         }
     }
 
     /// Compte une frame finie à `now` ; renvoie un échantillon si la
     /// fenêtre de mesure est écoulée.
     pub fn tick(&mut self, now: Instant) -> Option<Sample> {
-        self.frames += 1;
-        self.longest = self.longest.max(now - self.last);
+        self.frames.push(now - self.last);
         self.last = now;
         let elapsed = now - self.started;
         if elapsed < WINDOW {
             return None;
         }
+        let count = self.frames.len();
+        let jumps = self.frames.windows(2).map(|pair| pair[0].abs_diff(pair[1]));
+        let jitter = jumps.sum::<Duration>() / (count as u32).saturating_sub(1).max(1);
+        self.frames.sort_unstable();
         let sample = Sample {
-            frames: self.frames,
-            fps: f64::from(self.frames) / elapsed.as_secs_f64(),
-            longest: self.longest,
+            median: self.frames[count / 2],
+            slow: self.frames[count - 1 - count / 100],
+            jitter,
+            frames: count as u32,
+            fps: count as f64 / elapsed.as_secs_f64(),
+            longest: self.frames[count - 1],
         };
         self.started = now;
-        self.frames = 0;
-        self.longest = Duration::ZERO;
+        self.frames.clear();
         Some(sample)
     }
 }
@@ -78,11 +87,15 @@ impl Plugin for FpsLogPlugin {
 
 fn log_fps(mut counter: ResMut<FpsCounter>) {
     if let Some(sample) = counter.tick(Instant::now()) {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
         info!(
-            "images/s : {:.1} ({} images, frame la plus longue {:.1} ms)",
+            "images/s : {:.1} ({} images, médiane {:.1} ms, 1 % au-dessus de {:.1}, la plus longue {:.1}, écart moyen {:.2})",
             sample.fps,
             sample.frames,
-            sample.longest.as_secs_f64() * 1000.0
+            ms(sample.median),
+            ms(sample.slow),
+            ms(sample.longest),
+            ms(sample.jitter),
         );
     }
 }
@@ -106,6 +119,10 @@ mod tests {
         assert_eq!(samples[0].frames, 100);
         assert!((samples[0].fps - 100.0).abs() < 0.01);
         assert_eq!(samples[0].longest, frame);
+        assert_eq!(
+            (samples[0].median, samples[0].jitter),
+            (frame, Duration::ZERO)
+        );
     }
 
     #[test]

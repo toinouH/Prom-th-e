@@ -37,6 +37,7 @@ options :
                    enregistre une image PNG par vue du plan (fichier TOML,
                    voir README), puis quitte
   --fps            écrit les images par seconde dans le journal
+  --turn <deg/s>   tourne la caméra toute seule, pour mesurer la fluidité
   -h, --help       affiche cette aide
 
 Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
@@ -68,6 +69,7 @@ pub struct Options {
     pub runtime: Option<String>,
     pub captures: Option<String>,
     pub fps: bool,
+    pub turn: Option<f32>,
     pub orbit: bool,
     pub help: bool,
 }
@@ -114,6 +116,12 @@ where
             "--quality" => {
                 let name = iter.next().ok_or(CliError::MissingValue("--quality"))?;
                 options.quality = Some(name.parse().map_err(|()| CliError::Quality(name.clone()))?);
+            }
+            "--turn" => {
+                let value = iter.next().ok_or(CliError::MissingValue("--turn"))?;
+                let speed = value.parse().ok().filter(|v: &f32| v.is_finite());
+                let speed = speed.ok_or_else(|| CliError::Number("--turn", value.clone()))?;
+                options.turn = Some(speed);
             }
             "--orbit" => options.orbit = true,
             "--no-hero" => options.hero = Some(String::new()),

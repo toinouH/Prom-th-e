@@ -254,12 +254,16 @@ pub fn set_captured(
 /// Délai maximal entre deux appuis sur Espace pour un double appui (s).
 const DOUBLE_TAP: f64 = 0.3;
 
+/// Vitesse à laquelle la caméra tourne toute seule (`--turn`), en rad/s.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct Turning(pub f32);
+
 fn read_input(
     time: Res<Time>,
     mut last_space: Local<f64>,
     (keys, buttons): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     motion: Res<AccumulatedMouseMotion>,
-    menu: Res<Menu>,
+    (menu, turning): (Res<Menu>, Res<Turning>),
     mut input: ResMut<Input>,
     (mut was_captured, mut trigger): (Local<bool>, Local<bool>),
 ) {
@@ -324,6 +328,7 @@ fn read_input(
             now
         };
     }
+    input.yaw = (input.yaw + turning.0 * time.delta_secs()) % std::f32::consts::TAU;
     if input.captured {
         input.yaw = (input.yaw - motion.delta.x * MOUSE_SENSITIVITY) % std::f32::consts::TAU;
         input.pitch =

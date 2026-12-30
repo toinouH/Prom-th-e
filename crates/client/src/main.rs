@@ -231,7 +231,8 @@ fn main() {
         if let Some(hero) = shown.or_else(stand_in) {
             app.insert_resource(viewer::PreviewHero(hero));
         }
-        app.add_plugins(sandbox::SandboxPlugin);
+        app.add_plugins(sandbox::SandboxPlugin)
+            .insert_resource(sandbox::Turning(options.turn.unwrap_or(0.0).to_radians()));
         app.world_mut().resource_mut::<sim::Game>().local.kit = kit;
         if measuring {
             // Images comparables d'une version à l'autre : ni robots, ni
