@@ -198,14 +198,17 @@ impl Roles {
 }
 
 /// Image RGBA décompressée.
-struct Pixels {
+pub(crate) struct Pixels {
     width: u32,
     height: u32,
     data: Vec<[u8; 4]>,
 }
 
 impl Pixels {
-    fn read(dds: &[u8]) -> Result<Self, String> {
+    pub(crate) fn read(dds: &[u8]) -> Result<Self, String> {
+        if let Some(gray) = Self::gray(dds) {
+            return Ok(gray);
+        }
         let texture = TextureData::from_dds(dds).map_err(|e| e.to_string())?;
         let pixels = texture.decompressed();
         let (data, _) = pixels.level(0).as_chunks::<4>();
@@ -216,11 +219,55 @@ impl Pixels {
         })
     }
 
+    /// Image d'un seul octet par pixel (DXGI 61), que le jeu garde pour ses
+    /// masques et que le client ne lit pas.
+    fn gray(dds: &[u8]) -> Option<Self> {
+        let number = |at: usize| {
+            let bytes = dds.get(at..at + 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(bytes))
+        };
+        if dds.get(84..88)? != b"DX10" || number(128)? != 61 {
+            return None;
+        }
+        let (height, width) = (number(12)?, number(16)?);
+        let size = (width as usize).checked_mul(height as usize)?;
+        let pixels = dds.get(148..148 + size).filter(|p| !p.is_empty())?;
+        Some(Self {
+            width,
+            height,
+            data: pixels.iter().map(|light| [*light, 0, 0, 255]).collect(),
+        })
+    }
+
+    /// Un seul nombre par pixel, seul dans le rouge ou recopié partout.
+    pub(crate) fn single(&self) -> bool {
+        let one = |[r, g, b, _]: &[u8; 4]| (*g == 0 && *b == 0) || (r == g && g == b);
+        self.data.iter().all(one)
+    }
+
+    /// Partout la même luminosité.
+    pub(crate) fn uniform(&self) -> bool {
+        self.data.iter().all(|pixel| pixel[0] == self.data[0][0])
+    }
+
     /// Pixel le plus proche ; `u` et `v` de 0 à 1.
-    fn at(&self, u: f32, v: f32) -> [u8; 4] {
+    pub(crate) fn at(&self, u: f32, v: f32) -> [u8; 4] {
         let index = |part: f32, size: u32| ((part * size as f32) as u32).min(size - 1);
         let (x, y) = (index(u, self.width), index(v, self.height));
         self.data[(y * self.width + x) as usize]
+    }
+
+    /// Image peinte : `color` reçoit le centre de chaque pixel, de 0 à 1.
+    pub(crate) fn draw(width: u32, height: u32, color: impl Fn(f32, f32) -> [u8; 4]) -> Self {
+        let part = |at: u32, size: u32| (at as f32 + 0.5) / size as f32;
+        let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        Self {
+            width,
+            height,
+            data: pixels
+                .map(|(x, y)| color(part(x, width), part(y, height)))
+                .collect(),
+        }
     }
 
     fn map(&self, value: impl Fn(f32, f32, [u8; 4]) -> [u8; 4]) -> Self {
@@ -264,7 +311,7 @@ impl Pixels {
     }
 
     /// DDS RGBA8 sRGB, avec tous ses niveaux.
-    fn to_dds(&self) -> Vec<u8> {
+    pub(crate) fn to_dds(&self) -> Vec<u8> {
         let mut levels = self.data.concat();
         let (mut mips, mut level) = (1, None::<Self>);
         loop {

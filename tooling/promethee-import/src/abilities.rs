@@ -10,7 +10,7 @@
 //! Ce qui n'est pas reconnu sans ambiguïté est signalé, jamais deviné.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored};
 use serde::Deserialize;
@@ -131,10 +131,21 @@ struct Dump {
     nodes: HashMap<String, BTreeSet<String>>,
     /// De même, les alias des animations que jouent ces graphes.
     aliases: HashMap<String, BTreeSet<u64>>,
+    /// Et ces graphes eux-mêmes.
+    graphs: HashMap<String, Vec<PathBuf>>,
 }
 
 /// Alias des animations (`.014`) de chaque capacité traduite.
 pub type Aliases = Vec<(Button, BTreeSet<u64>)>;
+
+/// Ce qu'un export dit des capacités d'un héros.
+#[derive(Debug)]
+pub struct Logic {
+    pub file: AbilityFile,
+    pub aliases: Aliases,
+    /// Graphes de chaque bond et retour.
+    pub graphs: Vec<(Button, PathBuf)>,
+}
 
 impl Dump {
     fn read(folder: &Path) -> Result<Self, String> {
@@ -154,7 +165,7 @@ impl Dump {
             }
             let text = std::fs::read_to_string(&path).map_err(|e| failed(&path, e.to_string()))?;
             if kind == "01B" {
-                graphs.push(text);
+                graphs.push((path, text));
                 continue;
             }
             let text = text.trim_start_matches('\u{feff}');
@@ -174,7 +185,8 @@ impl Dump {
         }
         let mut nodes: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut aliases: HashMap<String, BTreeSet<u64>> = HashMap::new();
-        for graph in &graphs {
+        let mut own: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for (path, graph) in &graphs {
             // Un graphe s'emboîte trop profond pour un lecteur JSON ; ses textes
             // entre guillemets suffisent.
             let words: BTreeSet<&str> = graph.split('"').collect();
@@ -191,6 +203,7 @@ impl Dump {
             for id in cited {
                 let nodes = nodes.entry((*id).to_owned()).or_default();
                 nodes.extend(types.iter().map(|kind| (*kind).to_owned()));
+                own.entry((*id).to_owned()).or_default().push(path.clone());
                 let aliases = aliases.entry((*id).to_owned()).or_default();
                 aliases.extend(&played);
             }
@@ -200,6 +213,7 @@ impl Dump {
             statistics,
             nodes,
             aliases,
+            graphs: own,
         })
     }
 
@@ -314,7 +328,7 @@ fn effect(kind: Kind, shown: &[Shown]) -> Result<EffectEntry, String> {
 }
 
 /// Lit l'export `folder` et traduit ce qui est reconnu.
-pub fn read(folder: &Path) -> Result<(AbilityFile, Aliases), String> {
+pub fn read(folder: &Path) -> Result<Logic, String> {
     let table = Table::builtin();
     let dump = Dump::read(folder)?;
     let mut file = AbilityFile {
@@ -322,7 +336,7 @@ pub fn read(folder: &Path) -> Result<(AbilityFile, Aliases), String> {
         abilities: Vec::new(),
         ignored: Vec::new(),
     };
-    let mut aliases = Aliases::new();
+    let (mut aliases, mut graphs) = (Aliases::new(), Vec::new());
     for (id, loadout) in &dump.loadouts {
         let ultimate = match loadout["m_category"].as_str() {
             Some("Ability") => false,
@@ -345,6 +359,8 @@ pub fn read(folder: &Path) -> Result<(AbilityFile, Aliases), String> {
                 );
                 if let Some(played) = dump.aliases.get(id).filter(|_| own) {
                     aliases.push((button, played.clone()));
+                    let own = dump.graphs.get(id).into_iter().flatten();
+                    graphs.extend(own.map(|path| (button, path.clone())));
                 }
                 file.abilities.push(AbilityEntry {
                     name,
@@ -357,7 +373,11 @@ pub fn read(folder: &Path) -> Result<(AbilityFile, Aliases), String> {
             Err(reason) => file.ignored.push(Ignored { name, reason }),
         }
     }
-    Ok((file, aliases))
+    Ok(Logic {
+        file,
+        aliases,
+        graphs,
+    })
 }
 
 fn translate(
@@ -457,7 +477,7 @@ mod tests {
         }
         let read = read(&folder);
         std::fs::remove_dir_all(&folder).unwrap();
-        read.map(|(file, _)| file)
+        read.map(|logic| logic.file)
     }
 
     fn statistic(value: f32) -> Value {

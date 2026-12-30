@@ -55,6 +55,24 @@ internal static class Dump
             if (key == 0 || !done.Add(key))
                 continue;
             var kind = teResourceGUID.Type(key);
+            if (kind is Effects.Effect or Effects.Material or Effects.Texture)
+            {
+                IReadOnlyList<ulong>? cited = null;
+                try
+                {
+                    cited = Effects.Write(key, output);
+                }
+                // DataTool a ses propres exceptions ; une fiche ratée n'arrête pas
+                // les autres.
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"{teResourceGUID.AsString(key)} : {error.Message}");
+                }
+                index.Add($"{teResourceGUID.AsString(key)}\t{(cited == null ? "illisible" : "")}");
+                foreach (var next in cited ?? [])
+                    pending.Enqueue(next);
+                continue;
+            }
             using var data = STUHelper.OpenSTUSafe(key);
             if (data?.Instances is not [{ } main, ..])
             {
@@ -75,6 +93,7 @@ internal static class Dump
                 var follow = teResourceGUID.Type(next) switch
                 {
                     Graph or Stat => true,
+                    Effects.Effect => kind is Graph,
                     Entity => kind is HeroSheet or Entity,
                     Loadout => kind is HeroSheet,
                     AnimTreeSet => kind is HeroSheet or Entity,

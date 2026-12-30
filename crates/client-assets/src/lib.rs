@@ -9,6 +9,7 @@
 //! Un manifeste venant du réseau n'est pas digne de confiance : chemins,
 //! tailles et hash sont vérifiés avant tout usage.
 
+pub mod fx;
 pub mod library;
 pub mod model;
 pub mod rig;

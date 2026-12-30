@@ -13,6 +13,7 @@ use client_assets::model::{MeshPart, ModelMesh, Vertex};
 use client_assets::texture::TextureData;
 use client_render::{ModelInstance, PartMaterial, Shown};
 
+use crate::fx::AbilityFx;
 use crate::gear::Gear;
 use crate::sim::material;
 
@@ -31,6 +32,7 @@ pub struct Effects {
     sprites: HashMap<&'static str, Vec<Arc<[PartMaterial]>>>,
     quad: Arc<ModelMesh>,
     pub rocket: Option<Arc<Gear>>,
+    pub abilities: Option<AbilityFx>,
 }
 
 impl Effects {
@@ -38,8 +40,9 @@ impl Effects {
     pub fn new(
         textures: Vec<(&'static str, TextureData)>,
         rocket: Option<Arc<Gear>>,
+        abilities: Option<AbilityFx>,
     ) -> Option<Self> {
-        if textures.is_empty() && rocket.is_none() {
+        if textures.is_empty() && rocket.is_none() && abilities.is_none() {
             return None;
         }
         let sprites = textures.into_iter().map(|(name, texture)| {
@@ -57,6 +60,7 @@ impl Effects {
             sprites: sprites.collect(),
             quad: Arc::new(quad()),
             rocket,
+            abilities,
         })
     }
 
@@ -94,7 +98,7 @@ impl Effects {
 
 /// Place d'une image allongée entre deux points (bas de l'image vers `head`),
 /// tournée autour de son axe vers `eye`. `None` : vue exactement dans l'axe.
-pub fn streak(eye: Vec3, tail: Vec3, head: Vec3, width: f32) -> Option<Mat4> {
+fn streak(eye: Vec3, tail: Vec3, head: Vec3, width: f32) -> Option<Mat4> {
     let up = tail - head;
     let middle = (tail + head) * 0.5;
     let right = up.cross(eye - middle).try_normalize()?;

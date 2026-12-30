@@ -26,6 +26,38 @@ pub fn texel(dds: &[u8], at: f32) -> Option<[f32; 4]> {
     Some([half(0)?, half(1)?, half(2)?, half(3)?])
 }
 
+/// Toutes les lignes d'une texture de demi-flottants, premier niveau : quatre
+/// par texel (DXGI 10), deux (34) ou un (54). Ceux qui manquent valent zéro.
+pub fn rows(dds: &[u8]) -> Option<Vec<Vec<[f32; 4]>>> {
+    let u32_at = |offset: usize| -> Option<usize> {
+        let bytes = dds.get(offset..offset + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes) as usize)
+    };
+    if dds.get(..4)? != b"DDS " || dds.get(84..88)? != b"DX10" {
+        return None;
+    }
+    let parts = match u32_at(128)? {
+        10 => 4,
+        34 => 2,
+        54 => 1,
+        _ => return None,
+    };
+    let (height, width) = (u32_at(12)?, u32_at(16)?);
+    if !(1..=64).contains(&height) || !(1..=4096).contains(&width) {
+        return None;
+    }
+    let (halves, _) = dds
+        .get(148..148 + width * height * parts * 2)?
+        .as_chunks::<2>();
+    let half = |bytes: &[u8; 2]| f16_to_f32(u16::from_le_bytes(*bytes));
+    let texel = |t: &[[u8; 2]]| std::array::from_fn(|i| t.get(i).map_or(0.0, half));
+    let rows = halves.chunks(width * parts);
+    Some(
+        rows.map(|row| row.chunks(parts).map(texel).collect())
+            .collect(),
+    )
+}
+
 /// Demi-flottant IEEE 754 → f32.
 fn f16_to_f32(bits: u16) -> f32 {
     let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };

@@ -18,6 +18,7 @@ mod config;
 mod diagnostics;
 mod effects;
 mod frame_limit;
+mod fx;
 mod gear;
 #[cfg(not(target_arch = "wasm32"))]
 mod lamps;

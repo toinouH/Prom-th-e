@@ -26,7 +26,7 @@ use std::process::ExitCode;
 use promethee_import::animations::{LEFT_POINT, Table, WEAPON_POINT};
 use promethee_import::moves::Moves;
 use promethee_import::recognize::{self, Roles, Subject};
-use promethee_import::{abilities, effects, motion, owanimclip, owmap, owmdl, ramp, to_gltf};
+use promethee_import::{abilities, effects, fx, motion, owanimclip, owmap, owmdl, ramp, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
 
 const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\n  promethee-import --abilities <dossier de stu-dump>\noptions :\n  --logic <dossier>       export de stu-dump du héros : ses capacités vont dans le paquet\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
@@ -725,11 +725,12 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     let mut roles = recognize::hero(&subject(&input)?, arms.as_ref(), weapon.as_ref());
     // Ce que le jeu dit des capacités : réglages, et animations.
     let logic = LOGIC.get().map(|folder| {
-        let (file, aliases) = abilities::read(folder)?;
-        Ok::<_, String>((file, Moves::read(folder, aliases)?))
+        let logic = abilities::read(folder)?;
+        let fx = fx::read(folder, &logic.graphs)?;
+        Ok::<_, String>((logic.file, Moves::read(folder, logic.aliases)?, fx))
     });
     let logic = logic.transpose()?;
-    if let Some((_, moves)) = &logic {
+    if let Some((_, moves, _)) = &logic {
         moves.add(&input, &mut roles.body);
         for (path, roles) in [
             (&gear.arms, &mut roles.arms),
@@ -750,13 +751,27 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     } = &output
     {
         match &logic {
-            Some((file, _)) => {
+            Some((file, _, fx)) => {
                 for line in abilities::report(file) {
                     println!("  {line}");
                 }
                 let json = file.to_json().map_err(|e| e.to_string())?;
                 let kind = client_assets::AssetKind::Abilities;
                 extra.push((promethee_kits::FILE.to_owned(), kind, json.into_bytes()));
+                println!("  {} couche(s) d'effets de capacité", fx.images.len());
+                for problem in &fx.problems {
+                    println!("  {problem}");
+                }
+                if !fx.images.is_empty() {
+                    let json = fx.file.to_json()?;
+                    let name = client_assets::fx::FILE.to_owned();
+                    extra.push((name, kind, json.into_bytes()));
+                    let kind = client_assets::AssetKind::Dds;
+                    extra.extend(fx.images.iter().map(|(file, image)| {
+                        let file = format!("{}/{file}", client_assets::fx::FOLDER);
+                        (file, kind, image.clone())
+                    }));
+                }
             }
             None => println!(
                 "sans --logic : capacités de Prométhée, pas celles du jeu (voir tooling/stu-dump)"
@@ -973,8 +988,8 @@ fn main() -> ExitCode {
         && flag.as_os_str() == "--abilities"
     {
         return match abilities::read(folder) {
-            Ok((file, _)) => {
-                for line in abilities::report(&file) {
+            Ok(logic) => {
+                for line in abilities::report(&logic.file) {
                     println!("{line}");
                 }
                 ExitCode::SUCCESS

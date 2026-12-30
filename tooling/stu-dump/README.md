@@ -20,6 +20,12 @@ Essayé avec DataTool 2.26.0.0-1155 et le jeu 2.26.0.1.
 
 Un fichier par fiche, et `index.tsv` qui donne le type de chacune (et le nom des capacités). Dans une fiche, `$type` est le type connu de DataTool, `$id` numérote les objets et `$ref` renvoie à un objet déjà écrit. Un champ sans nom connu garde son code (`m_6A79BD98`). Les nombres de 64 bits sont écrits en texte (`0x…`), les autres fiches par leur identifiant (`0000000000F1.00C`), suivi du texte quand c'en est un (`.07C`).
 
+Les effets visuels que citent les graphes suivent aussi, avec ce qu'il faut pour les montrer :
+
+- `<id>.00D.json` : l'effet, en blocs emboîtés (`tag`, données en hexadécimal, `blocks`) ; `promethee-import` en lit les rubans et les particules (`src/fx.rs`) ;
+- `<id>.008.json` : un matériau, ses textures et leur rôle ;
+- `<id>.004.dds` : une texture.
+
 L'outil suit les graphes cités par le héros, ses entités et leurs sous-graphes, les statistiques (`.130`) où sont les valeurs chiffrées, et les tables d'animations de ses entités (`.021` et leurs arbres `.020`). Il ne suit pas les entités que créent les graphes : elles mèneraient aux autres héros et aux modes de jeu.
 
 Idée de départ : `stu_xml` d'[ORPHEUS](https://github.com/leafall903/ORPHEUS) (MIT).

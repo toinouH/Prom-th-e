@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use bevy::math::{Mat4, Quat, Vec3};
 use bevy::prelude::*;
+use client_assets::fx;
 use client_assets::library::{Category, InstalledPackage};
 use client_assets::model::{self, ModelMesh};
 use client_assets::texture::TextureData;
@@ -32,6 +33,7 @@ use crate::ContentLibrary;
 use crate::anim::{Animator, Motion};
 use crate::combat::{self, Combat, fallen};
 use crate::effects::{self, Effects};
+use crate::fx::AbilityFx;
 use crate::gear::{Action, Gear, Status};
 use crate::sandbox::{Input, View};
 use crate::viewer::{Orbit, PreviewHero};
@@ -512,13 +514,13 @@ impl HeroModel {
             let gear = read(file).and_then(|bytes| Gear::from_glb(&bytes, screens));
             known(&package.name, file, gear).map(Arc::new)
         };
-        let texture = |name: &str| {
-            let file = format!("{}/{name}.dds", model::EFFECTS_FOLDER);
-            listed(&file).then_some(())?;
-            let texture = read(&file)
+        let image = |file: &str| {
+            listed(file).then_some(())?;
+            let texture = read(file)
                 .and_then(|bytes| TextureData::from_dds(&bytes).map_err(|e| e.to_string()));
-            known(&package.name, &file, texture)
+            known(&package.name, file, texture)
         };
+        let texture = |name: &str| image(&format!("{}/{name}.dds", model::EFFECTS_FOLDER));
         let screens = ["ammo", "ability"].into_iter().filter_map(|name| {
             let [full, empty] = ["full", "empty"].map(|state| texture(&format!("{name}_{state}")));
             Some((name.to_owned(), full?, empty?))
@@ -528,13 +530,23 @@ impl HeroModel {
             .into_iter()
             .filter_map(|name| Some((name, texture(name)?)));
         let rocket = gear(model::ROCKET_FILE, Vec::new());
+        let abilities = listed(fx::FILE).then(|| {
+            let text = read(fx::FILE);
+            let text = text.and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()));
+            let file = text.and_then(|text| fx::FxFile::from_json(&text));
+            known(&package.name, fx::FILE, file)
+        });
+        let abilities = abilities.flatten().map(|file| {
+            let image = |name: &str| image(&format!("{}/{name}", fx::FOLDER));
+            AbilityFx::new(file.abilities, image)
+        });
         let kit = heroes::kit(&package.name);
         Ok(Self {
             pair: kit.weapon.rounds > 1,
             pace: kit.pace,
             weapon: gear(model::WEAPON_FILE, screens.collect()),
             arms: gear(model::ARMS_FILE, Vec::new()),
-            effects: Effects::new(sprites.collect(), rocket).map(Arc::new),
+            effects: Effects::new(sprites.collect(), rocket, abilities).map(Arc::new),
             ..Self::from_glb(&read(model::MODEL_FILE)?)?
         })
     }
