@@ -87,13 +87,14 @@ impl Cast {
         // La suite, quand il y en a une, reprend la pose où elle est.
         let chained = full.clips.contains_key(&format!("{}_end", self.name()));
         let left = if chained { CAST } else { length - self.age };
-        let weight = smooth(self.age.min(left) / CAST) * self.presence();
+        let weight = smooth(self.age.min(left) / CAST);
         (self.age < length).then_some((clip, self.age / length, weight))
     }
 
-    /// Contre un mur, le corps n'a pas la place de se jeter en avant.
-    fn presence(&self) -> f32 {
-        smooth(self.reach * 3.0)
+    /// Arrêté par un mur, un bond se voit à ses effets seulement : son animation
+    /// jette le corps en avant pendant une seconde, comme s'il courait encore.
+    fn fits(&self) -> bool {
+        self.reach > 0.95
     }
 
     /// Superpose ses animations relatives : par direction, ou à sa fin.
@@ -104,7 +105,7 @@ impl Cast {
             if let Some(clip) = full.clips.get(&name)
                 && (0.0..clip.duration()).contains(&age)
             {
-                shares.push((clip, age / clip.duration(), weight * self.presence()));
+                shares.push((clip, age / clip.duration(), weight));
             }
         };
         let way = |way: &usize| full.clips.contains_key(&format!("{name}_{way}"));
@@ -482,7 +483,7 @@ impl Animator {
         if let Some(landed) = &self.landed {
             landed.over(full, &mut pose, now);
         }
-        if let Some(cast) = motion.cast {
+        if let Some(cast) = motion.cast.filter(Cast::fits) {
             if let Some((clip, part, weight)) = cast.whole(full) {
                 let action = blend(full, &[(clip, part, 1.0)]);
                 // Il cède à la course, pour ne pas glisser (notre choix).
@@ -1234,6 +1235,19 @@ mod tests {
                 assert!((height - 60.0).abs() < 0.5, "{height}");
             }
         }
+    }
+
+    /// L'animation d'un bond ne joue sur le corps que s'il est allé au bout.
+    #[test]
+    fn a_wall_cuts_the_lunge() {
+        let cast = |reach| Cast {
+            slot: 0,
+            age: 0.1,
+            toward: Vec3::Z,
+            length: None,
+            reach,
+        };
+        assert!(cast(1.0).fits() && !cast(0.6).fits());
     }
 
     /// Un bond arrêté court par un mur ne passe pas pour une course folle, ni
