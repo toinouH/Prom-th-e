@@ -162,8 +162,9 @@ struct Dump {
     graphs: HashMap<String, Vec<PathBuf>>,
 }
 
-/// Alias des animations (`.014`) de chaque capacité traduite.
-pub type Aliases = Vec<(Button, BTreeSet<u64>)>;
+/// Alias des animations (`.014`) de chaque capacité traduite, sous son rôle :
+/// `ability1`, `ability2` ou `ultimate`.
+pub type Aliases = Vec<(&'static str, BTreeSet<u64>)>;
 
 /// Ce qu'un export dit des capacités d'un héros.
 #[derive(Debug)]
@@ -376,7 +377,10 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
         let name = text(&loadout["m_name"]).unwrap_or(id).to_owned();
         if ultimate {
             match unleash(&table, &dump, id, loadout) {
-                Ok((cost, effect)) => file.ultimate = Some(UltimateEntry { name, cost, effect }),
+                Ok((cost, effect)) => {
+                    file.ultimate = Some(UltimateEntry { name, cost, effect });
+                    aliases.extend(dump.aliases.get(id).map(|all| ("ultimate", all.clone())));
+                }
                 Err(reason) => file.ignored.push(Ignored { name, reason }),
             }
             continue;
@@ -389,7 +393,12 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
                     EffectEntry::Dash { .. } | EffectEntry::Rewind { .. }
                 );
                 if let Some(played) = dump.aliases.get(id).filter(|_| own) {
-                    aliases.push((button, played.clone()));
+                    let role = if button == Button::Ability1 {
+                        "ability1"
+                    } else {
+                        "ability2"
+                    };
+                    aliases.push((role, played.clone()));
                     let own = dump.graphs.get(id).into_iter().flatten();
                     graphs.extend(own.map(|path| (button, path.clone())));
                 }

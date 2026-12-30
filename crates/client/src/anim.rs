@@ -60,7 +60,7 @@ pub struct Motion {
 /// Capacité en cours ou juste finie.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cast {
-    /// Sa place : 0 (Maj) ou 1 (E).
+    /// Sa place : 0 (Maj), 1 (E) ou 2 (ultime).
     pub slot: usize,
     /// Secondes depuis son départ.
     pub age: f32,
@@ -77,7 +77,7 @@ const CAST: f32 = 0.05;
 
 impl Cast {
     fn name(&self) -> &'static str {
-        ["ability1", "ability2"][self.slot.min(1)]
+        ["ability1", "ability2", "ultimate"][self.slot.min(2)]
     }
 
     /// Animation prise telle quelle : son avancée (0 à 1) et son poids.

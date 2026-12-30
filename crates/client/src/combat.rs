@@ -68,6 +68,8 @@ const ROCKET_SPEED: f32 = match SOLDIER_76.rockets {
     Some(rockets) => rockets.speed,
     None => 45.0,
 };
+/// Place de l'ultime parmi les capacités ([`Cast`]).
+const ULTIMATE: usize = 2;
 /// Bombe des autres joueurs : la même qu'ici, faute de connaître leurs réglages.
 const OTHERS_BOMB: Bomb = match heroes::TRACER.ultimate {
     Some(ultimate) => {
@@ -444,6 +446,14 @@ impl Combat {
         let (origin, direction) = aim(state, &game.local.kit.mover);
         let hand = self.muzzle(origin.into(), direction.into())[0] - Vec3::from(origin);
         self.lob(None, bomb, bomb.thrown(origin, direction), hand, now);
+        let cast = Cast {
+            slot: ULTIMATE,
+            age: 0.0,
+            toward: Vec3::Z,
+            length: None,
+            reach: 1.0,
+        };
+        self.cast = Some((cast, now));
     }
 
     fn lob(&mut self, shooter: Option<u32>, kind: Bomb, flight: Flight, hand: Vec3, now: f64) {

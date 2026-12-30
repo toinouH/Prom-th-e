@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use promethee_kits::Button;
 use serde_json::Value;
 
 use crate::abilities::Aliases;
@@ -32,6 +31,35 @@ struct Entry {
     end: Option<String>,
     /// Pareil, mais selon le cas : son numéro (`.06E`), et l'animation.
     ends: Vec<(u32, String)>,
+    /// Alias que choisit cet arbre quand rien de particulier n'arrive (ni saut,
+    /// ni accroupi…).
+    default: Option<u64>,
+}
+
+impl Entry {
+    /// Animation du regard droit devant : au milieu de celles d'une visée, en
+    /// hauteur (3) ou aussi de côté (9). Sinon la première.
+    fn straight(&self) -> usize {
+        match self.clips.iter().flatten().count() {
+            count @ (3 | 9) => count / 2,
+            _ => 0,
+        }
+    }
+}
+
+/// Un nœud qui choisit par catégorie : la dernière, 0, vaut pour toutes les
+/// autres. Il désigne un nœud qui joue un alias.
+fn default(data: &Value) -> Option<u64> {
+    let nodes = list(&data["m_nodes"]);
+    let choice = nodes.iter().find(|node| node["m_9F7CA0BB"].is_array())?;
+    let place = list(&choice["m_9F7CA0BB"])
+        .iter()
+        .position(|category| category.as_u64() == Some(0))?;
+    let node = list(&choice["m_540E2FC8"]).get(place)?.as_u64()?;
+    let alias = nodes.get(usize::try_from(node).ok()?)?["m_F9C9453C"].as_str()?;
+    let alias = u64::from_str_radix(alias.strip_prefix("0x")?, 16).ok()?;
+    // Sans la famille de la fiche.
+    Some(alias & 0xFFFF_FFFF)
 }
 
 /// Tables d'un export de `stu-dump`.
@@ -85,6 +113,7 @@ fn entries(set: &Value) -> HashMap<u64, Entry> {
                 clips,
                 end,
                 ends,
+                default: default(&item["m_gameData"]),
             },
         ))
     });
@@ -158,15 +187,13 @@ impl Moves {
         }
         let idle = roles.get("idle").map(|(path, _)| path.clone());
         for (button, aliases) in &self.aliases {
-            let button = match button {
-                Button::Ability1 => "ability1",
-                Button::Ability2 => "ability2",
-                Button::SecondaryFire => continue,
-            };
             // Un seul alias du graphe a une entrée dans une table donnée.
             let Some(entry) = aliases.iter().find_map(|alias| table.get(alias)) else {
                 continue;
             };
+            // Un arbre qui ne fait que choisir : on suit son choix par défaut.
+            let chosen = entry.default.and_then(|alias| table.get(&alias));
+            let entry = chosen.unwrap_or(entry);
             let clip = |at: usize| {
                 let path = files.get(entry.clips.get(at)?.as_ref()?)?;
                 // L'arrêt lui-même : le jeu cache le personnage.
@@ -178,13 +205,13 @@ impl Moves {
                         roles.insert(format!("{button}_{way}"), (path, Use::Layer));
                     }
                 }
-            } else if let Some(path) = clip(0) {
+            } else if let Some(path) = clip(chosen.map_or(0, Entry::straight)) {
                 // `Animations/<priorité>/<groupe>/<numéro>` : 4, superposé.
                 let priority = path.ancestors().nth(2).and_then(Path::file_name);
                 let (name, way) = if priority.is_some_and(|priority| priority == "4") {
                     (format!("{button}_over"), Use::Layer)
                 } else {
-                    (button.to_owned(), Use::Whole)
+                    ((*button).to_owned(), Use::Whole)
                 };
                 roles.insert(name, (path, way));
             }
@@ -372,8 +399,8 @@ mod tests {
             json!({ "m_model": "0000000000AA.00C", "m_animBlendTreeSet": "000000000004.021" }),
         );
         let aliases = vec![
-            (Button::Ability1, BTreeSet::from([46, 99])),
-            (Button::Ability2, BTreeSet::from([7])),
+            ("ability1", BTreeSet::from([46, 99])),
+            ("ability2", BTreeSet::from([7])),
         ];
         let moves = Moves::read(&root, aliases).unwrap();
         let mut roles = Roles::new();
@@ -396,5 +423,23 @@ mod tests {
                 ("ability2_end", "C2", Use::Layer),
             ]
         );
+    }
+
+    #[test]
+    fn a_choosing_tree_leads_to_its_default_and_looks_straight() {
+        let set = json!({
+            "m_0F898B40": [22, 94],
+            "m_blendTreeItems": [
+                { "m_C0214513": "000000000056.020", "m_gameData": { "m_nodes": [
+                    { "m_9F7CA0BB": [101, 9, 0], "m_540E2FC8": [1, 3, 2] },
+                    { "m_F9C9453C": "0xC8000000000005C" },
+                    { "m_F9C9453C": "0xC8000000000005E" },
+                    { "m_F9C9453C": "0xC8000000000005F" } ] } },
+                { "m_C0214513": "000000000054.020", "m_F6E6D4B1": {
+                    "m_5AD927D3": ["0000000000A1.006", "0000000000A2.006", "0000000000A3.006", null] } } ]
+        });
+        let table = entries(&set);
+        assert_eq!(table[&22].default, Some(94));
+        assert_eq!((table[&94].default, table[&94].straight()), (None, 1));
     }
 }
