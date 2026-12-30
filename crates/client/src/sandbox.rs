@@ -342,6 +342,7 @@ fn predict(
 ) {
     let (now, dt) = (real.elapsed_secs_f64(), time.delta_secs());
     input.seen = game.seen_at(now);
+    let from = Vec3::from(game.local.predicted.position);
     let done = game.local.predict(&input, dt);
     match done.flight {
         Some(Flight::Started) => info!("vol activé"),
@@ -356,6 +357,12 @@ fn predict(
         combat.fired(&state, &game, now);
     }
     let kit = game.local.kit.clone();
+    if done.fired.ability != 0 {
+        let (right, forward) = (done.command.right, done.command.forward);
+        let toward = Vec3::new(-f32::from(right), 0.0, f32::from(forward));
+        let path = [from, Vec3::from(state.position)];
+        combat.used(&kit, done.fired.ability, toward, path, now);
+    }
     if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
         combat.launched(&state, rockets, &game, now);
     }

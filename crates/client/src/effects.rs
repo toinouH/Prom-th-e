@@ -94,7 +94,7 @@ impl Effects {
 
 /// Place d'une image allongée entre deux points (bas de l'image vers `head`),
 /// tournée autour de son axe vers `eye`. `None` : vue exactement dans l'axe.
-fn streak(eye: Vec3, tail: Vec3, head: Vec3, width: f32) -> Option<Mat4> {
+pub fn streak(eye: Vec3, tail: Vec3, head: Vec3, width: f32) -> Option<Mat4> {
     let up = tail - head;
     let middle = (tail + head) * 0.5;
     let right = up.cross(eye - middle).try_normalize()?;

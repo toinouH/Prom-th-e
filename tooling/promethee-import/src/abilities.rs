@@ -129,7 +129,12 @@ struct Dump {
     statistics: HashMap<String, f32>,
     /// Pour chaque capacité, les types des nœuds des graphes qui la citent.
     nodes: HashMap<String, BTreeSet<String>>,
+    /// De même, les alias des animations que jouent ces graphes.
+    aliases: HashMap<String, BTreeSet<u64>>,
 }
+
+/// Alias des animations (`.014`) de chaque capacité traduite.
+pub type Aliases = Vec<(Button, BTreeSet<u64>)>;
 
 impl Dump {
     fn read(folder: &Path) -> Result<Self, String> {
@@ -168,6 +173,7 @@ impl Dump {
             ));
         }
         let mut nodes: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut aliases: HashMap<String, BTreeSet<u64>> = HashMap::new();
         for graph in &graphs {
             // Un graphe s'emboîte trop profond pour un lecteur JSON ; ses textes
             // entre guillemets suffisent.
@@ -177,16 +183,23 @@ impl Dump {
                 .copied()
                 .filter(|word| word.starts_with("STU"))
                 .collect();
+            let played: Vec<u64> = words
+                .iter()
+                .filter_map(|word| u64::from_str_radix(word.strip_suffix(".014")?, 16).ok())
+                .collect();
             let cited = words.iter().filter(|word| loadouts.contains_key(**word));
             for id in cited {
                 let nodes = nodes.entry((*id).to_owned()).or_default();
                 nodes.extend(types.iter().map(|kind| (*kind).to_owned()));
+                let aliases = aliases.entry((*id).to_owned()).or_default();
+                aliases.extend(&played);
             }
         }
         Ok(Self {
             loadouts,
             statistics,
             nodes,
+            aliases,
         })
     }
 
@@ -301,7 +314,7 @@ fn effect(kind: Kind, shown: &[Shown]) -> Result<EffectEntry, String> {
 }
 
 /// Lit l'export `folder` et traduit ce qui est reconnu.
-pub fn read(folder: &Path) -> Result<AbilityFile, String> {
+pub fn read(folder: &Path) -> Result<(AbilityFile, Aliases), String> {
     let table = Table::builtin();
     let dump = Dump::read(folder)?;
     let mut file = AbilityFile {
@@ -309,6 +322,7 @@ pub fn read(folder: &Path) -> Result<AbilityFile, String> {
         abilities: Vec::new(),
         ignored: Vec::new(),
     };
+    let mut aliases = Aliases::new();
     for (id, loadout) in &dump.loadouts {
         let ultimate = match loadout["m_category"].as_str() {
             Some("Ability") => false,
@@ -323,17 +337,27 @@ pub fn read(folder: &Path) -> Result<AbilityFile, String> {
             translate(&table, &dump, id, loadout)
         };
         match translated {
-            Ok((button, charges, cooldown, effect)) => file.abilities.push(AbilityEntry {
-                name,
-                button,
-                charges,
-                cooldown,
-                effect,
-            }),
+            Ok((button, charges, cooldown, effect)) => {
+                // La course a déjà ses animations, le projectile aussi.
+                let own = matches!(
+                    effect,
+                    EffectEntry::Dash { .. } | EffectEntry::Rewind { .. }
+                );
+                if let Some(played) = dump.aliases.get(id).filter(|_| own) {
+                    aliases.push((button, played.clone()));
+                }
+                file.abilities.push(AbilityEntry {
+                    name,
+                    button,
+                    charges,
+                    cooldown,
+                    effect,
+                });
+            }
             Err(reason) => file.ignored.push(Ignored { name, reason }),
         }
     }
-    Ok(file)
+    Ok((file, aliases))
 }
 
 fn translate(
@@ -433,7 +457,7 @@ mod tests {
         }
         let read = read(&folder);
         std::fs::remove_dir_all(&folder).unwrap();
-        read
+        read.map(|(file, _)| file)
     }
 
     fn statistic(value: f32) -> Value {

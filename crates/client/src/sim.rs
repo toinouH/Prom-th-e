@@ -790,7 +790,9 @@ fn build_scene(
             }
             // À la première personne, on ne voit de soi que son ombre.
             let shadows = lighting.is_some_and(|l| l.shadows != ShadowQuality::Off);
-            let shown = !first_person || shadows;
+            // Pendant un retour, le jeu cache le corps : il n'en reste que la
+            // traînée.
+            let shown = (!first_person || shadows) && !local.abilities.rewinding();
             if let Some(preview) = preview.as_ref().filter(|_| shown) {
                 let first = instances.len();
                 let yaw = input.yaw;
@@ -809,6 +811,7 @@ fn build_scene(
                     kick: combat.as_ref().map_or(0.0, |combat| combat.kick(now)),
                     reload: combat.as_mut().and_then(|combat| combat.reload(local, now)),
                     shot: combat.as_ref().and_then(|combat| combat.shot(None, now)),
+                    cast: combat.as_ref().and_then(|combat| combat.cast(now)),
                 };
                 let motion = (motion, combat::status(local));
                 let combat = combat.as_deref_mut().filter(|_| !first_person);

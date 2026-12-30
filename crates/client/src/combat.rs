@@ -18,14 +18,14 @@ use client_game::{GameWorld, LocalPlayer, Prediction};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
 use promethee_sim::PlayerState;
-use promethee_sim::abilities::Effect;
+use promethee_sim::abilities::{Ability, Effect};
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{aim, trace};
 use promethee_sim::heroes::{Kit, Rockets, SOLDIER_76};
 
-use crate::anim::{Firing, RECENT};
-use crate::effects::Effects;
+use crate::anim::{Cast, Firing, RECENT};
+use crate::effects::{Effects, streak};
 use crate::gear::{self, Hands, Status};
 use crate::menu::Fonts;
 use crate::sim::{Game, HeroModel, SimulationSet};
@@ -159,6 +159,26 @@ struct Trail {
     at: f64,
 }
 
+/// Traînée laissée par une capacité, à hauteur des pieds.
+#[derive(Clone, Copy, Debug)]
+struct Wake {
+    from: Vec3,
+    to: Vec3,
+    at: f64,
+}
+
+/// Couleur des capacités de Tracer (linéaire) et durée de leur traînée, en
+/// secondes : lues dans les effets du jeu, où cette couleur est celle de deux
+/// effets du Rappel, et cette durée celle des rubans du Transfert, émis pendant
+/// `WAKE_SPREAD`. Leur forme (hauteurs, largeur) est la nôtre.
+const WAKE_COLOR: [f32; 3] = [0.117, 0.458, 0.992];
+const WAKE: f64 = 2.0 / 3.0;
+const WAKE_SPREAD: f64 = 0.3;
+const WAKE_HEIGHTS: [f32; 3] = [0.5, 0.9, 1.3];
+const WAKE_WIDTH: f32 = 0.7;
+/// À la première personne, rien plus près de l'œil que ça, en mètres.
+const WAKE_NEAR: f32 = 1.2;
+
 #[derive(Clone, Copy, Debug)]
 struct Mark {
     point: Vec3,
@@ -201,10 +221,15 @@ pub struct Combat {
     trails: Vec<Trail>,
     marks: Vec<Mark>,
     rockets: Vec<Flying>,
+    wakes: Vec<Wake>,
+    /// Dernier point de la traînée d'un retour en cours.
+    back: Option<Vec3>,
     blasts: Vec<(Vec3, f64)>,
     confirmed: Option<Confirmed>,
     /// Derniers tirs de chacun (`None` : le joueur).
     shots: HashMap<Option<u32>, Fired>,
+    /// Dernière capacité du joueur, et quand (son âge n'est pas tenu à jour).
+    cast: Option<(Cast, f64)>,
     /// Effets du héros de chacun, et bouts de ses canons affichés.
     styles: HashMap<Option<u32>, Arc<Effects>>,
     muzzles: HashMap<Option<u32>, Vec<Vec3>>,
@@ -230,6 +255,47 @@ impl Combat {
             let shares = shot.shares(0.1).into_iter();
             shares.map(|(part, weight)| (1.0 - part) * weight).sum()
         })
+    }
+
+    /// Dernière capacité du joueur, si elle se voit encore.
+    pub fn cast(&self, now: f64) -> Option<Cast> {
+        let (cast, at) = self.cast?;
+        let age = (now - at) as f32;
+        (age < SETTLED as f32 + cast.length.unwrap_or(0.0)).then_some(Cast { age, ..cast })
+    }
+
+    /// Le joueur se sert de la capacité du bouton `button`, en allant vers
+    /// `toward` (repère du personnage, +X : gauche), de `from` à `to`.
+    pub fn used(&mut self, kit: &Kit, button: u8, toward: Vec3, [from, to]: [Vec3; 2], now: f64) {
+        let place =
+            |ability: &Option<Ability>| ability.as_ref().is_some_and(|a| a.button == button);
+        let Some(slot) = kit.abilities.iter().position(place) else {
+            return;
+        };
+        let length = match kit.abilities[slot].as_ref().map(|ability| ability.effect) {
+            Some(Effect::Rewind { duration, .. }) => Some(duration),
+            _ => None,
+        };
+        let cast = Cast {
+            slot,
+            age: 0.0,
+            toward: toward.normalize_or(Vec3::Z),
+            length,
+        };
+        self.cast = Some((cast, now));
+        if length.is_none() {
+            // Le départ s'éteint en premier.
+            const PARTS: u8 = 16;
+            self.wakes.extend((0..PARTS).map(|part| {
+                let along = |part| from.lerp(to, f32::from(part) / f32::from(PARTS));
+                let late = 1.0 - f64::from(part + 1) / f64::from(PARTS);
+                Wake {
+                    from: along(part),
+                    to: along(part + 1),
+                    at: now - late * WAKE_SPREAD,
+                }
+            }));
+        }
     }
 
     fn note(&mut self, who: Option<u32>, rocket: bool, now: f64) {
@@ -426,6 +492,23 @@ impl Combat {
         self.shots.retain(|_, shot| now - shot.at[0] < SETTLED);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
+        self.wakes.retain(|w| now - w.at < WAKE);
+        // Un retour laisse sa traînée au fil du chemin.
+        let feet = Vec3::from(player.predicted.position);
+        self.back = player
+            .abilities
+            .rewinding()
+            .then(|| self.back.unwrap_or(feet));
+        if let Some(back) = &mut self.back
+            && back.distance(feet) > 0.25
+        {
+            self.wakes.push(Wake {
+                from: *back,
+                to: feet,
+                at: now,
+            });
+            *back = feet;
+        }
         self.blasts.retain(|(_, at)| now - at < BLAST);
         self.rockets.retain(|r| {
             let flight = r.from.distance(r.to) / r.speed;
@@ -448,6 +531,19 @@ impl Combat {
                     turn,
                     mark.point + mark.normal * 0.03,
                 )));
+            }
+        }
+        for wake in &self.wakes {
+            let part = ((now - wake.at) / WAKE).clamp(0.0, 0.999) as f32;
+            let model = &models.wake[(part * models.wake.len() as f32) as usize];
+            for height in WAKE_HEIGHTS {
+                let [from, to] = [wake.from, wake.to].map(|feet| feet + Vec3::Y * height);
+                let near = from.distance(camera.eye).min(to.distance(camera.eye));
+                if first_person && near < WAKE_NEAR {
+                    continue;
+                }
+                let width = WAKE_WIDTH * (1.0 - 0.7 * part);
+                out.extend(streak(camera.eye, from, to, width).map(|place| model.at(place)));
             }
         }
         for trail in &self.trails {
@@ -533,6 +629,7 @@ impl Combat {
             kick,
             reload,
             shot,
+            cast: self.cast(now),
             status: status(player),
         };
         let gear =
@@ -652,6 +749,8 @@ struct Models {
     rocket: Model,
     /// Boule de l'explosion, de plus en plus sombre.
     blast: Vec<Model>,
+    /// Ruban d'une traînée, de plus en plus sombre.
+    wake: Vec<Model>,
 }
 
 impl Models {
@@ -703,9 +802,15 @@ impl Models {
         let ball = Arc::new(ball([1.0, 0.5, 0.18]));
         let blast = [0.9f32, 0.75, 0.6, 0.45, 0.32, 0.2, 0.12, 0.06, 0.03]
             .map(|left| tinted(ball.clone(), [left; 3], false, true));
+        let band = Arc::new(ribbon(WAKE_COLOR));
+        let wake = (0..24u8).map(|step| {
+            let left = 1.0 - f32::from(step) / 24.0;
+            tinted(band.clone(), [0.7 * left * left; 3], false, true)
+        });
         Self {
             rocket: model(rocket.finish(), false, false),
             blast: blast.into(),
+            wake: wake.collect(),
             mark: model(disc(0.045, [0.015; 3]), true, false),
             light: model(light.finish(), false, true),
             rifle: model(rifle.finish(), false, false),
@@ -868,6 +973,20 @@ fn disc(radius: f32, color: [f32; 3]) -> ModelMesh {
         let (c, d) = (a + SIDES, b + SIDES);
         mesh.indices.extend([0, a, b, a, c, d, a, d, b]);
     }
+    finish(mesh)
+}
+
+/// Carré de côté 1 face vers +Z, éteint sur ses bords gauche et droit.
+fn ribbon(color: [f32; 3]) -> ModelMesh {
+    let mut mesh = ModelMesh::default();
+    for (x, light) in [(-0.5, 0.0), (0.0, 1.0), (0.5, 0.0)] {
+        for y in [-0.5, 0.5] {
+            let color = color.map(|part| part * light);
+            mesh.vertices
+                .push(vertex(Vec3::new(x, y, 0.0), Vec3::Z, color, 1.0));
+        }
+    }
+    mesh.indices = vec![0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3];
     finish(mesh)
 }
 
@@ -1044,7 +1163,7 @@ fn spawn_hud(mut commands: Commands, fonts: Res<Fonts>) {
                     row.spawn((
                         ability,
                         Node {
-                            width: px(120),
+                            min_width: px(120),
                             padding: UiRect::axes(px(8), px(6)),
                             flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
@@ -1260,6 +1379,26 @@ fn show_bars(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La traînée d'un bond va d'un bout à l'autre, et son départ s'éteint en
+    /// premier ; un retour n'en laisse pas d'un coup.
+    #[test]
+    fn a_dash_leaves_a_wake_behind() {
+        let kit = promethee_sim::heroes::TRACER;
+        let (from, to) = (Vec3::ZERO, Vec3::Z * 7.0);
+        let mut combat = Combat::default();
+        combat.used(&kit, 128, Vec3::Z, [from, to], 5.0);
+        assert!(combat.wakes.is_empty());
+        assert!(combat.cast(5.5).is_some_and(|cast| cast.slot == 1));
+        combat.used(&kit, 16, Vec3::ZERO, [from, to], 9.0);
+        let cast = combat.cast(9.1).unwrap();
+        assert_eq!((cast.slot, cast.toward, cast.length), (0, Vec3::Z, None));
+        assert_eq!(combat.wakes[0].from, from);
+        assert_eq!(combat.wakes.last().unwrap().to, to);
+        let joined = |pair: &[Wake]| pair[0].to == pair[1].from && pair[0].at < pair[1].at;
+        assert!(combat.wakes.windows(2).all(joined));
+        assert!(combat.cast(20.0).is_none());
+    }
 
     /// En rafale, chaque recul se fond dans le suivant ; il retombe ensuite.
     #[test]

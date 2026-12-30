@@ -48,6 +48,69 @@ pub struct Motion {
     pub reload: Option<f32>,
     /// Dernier tir, s'il est récent.
     pub shot: Option<Firing>,
+    /// Dernière capacité, si elle est récente.
+    pub cast: Option<Cast>,
+}
+
+/// Capacité en cours ou juste finie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cast {
+    /// Sa place : 0 (Maj) ou 1 (E).
+    pub slot: usize,
+    /// Secondes depuis son départ.
+    pub age: f32,
+    /// Direction du bond, dans le repère du personnage (+X : gauche).
+    pub toward: Vec3,
+    /// Durée imposée à son animation, en secondes ; `None` : la sienne.
+    pub length: Option<f32>,
+}
+
+/// Arrivée et départ d'une animation de capacité, en secondes.
+const CAST: f32 = 0.05;
+
+impl Cast {
+    fn name(&self) -> &'static str {
+        ["ability1", "ability2"][self.slot.min(1)]
+    }
+
+    /// Animation prise telle quelle : son avancée (0 à 1) et son poids.
+    pub fn whole<'a>(&self, full: &'a Armature) -> Option<(&'a Clip, f32, f32)> {
+        let clip = full.clips.get(self.name())?;
+        let length = self.length.unwrap_or(clip.duration());
+        // La suite, quand il y en a une, reprend la pose où elle est.
+        let chained = full.clips.contains_key(&format!("{}_end", self.name()));
+        let left = if chained { CAST } else { length - self.age };
+        let weight = smooth(self.age.min(left) / CAST);
+        (self.age < length).then_some((clip, self.age / length, weight))
+    }
+
+    /// Superpose ses animations relatives : par direction, ou à sa fin.
+    pub fn over(&self, full: &Armature, pose: &mut [Local]) {
+        let name = self.name();
+        let mut shares = Vec::new();
+        let mut add = |name: String, age: f32, weight: f32| {
+            if let Some(clip) = full.clips.get(&name)
+                && (0.0..clip.duration()).contains(&age)
+            {
+                shares.push((clip, age / clip.duration(), weight));
+            }
+        };
+        let way = |way: &usize| full.clips.contains_key(&format!("{name}_{way}"));
+        let ways: Vec<usize> = (0..8).filter(way).collect();
+        if !ways.is_empty() {
+            for (way, part) in between(&ways, self.toward) {
+                add(format!("{name}_{way}"), self.age, part);
+            }
+        }
+        add(format!("{name}_over"), self.age, 1.0);
+        let end = self
+            .length
+            .or_else(|| Some(full.clips.get(name)?.duration()));
+        if let Some(end) = end {
+            add(format!("{name}_end"), self.age - end, 1.0);
+        }
+        superpose(full, pose, shares);
+    }
 }
 
 /// Tirs retenus pour le recul.
@@ -339,6 +402,21 @@ impl Animator {
         if let Some(part) = motion.reload {
             reload(full, &mut pose, part);
         }
+        if let Some(cast) = motion.cast {
+            if let Some((clip, part, weight)) = cast.whole(full) {
+                let action = blend(full, &[(clip, part, 1.0)]);
+                // Il cède à la course, pour ne pas glisser (notre choix).
+                let weight = weight * (1.0 - moving * smooth(cast.age / 0.3));
+                // Tout le corps à l'arrêt ; en course, les jambes continuent.
+                let legs = weight * (1.0 - moving) * ground * (1.0 - low);
+                overlay(full, &mut pose, &action, weight);
+                for (local, action) in pose.iter_mut().zip(&action) {
+                    local.turn = local.turn.slerp(action.turn, legs);
+                    local.place = local.place.lerp(action.place, legs);
+                }
+            }
+            cast.over(full, &mut pose);
+        }
         let recoil = recoil(full, &mut pose, motion.shot);
         let kick = if recoil { 0.0 } else { motion.kick };
         let mut globals = full.globals(&pose);
@@ -542,25 +620,30 @@ pub fn presence(part: f32) -> f32 {
 /// Ajoute à la pose le recul des derniers tirs. Renvoie faux si ce squelette
 /// n'en a pas l'animation.
 pub fn recoil(full: &Armature, pose: &mut [Local], shot: Option<Firing>) -> bool {
-    let known = |name| Some((full.clips.get(name)?, full.clips.get("idle")?));
     if let Some(shot) = shot
-        && let Some((clip, idle)) = known(shot.clip())
+        && let Some(clip) = full.clips.get(shot.clip())
     {
         let shares = shot.shares(clip.duration());
-        let mut shares: Vec<_> = shares.into_iter().map(|(at, w)| (clip, at, w)).collect();
-        if !shares.is_empty() {
-            let rest = 1.0 - shares.iter().map(|(.., weight)| weight).sum::<f32>();
-            shares.push((idle, 0.0, rest.max(0.0)));
-            let action = blend(full, &shares);
-            let base = blend(full, &[(idle, 0.0, 1.0)]);
-            for ((local, action), base) in pose.iter_mut().zip(action).zip(base) {
-                local.turn = (local.turn * base.turn.inverse() * action.turn).normalize();
-                local.place += action.place - base.place;
-                local.scale += action.scale - base.scale;
-            }
-        }
+        let shares = shares.into_iter().map(|(at, w)| (clip, at, w)).collect();
+        superpose(full, pose, shares);
     }
-    known("fire").is_some()
+    full.clips.contains_key("fire") && full.clips.contains_key("idle")
+}
+
+/// Ajoute à la pose ce que des animations changent par rapport à l'arrêt.
+fn superpose<'a>(full: &'a Armature, pose: &mut [Local], mut shares: Vec<(&'a Clip, f32, f32)>) {
+    let Some(idle) = full.clips.get("idle").filter(|_| !shares.is_empty()) else {
+        return;
+    };
+    let rest = 1.0 - shares.iter().map(|(.., weight)| weight).sum::<f32>();
+    shares.push((idle, 0.0, rest.max(0.0)));
+    let action = blend(full, &shares);
+    let base = blend(full, &[(idle, 0.0, 1.0)]);
+    for ((local, action), base) in pose.iter_mut().zip(action).zip(base) {
+        local.turn = (local.turn * base.turn.inverse() * action.turn).normalize();
+        local.place += action.place - base.place;
+        local.scale += action.scale - base.scale;
+    }
 }
 
 /// Le buste recharge ; les jambes continuent.
@@ -1135,6 +1218,52 @@ mod tests {
     }
 
     /// Le recul s'ajoute à la pose en cours, puis disparaît.
+    /// L'animation d'une capacité dure le temps imposé ; celles d'un bond
+    /// s'ajoutent à la pose, selon sa direction.
+    #[test]
+    fn a_cast_plays_its_animations() {
+        use client_assets::skeleton::{Bone, Points, Tracks};
+        let moved = |by: Vec3| {
+            vec![Tracks {
+                places: vec![(0.0, by), (1.0, by)],
+                ..Default::default()
+            }]
+        };
+        let clips = [
+            ("idle", Vec3::Y),
+            ("ability1_0", Vec3::Y + Vec3::Z),
+            ("ability1_2", Vec3::Y + Vec3::X),
+            ("ability2", Vec3::Z * 3.0),
+        ];
+        let clips = clips.map(|(name, by)| (name.to_owned(), moved(by)));
+        let bone = Bone {
+            parent: None,
+            base: Mat4::IDENTITY,
+            rest: Local {
+                place: Vec3::ZERO,
+                turn: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+            segment: 0,
+        };
+        let full = Armature::new(vec![bone], clips.into(), Points::new()).unwrap();
+        let cast = |slot, age, toward| Cast {
+            slot,
+            age,
+            toward,
+            length: (slot == 1).then_some(4.0),
+        };
+        let (_, part, weight) = cast(1, 2.0, Vec3::Z).whole(&full).unwrap();
+        assert_eq!((part, weight), (0.5, 1.0));
+        assert!(cast(1, 4.1, Vec3::Z).whole(&full).is_none());
+        assert!(cast(0, 0.1, Vec3::Z).whole(&full).is_none());
+        for (toward, by) in [(Vec3::Z, Vec3::Z), (Vec3::X, Vec3::X)] {
+            let mut pose = blend(&full, &[(&full.clips["idle"], 0.0, 1.0)]);
+            cast(0, 0.1, toward).over(&full, &mut pose);
+            assert!(pose[0].place.distance(Vec3::Y + by) < 1e-5);
+        }
+    }
+
     #[test]
     fn a_shot_is_added_to_the_current_pose() {
         use client_assets::skeleton::{Bone, Points, Tracks};

@@ -210,13 +210,23 @@ Lu par `--logic` et `--abilities` ([`abilities.rs`](src/abilities.rs)). Fichiers
 - `.130`, statistique : la valeur est `m_3E5360A1`. Une valeur calculée par une formule n'est pas lue.
 - `.01B`, graphe : seuls comptent les types de ses nœuds et les capacités qu'il cite. Il est parcouru comme un texte : ses objets s'emboîtent trop profond pour un lecteur JSON ordinaire.
 
-### Table d'animations (`.021`), pas encore lue
+### Tables d'animations (`.021`)
 
-Chaque entité du héros (corps, bras, arme) a une table, `m_animBlendTreeSet`. Chaque entrée de `m_blendTreeItems` donne un arbre (`m_C0214513`, `.020`) et la liste ordonnée de ses animations (`m_F6E6D4B1.m_5AD927D3`, `.006`). Les arbres sont partagés entre les héros : la place dans la liste a le même sens partout. Vérifié avec Soldat 76 et Tracer, où elle confirme les rôles que `recognize.rs` déduit du mouvement :
+Lues par `--logic` pour les capacités ([`moves.rs`](src/moves.rs)). Une entité (`.003`) a un modèle (`m_model`) et une table (`m_animBlendTreeSet`). Le corps, les bras et l'arme ont chacun la leur.
+
+- `m_0F898B40` : les alias, un par entrée de `m_blendTreeItems`. Un alias est l'index d'un `.014`, le même pour tous les héros (1 arrêt, 5 course, 6 saut, 0x55 et 0x56 accroupi…) ; ceux dont le bit de poids fort est mis sont propres à la table.
+- Une entrée : son arbre (`m_C0214513`, `.020`), ses animations à leur place dans l'arbre (`m_F6E6D4B1.m_5AD927D3`, `.006` ; sinon `m_gameData.m_animDatas[].m_animationID`), et celle qui s'enchaîne à la fin (`m_onFinished.m_slotAnims`).
+- Un graphe joue une animation par son alias (`STUStatescriptStateAnim`) : capacité → graphe → alias → fichier, sans rien deviner.
+
+Les arbres sont partagés entre les héros : la place dans la liste a le même sens partout.
 
 - arbre `02`, déplacements : 0 avant, 1 avant-droite, 2 droite, 3 arrière-droite, 4 arrière, 5 arrière-gauche, 6 gauche, 7 avant-gauche ;
 - arbre `05`, sauts : 0 à 8 impulsion, 9 à 17 envol, 18 à 26 chute, 27 à 35 atterrissage (huit directions dans le même ordre, puis sur place) ;
 - arbre `0F`, bras : 0 course, 1 arrêt ; arbre `10`, tirs ; arbre `09`, rechargement ;
-- arbre `0C`, bras de Tracer : quatre animations, sans doute le bond par direction.
+- arbre `0C` (nœud `STUAnimNode_Strafe`) : 0 avant, 1 droite, 2 arrière, 3 gauche, à superposer. Déduit du point de visée, qui retarde sur le mouvement dans les quatre.
 
-Reste à trouver quand le jeu choisit une entrée plutôt qu'une autre du même arbre (course ou sprint, par exemple) : les graphes nomment une animation par un alias (`.014`) dont la fiche n'est pas lisible.
+Pour Soldat 76 et Tracer, ces tables confirment les rôles que `recognize.rs` déduit du mouvement ; elles ne les remplacent pas encore.
+
+### Effets (`.00D`), pas lus
+
+DataTool en connaît la structure (moments, durées, modèles, matériaux). Les blocs qu'il ne lit pas sont simples : `ECCV` est une courbe (décalage des valeurs, décalage des moments, nombre de points, puis des quadruplets), que `ECTR` numérote. On y trouve des couleurs, des tailles et des durées. Quel composant lit quelle courbe n'est pas encore démêlé.

@@ -10,7 +10,7 @@ use client_assets::skeleton::{Armature, Local};
 use client_assets::texture::TextureData;
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Pose, Shown};
 
-use crate::anim::{Firing, LEFT_POINT, WEAPON_POINT, blend, presence, recoil};
+use crate::anim::{Cast, Firing, LEFT_POINT, WEAPON_POINT, blend, presence, recoil};
 use crate::sim;
 
 /// Bout du canon et origine (modèle de l'arme), regard (modèle des bras) : un
@@ -284,6 +284,7 @@ pub struct Hands {
     pub kick: f32,
     pub reload: Option<f32>,
     pub shot: Option<Firing>,
+    pub cast: Option<Cast>,
     pub status: Status,
 }
 
@@ -306,7 +307,10 @@ pub fn first_person(
     now: f64,
 ) -> Option<(Vec<ModelInstance>, Vec<Vec3>)> {
     let armature = arms.armature()?;
-    let action = hands.reload.map_or(0.0, presence);
+    let cast = hands.cast.and_then(|cast| cast.whole(armature));
+    let cast_weight = cast.map_or(0.0, |(.., weight)| weight);
+    let action = hands.reload.map_or(0.0, presence) * (1.0 - cast_weight);
+    let free = 1.0 - action - cast_weight;
     let shares = [
         ("idle", (1.0 - hands.moving) * (1.0 - hands.sprint)),
         ("run", hands.moving * (1.0 - hands.sprint)),
@@ -315,9 +319,9 @@ pub fn first_person(
     let looped = shares.into_iter().filter_map(|(name, weight)| {
         let clip = armature.clips.get(name)?;
         let part = (now / f64::from(clip.duration())).fract() as f32;
-        Some((clip, part, weight * (1.0 - action)))
+        Some((clip, part, weight * free))
     });
-    let mut shares: Vec<_> = looped.collect();
+    let mut shares: Vec<_> = looped.chain(cast).collect();
     if let (Some(part), Some(clip)) = (hands.reload, armature.clips.get("reload")) {
         shares.push((clip, part, action));
     }
@@ -328,6 +332,9 @@ pub fn first_person(
     let ahead = armature.points.get(EYE_POINT)?.0;
     let eye_bone = armature.bones[ahead].parent.unwrap_or(ahead);
     let eye = armature.globals(&pose)[eye_bone].w_axis.truncate();
+    if let Some(cast) = hands.cast {
+        cast.over(armature, &mut pose);
+    }
     let animated = recoil(armature, &mut pose, hands.shot);
     let kick = if animated { 0.0 } else { hands.kick };
     let globals = armature.globals(&pose);

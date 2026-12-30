@@ -10,6 +10,7 @@ pub mod abilities;
 pub mod animations;
 pub mod effects;
 pub mod motion;
+pub mod moves;
 pub mod owanimclip;
 pub mod owentity;
 pub mod owmap;

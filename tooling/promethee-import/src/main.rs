@@ -24,6 +24,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use promethee_import::animations::{LEFT_POINT, Table, WEAPON_POINT};
+use promethee_import::moves::Moves;
 use promethee_import::recognize::{self, Roles, Subject};
 use promethee_import::{abilities, effects, motion, owanimclip, owmap, owmdl, ramp, to_gltf};
 use promethee_pack::{PackageKind, pack_glb};
@@ -721,7 +722,24 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     let subject = |path: &PathBuf| Ok::<_, String>(Subject::read(path, read_model(path)?));
     let arms = gear.arms.as_ref().map(subject).transpose()?;
     let weapon = gear.weapon.as_ref().map(subject).transpose()?;
-    let roles = recognize::hero(&subject(&input)?, arms.as_ref(), weapon.as_ref());
+    let mut roles = recognize::hero(&subject(&input)?, arms.as_ref(), weapon.as_ref());
+    // Ce que le jeu dit des capacités : réglages, et animations.
+    let logic = LOGIC.get().map(|folder| {
+        let (file, aliases) = abilities::read(folder)?;
+        Ok::<_, String>((file, Moves::read(folder, aliases)?))
+    });
+    let logic = logic.transpose()?;
+    if let Some((_, moves)) = &logic {
+        moves.add(&input, &mut roles.body);
+        for (path, roles) in [
+            (&gear.arms, &mut roles.arms),
+            (&gear.weapon, &mut roles.weapon),
+        ] {
+            if let Some(path) = path {
+                moves.add(path, roles);
+            }
+        }
+    }
     let none = Roles::new();
     let glb = convert(&input, None, &roles.body, None)?;
     // Un héros emporte son arme et ses bras à la première personne.
@@ -731,10 +749,9 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
         ..
     } = &output
     {
-        match LOGIC.get() {
-            Some(folder) => {
-                let file = abilities::read(folder)?;
-                for line in abilities::report(&file) {
+        match &logic {
+            Some((file, _)) => {
+                for line in abilities::report(file) {
                     println!("  {line}");
                 }
                 let json = file.to_json().map_err(|e| e.to_string())?;
@@ -956,7 +973,7 @@ fn main() -> ExitCode {
         && flag.as_os_str() == "--abilities"
     {
         return match abilities::read(folder) {
-            Ok(file) => {
+            Ok((file, _)) => {
                 for line in abilities::report(&file) {
                     println!("{line}");
                 }
