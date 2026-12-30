@@ -28,9 +28,20 @@ pub const FORMAT: u32 = 1;
 pub struct AbilityFile {
     pub format: u32,
     pub abilities: Vec<AbilityEntry>,
+    /// Absent : les vitesses de Prométhée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speeds: Option<Speeds>,
     /// Capacités vues mais pas traduites, et pourquoi.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<Ignored>,
+}
+
+/// Vitesses au sol, en m/s.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Speeds {
+    pub forward: f32,
+    pub backward: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +142,12 @@ impl AbilityFile {
             abilities: [const { None }; SLOTS],
             ..base.clone()
         };
+        if let Some(speeds) = self.speeds {
+            for (what, value) in [("vitesse", speeds.forward), ("recul", speeds.backward)] {
+                within("déplacement", what, value, 0.5, 20.0)?;
+            }
+            (kit.pace, kit.retreat) = (speeds.forward, speeds.backward);
+        }
         let mut buttons = Vec::new();
         for entry in &self.abilities {
             entry.check()?;
@@ -186,21 +203,29 @@ impl AbilityFile {
     }
 }
 
+fn within(
+    ability: &str,
+    what: &'static str,
+    value: f32,
+    low: f32,
+    high: f32,
+) -> Result<(), KitError> {
+    // Un NaN n'est dans aucun intervalle.
+    if (low..=high).contains(&value) {
+        return Ok(());
+    }
+    Err(KitError::Range {
+        ability: ability.to_owned(),
+        what,
+        value,
+        low,
+        high,
+    })
+}
+
 impl AbilityEntry {
     fn check(&self) -> Result<(), KitError> {
-        let within = |what, value: f32, low, high| {
-            // Un NaN n'est dans aucun intervalle.
-            if (low..=high).contains(&value) {
-                return Ok(());
-            }
-            Err(KitError::Range {
-                ability: self.name.clone(),
-                what,
-                value,
-                low,
-                high,
-            })
-        };
+        let within = |what, value, low, high| within(&self.name, what, value, low, high);
         within("charges", f32::from(self.charges), 1.0, 10.0)?;
         within("recharge", self.cooldown, 0.0, 300.0)?;
         match self.effect {

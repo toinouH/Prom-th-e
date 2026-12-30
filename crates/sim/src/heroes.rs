@@ -36,6 +36,8 @@ pub struct Kit {
     pub weapon: Weapon,
     /// Vitesse au sol, en m/s.
     pub pace: f32,
+    /// La même en reculant.
+    pub retreat: f32,
     /// Facteur de vitesse en course ; `None` : ne court pas.
     pub sprint: Option<f32>,
     pub rockets: Option<Rockets>,
@@ -46,6 +48,7 @@ pub struct Kit {
 pub const TRAINING: Kit = Kit {
     weapon: TRAINING_RIFLE,
     pace: MOVE_SPEED,
+    retreat: MOVE_SPEED * 0.9,
     sprint: None,
     rockets: None,
     abilities: [None, None],
@@ -66,6 +69,7 @@ pub const SOLDIER_76: Kit = Kit {
         far: 0.5,
     },
     pace: MOVE_SPEED,
+    retreat: MOVE_SPEED * 0.9,
     sprint: Some(1.5),
     rockets: Some(Rockets {
         name: Cow::Borrowed("Roquettes"),
@@ -95,6 +99,7 @@ pub const TRACER: Kit = Kit {
         far: 0.3,
     },
     pace: 6.0,
+    retreat: 5.4,
     sprint: None,
     rockets: None,
     abilities: [
@@ -141,6 +146,7 @@ impl Kit {
     pub fn speed(&self, command: &Command) -> f32 {
         match self.sprint {
             Some(factor) if self.sprinting(command) => self.pace * factor,
+            _ if command.forward < 0 => self.retreat,
             _ => self.pace,
         }
     }
@@ -150,6 +156,19 @@ impl Kit {
 mod tests {
     use super::*;
     use crate::combat::WeaponState;
+
+    #[test]
+    fn walking_back_is_slower() {
+        let speed = |forward, right| {
+            TRACER.speed(&Command {
+                forward,
+                right,
+                ..Command::default()
+            })
+        };
+        assert_eq!([speed(127, 0), speed(0, 127), speed(127, 127)], [6.0; 3]);
+        assert_eq!([speed(-127, 0), speed(-127, 127)], [5.4; 2]);
+    }
 
     /// Deux balles par tir : quarante balles font vingt tirs, en une seconde.
     #[test]
@@ -192,7 +211,8 @@ mod tests {
             },
             Command { buttons: 0, ..run },
         ] {
-            assert_eq!(SOLDIER_76.speed(&slow), MOVE_SPEED, "{slow:?}");
+            assert!(!SOLDIER_76.sprinting(&slow), "{slow:?}");
+            assert!(SOLDIER_76.speed(&slow) <= MOVE_SPEED, "{slow:?}");
         }
     }
 }

@@ -32,3 +32,10 @@ effect = "projectile"
 # Course de Soldat 76 : seulement une vitesse en plus.
 id = "00000000008F"
 effect = "sprint"
+
+# Vitesses au sol, dans la fiche de déplacement du héros. DataTool ne connaît
+# pas le nom de ces champs : ce sont les seuls à suivre la vitesse connue de
+# chaque héros (le second en vaut 90 %).
+[speeds]
+forward = "m_CFD3E635"
+backward = "m_61D6B4E9"

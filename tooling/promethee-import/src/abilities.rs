@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored};
+use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored, Speeds};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,6 +33,17 @@ struct Table {
     effects: Vec<Sign>,
     #[serde(rename = "loadout", default)]
     loadouts: Vec<Correction>,
+    speeds: Fields,
+}
+
+/// Fiche de déplacement d'un personnage, et ses champs utiles.
+const MOVER: &str = "\"STUCharacterMoverComponent\"";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    forward: String,
+    backward: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -334,6 +345,7 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
     let mut file = AbilityFile {
         format: FORMAT,
         abilities: Vec::new(),
+        speeds: speeds(folder, &table.speeds)?,
         ignored: Vec::new(),
     };
     let (mut aliases, mut graphs) = (Aliases::new(), Vec::new());
@@ -377,6 +389,33 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
         file,
         aliases,
         graphs,
+    })
+}
+
+/// Vitesses de la fiche de déplacement du héros ; `None` si l'export n'en a pas
+/// exactement une.
+fn speeds(folder: &Path, fields: &Fields) -> Result<Option<Speeds>, String> {
+    let mut found = Vec::new();
+    for file in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let path = file.map_err(|e| e.to_string())?.path();
+        let name = path.file_name().and_then(|name| name.to_str());
+        if !name.is_some_and(|name| name.ends_with(".003.json")) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path);
+        let text = text.map_err(|e| format!("{} : {e}", path.display()))?;
+        let Some((_, mover)) = text.split_once(MOVER) else {
+            continue;
+        };
+        let field = |name: &str| -> Option<f32> {
+            let (_, value) = mover.split_once(&format!("\"{name}\":"))?;
+            value.split([',', '}', '\n']).next()?.trim().parse().ok()
+        };
+        found.extend(field(&fields.forward).zip(field(&fields.backward)));
+    }
+    Ok(match found[..] {
+        [(forward, backward)] => Some(Speeds { forward, backward }),
+        _ => None,
     })
 }
 
@@ -434,13 +473,46 @@ pub fn report(file: &AbilityFile) -> Vec<String> {
     });
     let ignored = file.ignored.iter();
     let ignored = ignored.map(|i| format!("{} : pas traduite, {}", i.name, i.reason));
-    translated.chain(ignored).collect()
+    let speeds = file.speeds.map(|speeds| {
+        let (forward, backward) = (speeds.forward, speeds.backward);
+        format!("déplacement : {forward} m/s, {backward} en reculant")
+    });
+    speeds
+        .into_iter()
+        .chain(translated)
+        .chain(ignored)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Une seule fiche de déplacement : ses vitesses ; aucune, ou deux : rien.
+    #[test]
+    fn speeds_come_from_the_only_movement_sheet() {
+        let folder = std::env::temp_dir().join(format!("vitesses-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let fields = Table::builtin().speeds;
+        let sheet = |name: &str, value: &Value| {
+            let text = serde_json::to_string_pretty(value).unwrap();
+            std::fs::write(folder.join(name), text).unwrap();
+        };
+        assert_eq!(speeds(&folder, &fields), Ok(None));
+        let mover = json!({ "0x1": { "$type": "STUCharacterMoverComponent",
+            fields.forward.as_str(): 6, fields.backward.as_str(): 5.4 } });
+        sheet("1.003.json", &mover);
+        sheet("2.003.json", &json!({ "$type": "Autre" }));
+        let found = Speeds {
+            forward: 6.0,
+            backward: 5.4,
+        };
+        assert_eq!(speeds(&folder, &fields), Ok(Some(found)));
+        sheet("3.003.json", &mover);
+        assert_eq!(speeds(&folder, &fields), Ok(None));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn units_come_from_what_follows_the_number() {
