@@ -12,7 +12,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use promethee_kits::{AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored};
+use promethee_kits::{
+    AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored, UltimateEffectEntry,
+    UltimateEntry,
+};
 use promethee_sim::mover::Mover;
 use serde::Deserialize;
 use serde_json::Value;
@@ -32,6 +35,9 @@ struct Table {
     buttons: HashMap<String, Button>,
     #[serde(rename = "effect")]
     effects: Vec<Sign>,
+    /// Nœuds qui trahissent une capacité ultime.
+    #[serde(rename = "ultimate")]
+    ultimates: Vec<UltimateSign>,
     #[serde(rename = "loadout", default)]
     loadouts: Vec<Correction>,
     /// Réglage de [`Mover`], et son champ dans la fiche du jeu.
@@ -48,6 +54,19 @@ const FIRST_PERSON: &str = "\"STUFirstPersonComponent\"";
 struct Sign {
     node: String,
     effect: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UltimateKind {
+    Bomb,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UltimateSign {
+    node: String,
+    effect: UltimateKind,
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,6 +361,7 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
     let mut file = AbilityFile {
         format: FORMAT,
         abilities: Vec::new(),
+        ultimate: None,
         mover: mover(folder, &table.mover)?,
         ignored: Vec::new(),
     };
@@ -354,12 +374,14 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
             _ => continue,
         };
         let name = text(&loadout["m_name"]).unwrap_or(id).to_owned();
-        let translated = if ultimate {
-            Err("capacité ultime, pas encore jouée".to_owned())
-        } else {
-            translate(&table, &dump, id, loadout)
-        };
-        match translated {
+        if ultimate {
+            match unleash(&table, &dump, id, loadout) {
+                Ok((cost, effect)) => file.ultimate = Some(UltimateEntry { name, cost, effect }),
+                Err(reason) => file.ignored.push(Ignored { name, reason }),
+            }
+            continue;
+        }
+        match translate(&table, &dump, id, loadout) {
             Ok((button, charges, cooldown, effect)) => {
                 // La course a déjà ses animations, le projectile aussi.
                 let own = matches!(
@@ -429,6 +451,53 @@ fn mover(
     })
 }
 
+/// Coût et effet d'une capacité ultime.
+fn unleash(
+    table: &Table,
+    dump: &Dump,
+    id: &str,
+    loadout: &Value,
+) -> Result<(f32, UltimateEffectEntry), String> {
+    let nodes = dump.nodes.get(id).ok_or("aucun graphe ne la cite")?;
+    let sign = table.ultimates.iter().find(|s| nodes.contains(&s.node));
+    let kind = sign
+        .ok_or("effet inconnu : aucun nœud reconnu dans son graphe")?
+        .effect;
+    let cost = list(&loadout["m_33E28024"]["m_367CCBF5"]).first();
+    let cost = cost.and_then(|cost| dump.value(cost));
+    let cost = cost.ok_or("charge à réunir introuvable dans la fiche")?;
+    let shown = dump.shown(loadout);
+    let only = |unit, what: &str| match of(&shown, unit).as_slice() {
+        [value] => Ok(*value),
+        other => Err(format!("{what} : une valeur attendue, trouvé {other:?}")),
+    };
+    let effect = match kind {
+        UltimateKind::Bomb => {
+            let [near, far] = of(&shown, Unit::Metres)[..] else {
+                return Err("deux rayons attendus dans la fiche".to_owned());
+            };
+            // Première ligne de dégâts : ceux de l'explosion, et ceux, plus
+            // faibles, à la cible où la bombe se colle.
+            let count = |one: &&Shown| one.unit == Unit::Count;
+            let first = shown.iter().find(count);
+            let first = first.ok_or("dégâts introuvables dans la fiche")?.row;
+            let damage = shown.iter().filter(count).filter(|one| one.row == first);
+            let damage: Vec<f32> = damage.map(|one| one.value).collect();
+            let [a, b] = damage[..] else {
+                return Err(format!("deux dégâts attendus, trouvé {damage:?}"));
+            };
+            UltimateEffectEntry::Bomb {
+                speed: only(Unit::MetresPerSecond, "vitesse")?,
+                radii: [near.min(far), near.max(far)],
+                fuse: only(Unit::Seconds, "délai")?,
+                stick: a.min(b),
+                blast: a.max(b),
+            }
+        }
+    };
+    Ok((cost, effect))
+}
+
 fn translate(
     table: &Table,
     dump: &Dump,
@@ -481,6 +550,8 @@ pub fn report(file: &AbilityFile) -> Vec<String> {
         let (name, cooldown) = (&a.name, a.cooldown);
         format!("{name} : {:?}, {charges}recharge {cooldown} s", a.effect)
     });
+    let ultimate = file.ultimate.iter();
+    let ultimate = ultimate.map(|u| format!("{} : {:?}, {} points", u.name, u.effect, u.cost));
     let ignored = file.ignored.iter();
     let ignored = ignored.map(|i| format!("{} : pas traduite, {}", i.name, i.reason));
     let speed = file.mover.get("run_forward");
@@ -488,7 +559,12 @@ pub fn report(file: &AbilityFile) -> Vec<String> {
         let count = file.mover.len();
         format!("fiche de déplacement : {count} réglages, {speed} m/s")
     });
-    mover.into_iter().chain(translated).chain(ignored).collect()
+    mover
+        .into_iter()
+        .chain(translated)
+        .chain(ultimate)
+        .chain(ignored)
+        .collect()
 }
 
 #[cfg(test)]
@@ -666,5 +742,52 @@ mod tests {
             assert!(file.ignored[0].reason.contains(reason), "{file:?}");
         }
         assert!(export("rien", &[("C1.130", statistic(1.0))]).is_err());
+    }
+
+    /// Bombe inventée : ses deux dégâts, ses rayons et son délai se lisent à
+    /// leur unité ; sans délai affiché, ce n'est pas une bombe connue.
+    #[test]
+    fn an_ultimate_bomb_is_recognised() {
+        let read = |stat: &str| json!({ "m_DBF61E9A": { "m_DBF61E9A": stat } });
+        let sheets = |delay: &str| {
+            let text = "|Rfn%2$s:N0; (area)\n|Rfn%1$s:N0; (stuck)";
+            let hurt = display(text, &[read("C1.130"), read("C2.130")]);
+            [
+                (
+                    "A1.09E",
+                    json!({ "m_name": "01.07C Boom", "m_category": "UltimateAbility",
+                        "m_33E28024": { "m_367CCBF5": [read("C3.130")] },
+                        "m_51A1774F": [
+                            { "m_37A4BBD9": hurt },
+                            { "m_description": "02.07C |Rfn%1$s:N0; - |Rfn%2$s:N0; m",
+                              "m_0230ACA2": ["C1.130", "C4.130"] },
+                            { "m_37A4BBD9": display(delay, &[read("C5.130")]) },
+                            { "m_37A4BBD9": display("|Rfn%1$s:N0; m/s", &[read("C6.130")]) } ] }),
+                ),
+                (
+                    "B1.01B",
+                    graph("A1.09E", "STUStatescriptWeaponProjectileExplosionRing"),
+                ),
+                ("C1.130", statistic(3.0)),
+                ("C2.130", statistic(200.0)),
+                ("C3.130", statistic(900.0)),
+                ("C4.130", statistic(6.0)),
+                ("C5.130", statistic(2.0)),
+                ("C6.130", statistic(12.0)),
+            ]
+        };
+        let file = export("bombe", &sheets("|Rfn%1$s:N0; s")).unwrap();
+        let boom = file.ultimate.unwrap();
+        assert_eq!((boom.name.as_str(), boom.cost), ("Boom", 900.0));
+        let expected = UltimateEffectEntry::Bomb {
+            speed: 12.0,
+            radii: [3.0, 6.0],
+            fuse: 2.0,
+            stick: 3.0,
+            blast: 200.0,
+        };
+        assert_eq!(boom.effect, expected);
+        let file = export("sans-delai", &sheets("|Rfn%1$s:N0; pas")).unwrap();
+        assert!(file.ultimate.is_none() && file.ignored.len() == 1);
     }
 }

@@ -27,6 +27,12 @@ effect = "rewind"
 node = "STUStatescriptStateWeaponVolley"
 effect = "projectile"
 
+# Capacités ultimes. Un projectile à plusieurs cercles d'explosion est une bombe,
+# si la fiche affiche aussi un délai.
+[[ultimate]]
+node = "STUStatescriptWeaponProjectileExplosionRing"
+effect = "bomb"
+
 # Corrections : fiches dont le graphe n'a aucun nœud qui les distingue.
 [[loadout]]
 # Course de Soldat 76 : seulement une vitesse en plus.

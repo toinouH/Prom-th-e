@@ -287,7 +287,7 @@ fn bouchon_moves_the_player_like_the_client_predicts() {
             sequence,
             forward: 127,
             right: 64,
-            buttons: u8::from(sequence == 30),
+            buttons: u16::from(sequence == 30),
             yaw: 0.7,
             pitch: 0.0,
             seen: 0,

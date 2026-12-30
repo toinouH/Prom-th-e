@@ -697,7 +697,7 @@ fn apply_game_events(
             Change::Despawned { id } => info!("simulation : entité {id} partie"),
             Change::Shot(shot) => {
                 if let Some(combat) = &mut combat {
-                    combat.judged(&shot, game.local.id, now);
+                    combat.judged(&shot, &game, now);
                 }
             }
             Change::LocalAssigned { id } => info!("simulation : joueur local = entité {id}"),
@@ -886,6 +886,7 @@ fn build_scene(
     if let (Some(mut combat), Some(camera)) = (combat, camera) {
         let hero = preview.as_ref().map(|preview| &preview.0);
         let first = instances.len();
+        combat.carry(&game, now);
         combat.instances(
             &camera,
             &game.local,

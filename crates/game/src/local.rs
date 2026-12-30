@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use client_net::game::{AbilityState, Command, EntityId, PlayerState};
 use glam::Vec3;
-use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Abilities, step_hero};
+use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Abilities, ULTIMATE, step_hero};
 use promethee_sim::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
 use promethee_sim::heroes::{Kit, TRAINING};
 use promethee_sim::mover::Mover;
@@ -44,6 +44,8 @@ pub struct PlayerInput {
     pub ability_1: bool,
     /// Seconde capacité (E).
     pub ability_2: bool,
+    /// Capacité ultime (A).
+    pub ultimate: bool,
     /// S'accroupir, tant que la touche est tenue.
     pub crouch: bool,
     pub rockets: bool,
@@ -151,6 +153,7 @@ impl LocalPlayer {
                 (input.reload, RELOAD),
                 (input.ability_1, ABILITY_1),
                 (input.ability_2, ABILITY_2),
+                (input.ultimate, ULTIMATE),
                 (input.crouch, CROUCH),
                 (input.rockets, ROCKETS),
             ]

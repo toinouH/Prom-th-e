@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 
+use crate::bomb::{Bomb, Flight};
 use crate::collision::{CollisionMesh, SPAWN_CLEARANCE, flags};
 use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, trace};
 use crate::heroes::{Kit, Rockets};
@@ -84,6 +85,40 @@ impl Bot {
     }
 }
 
+/// Une bombe lancée, en l'air ou collée.
+#[derive(Clone, Copy, Debug)]
+struct Thrown {
+    shooter: u32,
+    kind: Bomb,
+    flight: Flight,
+    /// Collée : à quelle surface, ou à quelle cible et à quelle place sur elle.
+    stuck: Option<Hold>,
+    /// Secondes avant l'explosion, une fois collée ; en l'air, avant l'oubli.
+    left: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Hold {
+    Surface([f32; 3]),
+    Target(u32, [f32; 3]),
+}
+
+/// Vol le plus long d'une bombe, en secondes : au-delà, elle est tombée dans le
+/// vide.
+const LOST: f32 = 10.0;
+
+/// Une explosion à juger.
+struct Blast {
+    shooter: u32,
+    kind: ShotKind,
+    point: [f32; 3],
+    /// D'où partent les dégâts, un peu en avant de la surface.
+    from: [f32; 3],
+    normal: [f32; 3],
+    /// Cible touchée de plein fouet, et ses dégâts.
+    struck: Option<(u32, f32)>,
+}
+
 /// Une roquette en vol.
 #[derive(Clone, Debug)]
 struct Rocket {
@@ -100,6 +135,7 @@ struct Rocket {
 pub struct Arena {
     pub bots: Vec<Bot>,
     rockets: Vec<Rocket>,
+    bombs: Vec<Thrown>,
     shots: u32,
 }
 
@@ -174,12 +210,131 @@ impl Arena {
             rocket.position = impact.point;
             if impact.target.is_some() || impact.normal != [0.0; 3] || rocket.left <= 0.0 {
                 let struck = impact.target.map(|(id, _)| id);
-                self.explode(&rocket, impact.normal, struck, world, &mut shots);
+                let (point, normal) = (rocket.position, impact.normal);
+                let kind = rocket.kind;
+                let blast = Blast {
+                    shooter: rocket.shooter,
+                    kind: ShotKind::Blast,
+                    point,
+                    from: [0, 1, 2]
+                        .map(|k| point[k] - rocket.direction[k] * 0.05 + normal[k] * 0.05),
+                    normal,
+                    struck: struck.map(|id| (id, kind.direct)),
+                };
+                let [center, edge] = kind.blast;
+                let damage = |distance: f32| {
+                    let part = distance / kind.radius;
+                    (part <= 1.0).then_some(center + (edge - center) * part)
+                };
+                self.explode(blast, damage, world, &mut shots);
             } else {
                 self.rockets.push(rocket);
             }
         }
+        for bomb in std::mem::take(&mut self.bombs) {
+            self.step_bomb(bomb, dt, world, &mut shots);
+        }
         shots
+    }
+
+    /// Lance une bombe dans l'axe de la vue de `state`.
+    pub fn throw(&mut self, shooter: u32, state: &PlayerState, kind: &Bomb, mover: &Mover) -> Shot {
+        let (origin, direction) = aim(state, mover);
+        let flight = kind.thrown(origin, direction);
+        self.bombs.push(Thrown {
+            shooter,
+            kind: *kind,
+            flight,
+            stuck: None,
+            left: LOST,
+        });
+        Shot {
+            number: self.number(),
+            kind: ShotKind::Throw,
+            shooter,
+            from: origin,
+            to: [0, 1, 2].map(|k| origin[k] + flight.velocity[k]),
+            normal: [0.0; 3],
+            hit: None,
+        }
+    }
+
+    fn step_bomb(
+        &mut self,
+        mut bomb: Thrown,
+        dt: f32,
+        world: Option<&CollisionMesh>,
+        shots: &mut Vec<Shot>,
+    ) {
+        bomb.left -= dt;
+        let Some(hold) = bomb.stuck else {
+            let from = bomb.flight.position;
+            let wall = bomb.kind.fly(&mut bomb.flight, dt, world);
+            let point = bomb.flight.position;
+            let near = |bot: &&mut Bot| {
+                bot.alive() && body_distance(point, bot.state.position) <= bomb.kind.size
+            };
+            let mut hit = None;
+            if let Some(bot) = self.bots.iter_mut().find(near) {
+                let feet = bot.state.position;
+                let place = [0, 1, 2].map(|k| point[k] - feet[k]);
+                bomb.stuck = Some(Hold::Target(bot.id, place));
+                let (damage, killed) = bot.hurt(bomb.kind.stick.round() as u16);
+                hit = Some(Hit {
+                    target: bot.id,
+                    damage,
+                    head: false,
+                    killed,
+                });
+            } else if let Some(normal) = wall {
+                bomb.stuck = Some(Hold::Surface(normal));
+            }
+            if bomb.stuck.is_some() {
+                bomb.left = bomb.kind.fuse;
+                shots.push(Shot {
+                    number: self.number(),
+                    kind: ShotKind::Stick,
+                    shooter: bomb.shooter,
+                    from,
+                    to: point,
+                    normal: wall.filter(|_| hit.is_none()).unwrap_or_default(),
+                    hit,
+                });
+            }
+            // Partie dans le vide : oubliée.
+            if bomb.left > 0.0 {
+                self.bombs.push(bomb);
+            }
+            return;
+        };
+        let (mut normal, mut struck) = ([0.0; 3], None);
+        match hold {
+            Hold::Surface(surface) => normal = surface,
+            // Une cible à terre laisse la bombe où elle est.
+            Hold::Target(id, place) => {
+                let mut bots = self.bots.iter();
+                if let Some(bot) = bots.find(|bot| bot.id == id && bot.alive()) {
+                    let feet = bot.state.position;
+                    bomb.flight.position = [0, 1, 2].map(|k| feet[k] + place[k]);
+                    struck = Some(id);
+                }
+            }
+        }
+        if bomb.left > 0.0 {
+            self.bombs.push(bomb);
+            return;
+        }
+        let kind = bomb.kind;
+        let blast = Blast {
+            shooter: bomb.shooter,
+            kind: ShotKind::Burst,
+            point: bomb.flight.position,
+            // Un peu en avant de la surface, pour ne pas partir de dedans.
+            from: [0, 1, 2].map(|k| bomb.flight.position[k] + normal[k] * 0.05),
+            normal,
+            struck: struck.map(|id| (id, kind.blast[0])),
+        };
+        self.explode(blast, |distance| kind.damage_at(distance), world, shots);
     }
 
     /// Lance une roquette dans l'axe de la vue de `state`. Elle vole dans le
@@ -212,30 +367,24 @@ impl Arena {
         }
     }
 
-    /// Dégâts d'une explosion : plein fouet pour `struck`, selon la distance
-    /// pour ceux que rien n'abrite.
+    /// Dégâts d'une explosion : ceux de `blast.struck`, puis `damage` selon la
+    /// distance pour ceux que rien n'abrite.
     fn explode(
         &mut self,
-        rocket: &Rocket,
-        normal: [f32; 3],
-        struck: Option<u32>,
+        blast: Blast,
+        damage: impl Fn(f32) -> Option<f32>,
         world: Option<&CollisionMesh>,
         shots: &mut Vec<Shot>,
     ) {
-        let point = rocket.position;
-        // Un peu en avant de la surface, pour ne pas partir de dedans.
-        let from = [0, 1, 2].map(|k| point[k] - rocket.direction[k] * 0.05 + normal[k] * 0.05);
         let mut hits = Vec::new();
         for bot in self.bots.iter_mut().filter(|bot| bot.alive()) {
-            let damage = if struck == Some(bot.id) {
-                rocket.kind.direct
-            } else {
-                let distance = body_distance(point, bot.state.position);
-                if distance > rocket.kind.radius || sheltered(from, bot.state.position, world) {
-                    continue;
-                }
-                let [center, edge] = rocket.kind.blast;
-                center + (edge - center) * distance / rocket.kind.radius
+            let feet = bot.state.position;
+            let damage = match blast.struck.filter(|(id, _)| *id == bot.id) {
+                Some((_, damage)) => damage,
+                None => match damage(body_distance(blast.point, feet)) {
+                    Some(damage) if !sheltered(blast.from, feet, world) => damage,
+                    _ => continue,
+                },
             };
             let (damage, killed) = bot.hurt(damage.round() as u16);
             hits.push(Hit {
@@ -250,15 +399,21 @@ impl Arena {
             shots.push(Shot {
                 number: self.number(),
                 kind: if index == 0 {
-                    ShotKind::Blast
+                    blast.kind
+                } else if blast.kind == ShotKind::Burst {
+                    ShotKind::Shard
                 } else {
                     ShotKind::Splash
                 },
-                shooter: rocket.shooter,
-                from,
-                to: point,
+                shooter: blast.shooter,
+                from: blast.from,
+                to: blast.point,
                 // Une cible touchée n'est pas une surface à marquer.
-                normal: if struck.is_some() { [0.0; 3] } else { normal },
+                normal: if blast.struck.is_some() {
+                    [0.0; 3]
+                } else {
+                    blast.normal
+                },
                 hit: hits.get(index).copied(),
             });
         }
@@ -379,7 +534,7 @@ fn sheltered(from: [f32; 3], feet: [f32; 3], world: Option<&CollisionMesh>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heroes::{SOLDIER_76, TRAINING};
+    use crate::heroes::{SOLDIER_76, TRACER, TRAINING, UltimateEffect};
 
     const DT: f32 = 0.016;
 
@@ -514,5 +669,38 @@ mod tests {
         let shooter = aiming_at(places[59 - 25]);
         let mut now = arena.clone();
         assert_eq!(now.fire(1000, &shooter, &TRAINING, 0, None).hit, None);
+    }
+
+    /// Bombe de Tracer lancée sur `target`, jusqu'à l'explosion.
+    fn bombed(arena: &mut Arena, target: [f32; 3]) -> Vec<Shot> {
+        let UltimateEffect::Bomb(bomb) = TRACER.ultimate.as_ref().unwrap().effect;
+        let shooter = aiming_at(target);
+        let mut shots = vec![arena.throw(1000, &shooter, &bomb, &Mover::COMMON)];
+        for tick in 1..400 {
+            shots.extend(arena.step(tick, DT, None));
+        }
+        shots
+    }
+
+    #[test]
+    fn a_bomb_sticks_to_a_target_and_then_blows_up() {
+        let mut arena = Arena::new(1, None, [0.0; 3]);
+        // Un peu au-dessus, pour la chute.
+        let [x, y, z] = arena.bots[0].state.position;
+        let shots = bombed(&mut arena, [x, y + 0.7, z]);
+        let kinds: Vec<ShotKind> = shots.iter().map(|shot| shot.kind).collect();
+        assert_eq!(kinds, [ShotKind::Throw, ShotKind::Stick, ShotKind::Burst]);
+        assert_eq!(shots[1].hit.unwrap().target, arena.bots[0].id);
+        assert!(shots[2].hit.unwrap().killed);
+    }
+
+    #[test]
+    fn a_bomb_on_the_ground_spares_those_far_away() {
+        let mut arena = Arena::new(1, None, [0.0; 3]);
+        let shots = bombed(&mut arena, [0.0, -0.8, -3.0]);
+        let kinds: Vec<ShotKind> = shots.iter().map(|shot| shot.kind).collect();
+        assert_eq!(kinds, [ShotKind::Throw, ShotKind::Stick, ShotKind::Burst]);
+        assert!(shots.iter().all(|shot| shot.hit.is_none()));
+        assert_eq!(shots[1].normal, [0.0, 1.0, 0.0]);
     }
 }

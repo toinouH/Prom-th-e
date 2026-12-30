@@ -15,6 +15,7 @@
 
 pub mod abilities;
 pub mod arena;
+pub mod bomb;
 pub mod collision;
 pub mod combat;
 pub mod heroes;
@@ -36,13 +37,13 @@ pub const HEIGHT: f32 = Mover::COMMON.height;
 /// Vitesse verticale maximale d'une glissade (m/s).
 pub const MAX_SLIDE: f32 = 20.0;
 /// Bouton : saut (en vol : monter).
-pub const JUMP: u8 = 1;
+pub const JUMP: u16 = 1;
 /// Bouton : descendre (en vol).
-pub const DESCEND: u8 = 2;
+pub const DESCEND: u16 = 2;
 /// Bouton : courir (héros qui savent le faire, voir [`heroes`]).
-pub const SPRINT: u8 = 16;
+pub const SPRINT: u16 = 16;
 /// Bouton : s'accroupir (tant qu'il est tenu).
-pub const CROUCH: u8 = 64;
+pub const CROUCH: u16 = 64;
 /// Vitesse au sol accroupi, en m/s : celle pour laquelle sont faites les
 /// animations du jeu.
 pub const CROUCH_SPEED: f32 = Mover::COMMON.crouch_forward;
@@ -63,7 +64,7 @@ pub struct Command {
     /// Droite (+) / gauche (−), de −127 à 127.
     pub right: i8,
     /// Boutons ([`JUMP`]…).
-    pub buttons: u8,
+    pub buttons: u16,
     /// Orientation de la vue au moment de la commande, en radians.
     pub yaw: f32,
     pub pitch: f32,
@@ -75,17 +76,17 @@ pub struct Command {
 
 impl Command {
     /// Taille d'une commande dans le format binaire.
-    pub const SIZE: usize = 19;
+    pub const SIZE: usize = 20;
 
     pub fn to_bytes(&self) -> [u8; Self::SIZE] {
         let mut bytes = [0; Self::SIZE];
         bytes[0..4].copy_from_slice(&self.sequence.to_le_bytes());
         bytes[4] = self.forward as u8;
         bytes[5] = self.right as u8;
-        bytes[6] = self.buttons;
-        bytes[7..11].copy_from_slice(&self.yaw.to_le_bytes());
-        bytes[11..15].copy_from_slice(&self.pitch.to_le_bytes());
-        bytes[15..19].copy_from_slice(&self.seen.to_le_bytes());
+        bytes[6..8].copy_from_slice(&self.buttons.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.yaw.to_le_bytes());
+        bytes[12..16].copy_from_slice(&self.pitch.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.seen.to_le_bytes());
         bytes
     }
 
@@ -96,10 +97,10 @@ impl Command {
             sequence: u32::from_le_bytes(bytes[0..4].try_into().expect("4")),
             forward: bytes[4] as i8,
             right: bytes[5] as i8,
-            buttons: bytes[6],
-            yaw: f32_at(7),
-            pitch: f32_at(11),
-            seen: u32::from_le_bytes(bytes[15..19].try_into().expect("4")),
+            buttons: u16::from_le_bytes([bytes[6], bytes[7]]),
+            yaw: f32_at(8),
+            pitch: f32_at(12),
+            seen: u32::from_le_bytes(bytes[16..20].try_into().expect("4")),
         };
         (command.yaw.is_finite() && command.pitch.is_finite()).then_some(command)
     }
@@ -1157,7 +1158,7 @@ mod tests {
         };
         assert_eq!(Command::from_bytes(&original.to_bytes()), Some(original));
         let mut broken = original.to_bytes();
-        broken[7..11].copy_from_slice(&f32::NAN.to_le_bytes());
+        broken[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
         assert_eq!(Command::from_bytes(&broken), None);
     }
 

@@ -26,7 +26,7 @@ use promethee_sim::abilities::{Abilities, step_hero};
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
 use promethee_sim::combat::{Shot, WeaponState};
-use promethee_sim::heroes::Kit;
+use promethee_sim::heroes::{Kit, UltimateEffect};
 use promethee_sim::{Command, PlayerState};
 
 /// Pas de simulation par défaut (62,5 Hz).
@@ -410,6 +410,7 @@ impl Game {
                     let shot =
                         self.arena
                             .fire(player.id, &player.state, &player.kit, command.seen, world);
+                    player.abilities.earn(&player.kit, shot.charge());
                     self.shots.push((self.tick, shot));
                 }
                 if let Some(rockets) = player.kit.rockets.as_ref().filter(|_| fired.rocket) {
@@ -422,11 +423,22 @@ impl Game {
                     );
                     self.shots.push((self.tick, shot));
                 }
+                if let Some(ultimate) = player.kit.ultimate.as_ref().filter(|_| fired.ultimate) {
+                    let UltimateEffect::Bomb(bomb) = ultimate.effect;
+                    let mover = &player.kit.mover;
+                    let shot = self.arena.throw(player.id, &player.state, &bomb, mover);
+                    self.shots.push((self.tick, shot));
+                }
             }
         }
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         let blasts = self.arena.step(tick, dt, world.as_deref());
+        for player in self.players.values_mut() {
+            let own = blasts.iter().filter(|shot| shot.shooter == player.id);
+            let dealt: f32 = own.map(Shot::charge).sum();
+            player.abilities.earn(&player.kit, dealt);
+        }
         self.shots
             .extend(blasts.into_iter().map(|shot| (tick, shot)));
         self.shots

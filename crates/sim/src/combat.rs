@@ -12,11 +12,11 @@ use crate::mover::Mover;
 use crate::{GROUND, PlayerState};
 
 /// Bouton : tirer.
-pub const FIRE: u8 = 4;
+pub const FIRE: u16 = 4;
 /// Bouton : recharger.
-pub const RELOAD: u8 = 8;
+pub const RELOAD: u16 = 8;
 /// Bouton : lancer les roquettes.
-pub const ROCKETS: u8 = 32;
+pub const ROCKETS: u16 = 32;
 
 /// Corps d'une cible : capsule verticale (rayon, bas et haut de son axe).
 const BODY_RADIUS: f32 = 0.35;
@@ -92,7 +92,9 @@ pub struct Fired {
     pub bullet: bool,
     pub rocket: bool,
     /// Bouton de la capacité déclenchée ([`crate::abilities`]) ; 0 : aucune.
-    pub ability: u8,
+    pub ability: u16,
+    /// Capacité ultime.
+    pub ultimate: bool,
 }
 
 impl WeaponState {
@@ -104,7 +106,7 @@ impl WeaponState {
     }
 
     /// Avance d'un pas l'arme et les roquettes de `kit`.
-    pub fn step(&mut self, kit: &Kit, buttons: u8, dt: f32) -> Fired {
+    pub fn step(&mut self, kit: &Kit, buttons: u16, dt: f32) -> Fired {
         let mut fired = Fired {
             bullet: self.advance(&kit.weapon, buttons, dt),
             ..Fired::default()
@@ -121,7 +123,7 @@ impl WeaponState {
     }
 
     /// Avance l'arme d'un pas ; vrai si une balle part (une au plus par pas).
-    pub fn advance(&mut self, weapon: &Weapon, buttons: u8, dt: f32) -> bool {
+    pub fn advance(&mut self, weapon: &Weapon, buttons: u16, dt: f32) -> bool {
         if self.reload > 0.0 {
             self.reload -= dt;
             if self.reload > 0.0 {
@@ -312,6 +314,15 @@ pub enum ShotKind {
     Launch,
     /// Explosion en `to`.
     Blast,
+    /// Bombe lancée de `from` ; `to` : où elle serait une seconde plus tard,
+    /// sans gravité.
+    Throw,
+    /// Bombe collée en `to`, sur une cible ou sur le décor.
+    Stick,
+    /// Explosion d'une bombe, en `to`.
+    Burst,
+    /// Cible de plus touchée par l'explosion d'une bombe.
+    Shard,
     /// Cible de plus touchée par la dernière explosion.
     Splash,
 }
@@ -328,6 +339,17 @@ pub struct Shot {
     /// Surface touchée ; nulle : rien, ou une cible.
     pub normal: [f32; 3],
     pub hit: Option<Hit>,
+}
+
+impl Shot {
+    /// Charge ultime que gagne le tireur : les dégâts faits, sauf ceux de
+    /// l'ultime elle-même.
+    pub fn charge(&self) -> f32 {
+        match self.kind {
+            ShotKind::Stick | ShotKind::Burst | ShotKind::Shard => 0.0,
+            _ => self.hit.map_or(0.0, |hit| f32::from(hit.damage)),
+        }
+    }
 }
 
 #[cfg(test)]

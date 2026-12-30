@@ -16,7 +16,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
-use promethee_sim::heroes::{self, Kit, Rockets};
+use promethee_sim::bomb::Bomb;
+use promethee_sim::heroes::{self, Kit, Rockets, Ultimate, UltimateEffect};
 use promethee_sim::mover::Mover;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,9 @@ pub const FORMAT: u32 = 1;
 pub struct AbilityFile {
     pub format: u32,
     pub abilities: Vec<AbilityEntry>,
+    /// Capacité ultime. Absente : celle de Prométhée, s'il y en a une.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultimate: Option<UltimateEntry>,
     /// Fiche de déplacement : réglages de [`Mover::FIELDS`], par nom. Ceux qui
     /// manquent restent ceux de Prométhée.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -56,6 +60,31 @@ pub struct AbilityEntry {
     /// Secondes pour regagner une charge.
     pub cooldown: f32,
     pub effect: EffectEntry,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UltimateEntry {
+    pub name: String,
+    /// Points de charge à réunir.
+    pub cost: f32,
+    pub effect: UltimateEffectEntry,
+}
+
+/// Mètres, secondes, points de dégâts.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UltimateEffectEntry {
+    /// Bombe collante.
+    Bomb {
+        speed: f32,
+        /// Dégâts entiers jusqu'au premier, aucun au-delà du second.
+        radii: [f32; 2],
+        fuse: f32,
+        /// À la cible où elle se colle, puis au centre de l'explosion.
+        stick: f32,
+        blast: f32,
+    },
 }
 
 fn one() -> u8 {
@@ -146,6 +175,9 @@ impl AbilityFile {
             within("déplacement", what, *value, *low, *high)?;
             *field = *value;
         }
+        if let Some(entry) = &self.ultimate {
+            kit.ultimate = Some(entry.apply(base)?);
+        }
         let mut buttons = Vec::new();
         for entry in &self.abilities {
             entry.check()?;
@@ -198,6 +230,46 @@ impl AbilityFile {
             });
         }
         Ok(kit)
+    }
+}
+
+impl UltimateEntry {
+    fn apply(&self, base: &Kit) -> Result<Ultimate, KitError> {
+        let within = |what, value, low, high| within(&self.name, what, value, low, high);
+        within("charge", self.cost, 1.0, 100_000.0)?;
+        let UltimateEffectEntry::Bomb {
+            speed,
+            radii: [near, far],
+            fuse,
+            stick,
+            blast,
+        } = self.effect;
+        within("vitesse", speed, 1.0, 500.0)?;
+        within("rayon", far, 0.1, 50.0)?;
+        within("rayon intérieur", near, 0.0, far)?;
+        within("délai", fuse, 0.0, 30.0)?;
+        within("dégâts collée", stick, 0.0, 2000.0)?;
+        within("explosion", blast, 0.0, 2000.0)?;
+        // Ce que l'extraction ne dit pas reste celui de Prométhée.
+        let (gravity, size, edge) = match base.ultimate.as_ref().map(|known| known.effect) {
+            Some(UltimateEffect::Bomb(bomb)) => {
+                (bomb.gravity, bomb.size, bomb.blast[1] / bomb.blast[0])
+            }
+            None => (1.0, 0.2, 0.2),
+        };
+        Ok(Ultimate {
+            name: Cow::Owned(self.name.clone()),
+            cost: self.cost,
+            effect: UltimateEffect::Bomb(Bomb {
+                speed,
+                gravity,
+                size,
+                fuse,
+                stick,
+                blast: [blast, blast * edge],
+                radii: [near, far],
+            }),
+        })
     }
 }
 
@@ -280,7 +352,10 @@ mod tests {
             { "name": "Repli", "button": "ability2", "cooldown": 9.0,
               "effect": { "type": "rewind", "window": 2.0, "duration": 0.5 } }
         ],
-        "ignored": [{ "name": "Bombe", "reason": "capacité ultime" }]
+        "ultimate": { "name": "Paquet", "cost": 900.0,
+            "effect": { "type": "bomb", "speed": 12.0, "radii": [1.5, 5.0], "fuse": 2.0,
+                        "stick": 3.0, "blast": 200.0 } },
+        "ignored": [{ "name": "Autre", "reason": "inconnue" }]
     }"#;
 
     #[test]
@@ -288,6 +363,7 @@ mod tests {
         let file = |name: &str, value: f32| AbilityFile {
             format: FORMAT,
             abilities: Vec::new(),
+            ultimate: None,
             mover: [(name.to_owned(), value)].into(),
             ignored: Vec::new(),
         };
@@ -318,6 +394,19 @@ mod tests {
         assert_eq!((dash.charges, dash.button), (2, ABILITY_1));
         assert_eq!(dash.effect, Effect::Dash { distance: 5.0 });
         assert_eq!((rewind.charges, rewind.cooldown), (1, 9.0));
+        let ultimate = kit.ultimate.unwrap();
+        assert_eq!((&*ultimate.name, ultimate.cost), ("Paquet", 900.0));
+        let UltimateEffect::Bomb(bomb) = ultimate.effect;
+        assert_eq!(
+            (bomb.fuse, bomb.radii, bomb.blast[0]),
+            (2.0, [1.5, 5.0], 200.0)
+        );
+        // Fiche sans ultime : celle de Prométhée.
+        let without = AbilityFile {
+            ultimate: None,
+            ..file
+        };
+        assert_eq!(without.apply(base).unwrap().ultimate, base.ultimate);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Protocole natif de Prométhée, version 2 (v1 : armes, tirs, points de
-//! vie ; v2 : capacités des héros, roquettes).
+//! Protocole natif de Prométhée, version 5 (v1 : armes, tirs, points de
+//! vie ; v2 : capacités des héros, roquettes ; v5 : capacité ultime).
 //!
 //! Chaque message est un datagramme UDP autonome : l'en-tête `PRM`, la
 //! version du protocole, le type du message, puis ses champs en petit-boutiste.
@@ -22,13 +22,13 @@ use promethee_sim::{Command, PlayerState};
 /// En-tête de chaque datagramme.
 pub const MAGIC: [u8; 3] = *b"PRM";
 /// Version du protocole ; un pair d'une autre version est refusé.
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 /// Port UDP par défaut du serveur.
 pub const DEFAULT_PORT: u16 = 7777;
 /// Taille maximale d'un datagramme, proche d'un MTU Internet prudent.
 pub const MAX_DATAGRAM: usize = 1200;
 /// Commandes au plus par message `Commands`.
-pub const MAX_COMMANDS: usize = 60;
+pub const MAX_COMMANDS: usize = 56;
 /// Tirs au plus par `Snapshot`.
 pub const MAX_SHOTS: usize = 8;
 /// Longueur maximale d'un nom de joueur, en octets UTF-8.
@@ -212,7 +212,8 @@ impl Writer {
             self.u8(slot.charges);
             self.f32(slot.recharge);
         }
-        self.u8(state.held);
+        self.u16(state.held);
+        self.f32(state.charge);
         self.f32(state.rewind);
     }
     fn vector(&mut self, value: [f32; 3]) {
@@ -227,6 +228,10 @@ impl Writer {
             ShotKind::Launch => 1,
             ShotKind::Blast => 2,
             ShotKind::Splash => 3,
+            ShotKind::Throw => 4,
+            ShotKind::Stick => 5,
+            ShotKind::Burst => 6,
+            ShotKind::Shard => 7,
         });
         self.u32(shot.shooter);
         self.vector(shot.from);
@@ -309,7 +314,8 @@ impl Reader<'_> {
             slot.charges = self.u8()?;
             slot.recharge = self.f32()?;
         }
-        state.held = self.u8()?;
+        state.held = self.u16()?;
+        state.charge = self.f32()?;
         state.rewind = self.f32()?;
         Ok(state)
     }
@@ -324,6 +330,10 @@ impl Reader<'_> {
                 1 => ShotKind::Launch,
                 2 => ShotKind::Blast,
                 3 => ShotKind::Splash,
+                4 => ShotKind::Throw,
+                5 => ShotKind::Stick,
+                6 => ShotKind::Burst,
+                7 => ShotKind::Shard,
                 _ => return Err(DecodeError::Malformed("type de tir")),
             },
             shooter: self.u32()?,
@@ -554,7 +564,7 @@ impl ServerMessage {
 }
 
 /// Octets des capacités dans un `Snapshot`.
-const ABILITIES_SIZE: usize = SLOTS * 5 + 1 + 4;
+const ABILITIES_SIZE: usize = SLOTS * 5 + 2 + 4 + 4;
 /// Octets d'un tir dans un `Snapshot`.
 const SHOT_SIZE: usize = 4 + 1 + 4 + 36 + 7;
 
@@ -615,7 +625,7 @@ mod tests {
             ClientMessage::Bye,
         ] {
             let bytes = message.encode().unwrap();
-            assert_eq!(&bytes[..4], b"PRM\x04");
+            assert_eq!(&bytes[..4], b"PRM\x05");
             assert_eq!(ClientMessage::decode(&bytes), Ok(message));
         }
     }
@@ -660,6 +670,7 @@ mod tests {
                     ],
                     held: 16,
                     rewind: 0.25,
+                    charge: 321.5,
                 },
                 shots: vec![
                     shot(1, None),
@@ -704,7 +715,7 @@ mod tests {
             Err(DecodeError::Version(9))
         );
         assert_eq!(
-            ServerMessage::decode(b"PRM\x04\x63"),
+            ServerMessage::decode(b"PRM\x05\x63"),
             Err(DecodeError::Kind(0x63))
         );
         let mut ping = ClientMessage::Ping { id: 1 }.encode().unwrap();
@@ -720,7 +731,7 @@ mod tests {
         ));
         // Angle non fini dans une commande.
         let mut bad = ClientMessage::Commands(vec![command(1)]).encode().unwrap();
-        let at = HEADER + 1 + 7;
+        let at = HEADER + 1 + 8;
         bad[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(ClientMessage::decode(&bad).is_err());
     }

@@ -15,9 +15,15 @@ use crate::heroes::Kit;
 use crate::{Command, MAX_PITCH, PlayerState, SPRINT, dash, step_at};
 
 /// Bouton de la première capacité (Maj) : le même que la course.
-pub const ABILITY_1: u8 = SPRINT;
+pub const ABILITY_1: u16 = SPRINT;
 /// Bouton de la seconde capacité (E).
-pub const ABILITY_2: u8 = 128;
+pub const ABILITY_2: u16 = 128;
+/// Bouton de la capacité ultime (A).
+pub const ULTIMATE: u16 = 256;
+
+/// Points de charge ultime gagnés chaque seconde sans rien faire ; un point de
+/// dégât infligé en vaut un.
+pub const PASSIVE_CHARGE: f32 = 5.0;
 
 /// Capacités d'un héros, au plus.
 pub const SLOTS: usize = 2;
@@ -39,7 +45,7 @@ pub enum Effect {
 pub struct Ability {
     pub name: Cow<'static, str>,
     /// [`ABILITY_1`] ou [`ABILITY_2`].
-    pub button: u8,
+    pub button: u16,
     pub charges: u8,
     /// Secondes pour regagner une charge ; elles reviennent une par une.
     pub cooldown: f32,
@@ -60,7 +66,9 @@ pub struct AbilityState {
     pub slots: [Slot; SLOTS],
     /// Boutons déjà enfoncés : une capacité part à l'appui, pas tant qu'on
     /// tient la touche.
-    pub held: u8,
+    pub held: u16,
+    /// Points de charge ultime.
+    pub charge: f32,
     /// Secondes restantes d'un retour en arrière ; 0 : aucun.
     pub rewind: f32,
 }
@@ -71,6 +79,7 @@ impl AbilityState {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         self.held == other.held
             && near(self.rewind, other.rewind)
+            && (self.charge - other.charge).abs() < 0.1
             && self
                 .slots
                 .iter()
@@ -182,9 +191,9 @@ impl Abilities {
     }
 
     /// Capacité déclenchée par `buttons` : sa charge est consommée.
-    fn used(&mut self, kit: &Kit, buttons: u8) -> Option<(u8, Effect)> {
+    fn used(&mut self, kit: &Kit, buttons: u16) -> Option<(u16, Effect)> {
         let pressed = buttons & !self.state.held;
-        self.state.held = buttons & (ABILITY_1 | ABILITY_2);
+        self.state.held = buttons & (ABILITY_1 | ABILITY_2 | ULTIMATE);
         if self.rewinding() {
             return None;
         }
@@ -201,6 +210,26 @@ impl Abilities {
             return Some((ability.button, ability.effect));
         }
         None
+    }
+
+    /// Charge gagnée en infligeant `damage` : seul celui qui juge le sait.
+    pub fn earn(&mut self, kit: &Kit, damage: f32) {
+        let cost = kit.ultimate.as_ref().map_or(0.0, |ultimate| ultimate.cost);
+        self.state.charge = (self.state.charge + damage).min(cost);
+    }
+
+    /// L'ultime part, si elle est chargée : `held` sont les boutons d'avant.
+    fn unleashed(&mut self, kit: &Kit, buttons: u16, held: u16) -> bool {
+        let ready = kit
+            .ultimate
+            .as_ref()
+            .is_some_and(|ultimate| self.state.charge >= ultimate.cost);
+        let asked = buttons & !held & ULTIMATE != 0;
+        let gone = ready && asked && !self.rewinding();
+        if gone {
+            self.state.charge = 0.0;
+        }
+        gone
     }
 
     fn rewind(&self, kit: &Kit) -> Option<(f32, f32)> {
@@ -223,7 +252,10 @@ pub fn step_hero(
     world: Option<&CollisionMesh>,
 ) -> (PlayerState, Fired) {
     abilities.recharge(kit, dt);
+    abilities.earn(kit, PASSIVE_CHARGE * dt);
+    let held = abilities.state.held;
     let used = abilities.used(kit, command.buttons);
+    let ultimate = abilities.unleashed(kit, command.buttons, held);
     let mut start = *state;
     match used {
         Some((_, Effect::Dash { distance })) => {
@@ -273,6 +305,7 @@ pub fn step_hero(
         abilities.trail.record(&next, window, dt);
     }
     fired.ability = used.map_or(0, |(button, _)| button);
+    fired.ultimate = ultimate;
     (next, fired)
 }
 
@@ -307,7 +340,7 @@ mod tests {
         }
     }
 
-    fn press(buttons: u8) -> Command {
+    fn press(buttons: u16) -> Command {
         Command {
             buttons,
             ..Command::default()
@@ -615,5 +648,27 @@ mod tests {
         assert_eq!(again.state, live.state);
         assert_eq!(again.weapon, live.weapon);
         assert_eq!(again.abilities, live.abilities);
+    }
+
+    #[test]
+    fn the_ultimate_charges_and_leaves_once() {
+        let mut player = Player::new();
+        assert!(!player.step(&press(ULTIMATE), None).ultimate);
+        let cost = TRACER.ultimate.as_ref().unwrap().cost;
+        player.abilities.earn(&TRACER, cost * 2.0);
+        assert_eq!(player.abilities.state.charge, cost);
+        // La touche tenue depuis avant ne compte pas.
+        assert!(!player.step(&press(ULTIMATE), None).ultimate);
+        player.step(&press(0), None);
+        assert!(player.step(&press(ULTIMATE), None).ultimate);
+        assert!(player.abilities.state.charge < 1.0);
+        for _ in 0..100 {
+            player.step(&press(0), None);
+        }
+        let gained = player.abilities.state.charge;
+        assert!(
+            (gained - PASSIVE_CHARGE * 100.0 * DT).abs() < 0.1,
+            "{gained}"
+        );
     }
 }

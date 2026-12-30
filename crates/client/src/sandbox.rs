@@ -315,6 +315,7 @@ fn read_input(
     input.descend = keys.pressed(KeyCode::ShiftLeft);
     input.ability_1 = input.descend;
     input.ability_2 = keys.pressed(KeyCode::KeyE);
+    input.ultimate = keys.pressed(KeyCode::KeyQ);
     input.crouch = keys.pressed(KeyCode::ControlLeft);
     // Double appui sur Espace en moins de 0,3 s : bascule le vol (lu puis
     // remis à zéro par la prédiction).
@@ -370,9 +371,14 @@ fn predict(
     if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
         combat.launched(&state, rockets, &game, now);
     }
+    if let Some(ultimate) = kit.ultimate.as_ref().filter(|_| done.fired.ultimate) {
+        let promethee_sim::heroes::UltimateEffect::Bomb(bomb) = ultimate.effect;
+        combat.thrown(&state, bomb, &game, now);
+    }
     if let Some(mut offline) = offline {
         let world = game.local.world.as_deref();
-        offline.step((&kit, &state, &done), dt, world, &mut inbox.0);
+        let dealt = offline.step((&kit, &state, &done), dt, world, &mut inbox.0);
+        game.local.abilities.earn(&kit, dealt);
     }
     outbox.0.push(done.command);
 }

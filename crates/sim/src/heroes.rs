@@ -10,6 +10,7 @@
 use std::borrow::Cow;
 
 use crate::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
+use crate::bomb::Bomb;
 use crate::combat::{FIRE, ROCKETS, TRAINING_RIFLE, Weapon};
 use crate::mover::Mover;
 use crate::{CROUCH, Command, SPRINT};
@@ -32,6 +33,20 @@ pub struct Rockets {
     pub cooldown: f32,
 }
 
+/// Capacité ultime : elle se charge en jouant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ultimate {
+    pub name: Cow<'static, str>,
+    /// Points de charge à réunir.
+    pub cost: f32,
+    pub effect: UltimateEffect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UltimateEffect {
+    Bomb(Bomb),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kit {
     pub weapon: Weapon,
@@ -41,6 +56,7 @@ pub struct Kit {
     pub sprint: Option<f32>,
     pub rockets: Option<Rockets>,
     pub abilities: [Option<Ability>; SLOTS],
+    pub ultimate: Option<Ultimate>,
 }
 
 /// Héros sans particularité : l'arme d'entraînement.
@@ -50,6 +66,7 @@ pub const TRAINING: Kit = Kit {
     sprint: None,
     rockets: None,
     abilities: [None, None],
+    ultimate: None,
 };
 
 /// Soldat 76, version de base.
@@ -78,6 +95,7 @@ pub const SOLDIER_76: Kit = Kit {
         cooldown: 7.0,
     }),
     abilities: [None, None],
+    ultimate: None,
 };
 
 /// Tracer, version de base : deux pistolets, un bond et un retour en
@@ -96,8 +114,6 @@ pub const TRACER: Kit = Kit {
         far: 0.3,
     },
     mover: Mover {
-        eyes: 1.25,
-        crouch_eyes: 0.875,
         run_forward: 6.0,
         run_backward: 5.4,
         run_strafe: 6.0,
@@ -124,6 +140,19 @@ pub const TRACER: Kit = Kit {
             },
         }),
     ],
+    ultimate: Some(Ultimate {
+        name: Cow::Borrowed("Bombe"),
+        cost: 1200.0,
+        effect: UltimateEffect::Bomb(Bomb {
+            speed: 15.0,
+            gravity: 1.0,
+            size: 0.2,
+            fuse: 1.0,
+            stick: 0.0,
+            blast: [300.0, 60.0],
+            radii: [1.0, 3.0],
+        }),
+    }),
 };
 
 /// Kit du héros `name` (nom de paquet) ; inconnu : [`TRAINING`].
