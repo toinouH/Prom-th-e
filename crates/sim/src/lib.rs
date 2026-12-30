@@ -35,10 +35,12 @@ pub const RADIUS: f32 = 0.35;
 /// Hauteur de la capsule (pieds → sommet du crâne).
 pub const HEIGHT: f32 = 1.8;
 /// Hauteur de marche franchie sans sauter.
-pub const STEP_HEIGHT: f32 = 0.45;
-/// En l'air, bord rattrapé de justesse, au-dessus des pieds (m). Le jeu favorise
-/// le joueur dans ce cas ; la valeur est la nôtre.
-pub const LEDGE: f32 = 0.6;
+pub const STEP_HEIGHT: f32 = 0.5;
+/// En l'air, bord rattrapé de justesse, au-dessus des pieds (m). Le jeu porte le
+/// corps à cette hauteur au-dessus des pieds : ce qui est plus bas passe dessous.
+pub const LEDGE: f32 = 0.5;
+/// Rayon du cercle où les pieds cherchent un appui (m), dans le même réglage.
+pub const FOOTING: f32 = 0.45;
 /// Une surface dont la normale a une composante verticale au moins égale
 /// est un sol (pente de 45° au plus).
 pub const WALKABLE: f32 = 0.7;
@@ -353,7 +355,7 @@ fn ledge(
     if length < 1e-3 {
         return None;
     }
-    let ahead = (RADIUS + 0.1) / length;
+    let ahead = FOOTING / length;
     let (ax, az) = (x + toward[0] * ahead, z + toward[1] * ahead);
     let hit = world.raycast([ax, y + LEDGE, az], [0.0, -1.0, 0.0], LEDGE - 0.02)?;
     let top = y + LEDGE - hit.distance;
@@ -477,13 +479,7 @@ fn dash(
     {
         let mut on = held.position;
         on[1] = top;
-        advance(
-            world,
-            &mut on,
-            height,
-            x * (RADIUS + 0.1),
-            z * (RADIUS + 0.1),
-        );
+        advance(world, &mut on, height, x * FOOTING, z * FOOTING);
         let hit = world.raycast([on[0], top + 0.1, on[2]], [0.0, -1.0, 0.0], 0.2);
         if hit.is_some_and(|hit| world.walkable(&hit, WALKABLE)) {
             held.position = on;
