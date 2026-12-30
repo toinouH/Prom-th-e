@@ -20,6 +20,8 @@ Essayé avec DataTool 2.26.0.0-1155 et le jeu 2.26.0.1.
 
 Un fichier par fiche, et `index.tsv` qui donne le type de chacune (et le nom des capacités). Dans une fiche, `$type` est le type connu de DataTool, `$id` numérote les objets et `$ref` renvoie à un objet déjà écrit. Un champ sans nom connu garde son code (`m_6A79BD98`). Les nombres de 64 bits sont écrits en texte (`0x…`), les autres fiches par leur identifiant (`0000000000F1.00C`), suivi du texte quand c'en est un (`.07C`).
 
+`<id>.00C.json` est la fiche que porte un modèle, sans ses maillages : points d'attache et formes des zones touchables.
+
 Les effets visuels que citent les graphes suivent aussi, avec ce qu'il faut pour les montrer :
 
 - `<id>.00D.json` : l'effet, en blocs emboîtés (`tag`, données en hexadécimal, `blocks`) ; `promethee-import` en lit les rubans et les particules (`src/fx.rs`) ;

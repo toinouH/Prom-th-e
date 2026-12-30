@@ -7,6 +7,7 @@ using TACTLib.Client;
 using TACTLib.Client.HandlerArgs;
 using TACTLib.Core.Product.Tank;
 using TankLib;
+using TankLib.Chunks;
 using TankLib.TACT;
 using TankLib.STU.Types;
 using Tool = DataTool.Program;
@@ -17,6 +18,7 @@ internal static class Dump
 {
     // Familles de fiches du jeu.
     private const ushort Entity = 0x003;
+    private const ushort Model = 0x00C;
     private const ushort AnimAlias = 0x014;
     private const ushort Graph = 0x01B;
     private const ushort AnimTree = 0x020;
@@ -73,6 +75,18 @@ internal static class Dump
                     pending.Enqueue(next);
                 continue;
             }
+            if (kind is Model)
+            {
+                var sheet = ModelSheet(key);
+                if (sheet != null)
+                {
+                    var written = new Json();
+                    written.Write(sheet);
+                    File.WriteAllText(Path.Combine(output, teResourceGUID.AsString(key) + ".json"), written.ToString());
+                }
+                index.Add($"{teResourceGUID.AsString(key)}\t{(sheet == null ? "illisible" : "STUModel")}");
+                continue;
+            }
             using var data = STUHelper.OpenSTUSafe(key);
             if (data?.Instances is not [{ } main, ..])
             {
@@ -96,6 +110,7 @@ internal static class Dump
                     Effects.Effect => kind is Graph,
                     Entity => kind is HeroSheet or Entity,
                     Loadout => kind is HeroSheet,
+                    Model => kind is Entity,
                     AnimTreeSet => kind is HeroSheet or Entity,
                     AnimTree => kind is AnimTreeSet or AnimTree,
                     AnimAlias => kind is Graph or AnimTreeSet or AnimTree,
@@ -108,6 +123,23 @@ internal static class Dump
         File.WriteAllLines(Path.Combine(output, "index.tsv"), index);
         Console.WriteLine($"{index.Count} fiches écrites dans {output} (jeu {build}).");
         return 0;
+    }
+
+    /// Fiche que porte un modèle : ses os, ses points d'attache et les formes de
+    /// ses zones touchables. `null` : illisible.
+    private static STUModel? ModelSheet(ulong key)
+    {
+        try
+        {
+            using var stream = IO.OpenFile(key);
+            return stream == null ? null : new teChunkedData(stream, false).GetChunk<teModelChunk_STU>()?.StructuredData;
+        }
+        // Un modèle raté n'arrête pas les autres fiches.
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"{teResourceGUID.AsString(key)} : {error.Message}");
+            return null;
+        }
     }
 
     /// Ouvre l'installation, en lecture, comme `DataTool.Program.InitStorage`.
