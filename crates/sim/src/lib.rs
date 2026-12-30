@@ -371,6 +371,9 @@ fn slide(
     next.velocity[1] = vy;
 }
 
+/// Petits pas sans avancer, au plus, pour contourner un obstacle étroit.
+const AROUND: u32 = 8;
+
 /// Bond instantané de `distance` mètres à l'horizontale : dans la direction du
 /// déplacement, sinon devant soi. Il monte les marches et suit les pentes où
 /// l'on marche, s'arrête aux murs et annule la chute en cours.
@@ -396,31 +399,40 @@ fn dash(
         return next;
     };
     let height = next.height();
-    let steps = (distance / (RADIUS * 0.5)).ceil().max(1.0);
+    let steps = (distance / (RADIUS * 0.25)).ceil().max(1.0);
     let part = distance / steps;
+    // Dernier endroit où l'on tient : un bond ne finit pas sur une face raide.
+    let mut held = next;
+    let mut stuck = 0;
     for _ in 0..steps as u32 {
         let from = next.position;
         advance(world, &mut next.position, height, x * part, z * part);
+        let (dx, dz) = (next.position[0] - from[0], next.position[2] - from[2]);
+        if dx * x + dz * z >= 0.1 * part {
+            stuck = 0;
+        } else {
+            // Pris de face par un poteau, on le contourne ; par un mur, non.
+            stuck += 1;
+            if stuck > AROUND || dx.hypot(dz) < 0.1 * part {
+                break;
+            }
+        }
         let [px, py, pz] = next.position;
-        let reach = STEP_HEIGHT + if next.grounded { SNAP } else { 0.0 };
+        // Parti du sol, il s'y repose dès qu'il le retrouve.
+        let reach = STEP_HEIGHT + if state.grounded { SNAP } else { 0.0 };
         match world.raycast([px, py + STEP_HEIGHT, pz], [0.0, -1.0, 0.0], reach) {
             Some(hit) if world.walkable(&hit, WALKABLE) => {
                 next.position[1] = py + STEP_HEIGHT - hit.distance;
                 next.grounded = true;
             }
-            // Une pente trop raide arrête comme un mur.
-            Some(hit) if hit.distance < STEP_HEIGHT => {
-                next.position = from;
-                break;
-            }
+            // Face trop raide : le bord d'une marche se franchit. Une vraie
+            // pente finit par monter jusqu'au corps, et l'arrête.
+            Some(hit) if hit.distance < STEP_HEIGHT => continue,
             _ => next.grounded = false,
         }
-        let along = (next.position[0] - from[0]) * x + (next.position[2] - from[2]) * z;
-        if along < 0.1 * part {
-            break;
-        }
+        held = next;
     }
-    next
+    held
 }
 
 /// Vol libre (bac à sable hors ligne, pour se placer sur une carte) : pas de

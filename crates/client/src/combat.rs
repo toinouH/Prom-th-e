@@ -253,15 +253,18 @@ impl Combat {
         let Some(slot) = kit.abilities.iter().position(place) else {
             return;
         };
-        let length = match kit.abilities[slot].as_ref().map(|ability| ability.effect) {
-            Some(Effect::Rewind { duration, .. }) => Some(duration),
-            _ => None,
+        let effect = kit.abilities[slot].as_ref().map(|ability| ability.effect);
+        let (length, reach) = match effect {
+            Some(Effect::Rewind { duration, .. }) => (Some(duration), 1.0),
+            Some(Effect::Dash { distance }) => (None, from.distance(to) / distance.max(0.01)),
+            None => (None, 1.0),
         };
         let cast = Cast {
             slot,
             age: 0.0,
             toward: toward.normalize_or(Vec3::Z),
             length,
+            reach: reach.min(1.0),
         };
         self.cast = Some((cast, now));
         let style = self.styles.get(&None);

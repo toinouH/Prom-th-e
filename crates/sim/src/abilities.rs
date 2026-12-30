@@ -454,6 +454,43 @@ mod tests {
         assert!(player.state.position[1] < 0.2 && player.state.grounded);
     }
 
+    /// Des marches au bord biseauté, trop raide pour y tenir : un bond les
+    /// monte et les descend d'une traite.
+    #[test]
+    fn a_dash_climbs_stairs_with_bevelled_edges() {
+        let (rise, run, bevel) = (0.15f32, 0.3f32, 0.05f32);
+        let quad = |[y0, z0]: [f32; 2], [y1, z1]: [f32; 2]| {
+            [[-5.0, y0, z0], [-5.0, y1, z1], [5.0, y1, z1], [5.0, y0, z0]]
+        };
+        let mut faces = Vec::new();
+        for step in 0..40u8 {
+            let (y, z) = (f32::from(step) * rise, 1.0 + f32::from(step) * run);
+            let edge = [y + rise - 2.0 * bevel, z];
+            let top = [y + rise, z + bevel];
+            faces.push(quad([y, z], edge));
+            faces.push(quad(edge, top));
+            faces.push(quad(top, [y + rise, z + run]));
+        }
+        let world = world(20.0, &faces);
+        let mut player = Player::new();
+        player.step(&press(ABILITY_1), Some(&world));
+        let [_, y, z] = player.state.position;
+        assert!((z - blink()).abs() < 0.3, "{z}");
+        assert!(y > 2.5 && player.state.grounded, "{y}");
+        player.step(&press(0), Some(&world));
+        let back = Command {
+            forward: -127,
+            ..press(ABILITY_1)
+        };
+        player.step(&back, Some(&world));
+        assert!(
+            player.state.position[2] < 0.5,
+            "{:?}",
+            player.state.position
+        );
+        assert!(player.state.position[1] < 0.2, "{:?}", player.state);
+    }
+
     #[test]
     fn a_rewind_goes_back_the_same_way() {
         let (window, duration) = recall();

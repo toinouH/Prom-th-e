@@ -28,6 +28,9 @@ const LANDING: f32 = 0.1;
 const FULL_LANDING: f32 = 5.0;
 /// Au-delà, un déplacement est une téléportation, en m/s.
 const JUMP_CUT: f32 = 40.0;
+/// Temps pendant lequel un bond se voit dans la position affichée, en secondes
+/// (deux pas de simulation et un peu plus).
+const DASH: f32 = 0.04;
 
 /// Ce que fait un personnage à cette image.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -65,6 +68,8 @@ pub struct Cast {
     pub toward: Vec3,
     /// Durée imposée à son animation, en secondes ; `None` : la sienne.
     pub length: Option<f32>,
+    /// Part du bond vraiment faite, de 0 (contre un mur) à 1 ; 1 sans bond.
+    pub reach: f32,
 }
 
 /// Arrivée et départ d'une animation de capacité, en secondes.
@@ -82,8 +87,13 @@ impl Cast {
         // La suite, quand il y en a une, reprend la pose où elle est.
         let chained = full.clips.contains_key(&format!("{}_end", self.name()));
         let left = if chained { CAST } else { length - self.age };
-        let weight = smooth(self.age.min(left) / CAST);
+        let weight = smooth(self.age.min(left) / CAST) * self.presence();
         (self.age < length).then_some((clip, self.age / length, weight))
+    }
+
+    /// Contre un mur, le corps n'a pas la place de se jeter en avant.
+    fn presence(&self) -> f32 {
+        smooth(self.reach * 3.0)
     }
 
     /// Superpose ses animations relatives : par direction, ou à sa fin.
@@ -94,7 +104,7 @@ impl Cast {
             if let Some(clip) = full.clips.get(&name)
                 && (0.0..clip.duration()).contains(&age)
             {
-                shares.push((clip, age / clip.duration(), weight));
+                shares.push((clip, age / clip.duration(), weight * self.presence()));
             }
         };
         let way = |way: &usize| full.clips.contains_key(&format!("{name}_{way}"));
@@ -273,8 +283,12 @@ impl Animator {
         if dt > 0.0 {
             let moved = (motion.position - from) / dt;
             let local = Quat::from_rotation_y(-motion.yaw) * moved;
-            let local = if local.length() > JUMP_CUT {
-                Vec3::ZERO
+            // Un bond n'est pas une course, même arrêté court par un mur.
+            let dashing = motion
+                .cast
+                .is_some_and(|cast| cast.length.is_none() && cast.age < DASH);
+            let local = if dashing || local.length() > JUMP_CUT {
+                self.velocity.with_y(0.0)
             } else {
                 local
             };
@@ -1222,6 +1236,32 @@ mod tests {
         }
     }
 
+    /// Un bond arrêté court par un mur ne passe pas pour une course folle, ni
+    /// une marche montée d'un coup pour un saut.
+    #[test]
+    fn a_blocked_dash_is_not_a_run() {
+        let rig = animated();
+        let mut animator = Animator::default();
+        for index in 0..30u32 {
+            let gone = if index < 10 { 0.0 } else { 0.4 };
+            let since = (index as f32 - 10.0) * DT as f32;
+            let motion = Motion {
+                position: Vec3::new(0.0, gone, gone),
+                airborne: Some(false),
+                cast: (index >= 10).then_some(Cast {
+                    slot: 0,
+                    age: since,
+                    toward: Vec3::Z,
+                    length: None,
+                    reach: 0.05,
+                }),
+                ..default()
+            };
+            animator.update(&rig, &motion, f64::from(index) * DT);
+            assert!(animator.speed < 0.1 && animator.leap.is_none(), "{index}");
+        }
+    }
+
     /// Toucher le sol se retient avec sa force ; descendre une marche, presque
     /// pas.
     #[test]
@@ -1340,6 +1380,7 @@ mod tests {
             age,
             toward,
             length: (slot == 1).then_some(4.0),
+            reach: 1.0,
         };
         let (_, part, weight) = cast(1, 2.0, Vec3::Z).whole(&full).unwrap();
         assert_eq!((part, weight), (0.5, 1.0));
