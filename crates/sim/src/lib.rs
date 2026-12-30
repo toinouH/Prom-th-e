@@ -36,6 +36,9 @@ pub const RADIUS: f32 = 0.35;
 pub const HEIGHT: f32 = 1.8;
 /// Hauteur de marche franchie sans sauter.
 pub const STEP_HEIGHT: f32 = 0.45;
+/// En l'air, bord rattrapé de justesse, au-dessus des pieds (m). Le jeu favorise
+/// le joueur dans ce cas ; la valeur est la nôtre.
+pub const LEDGE: f32 = 0.6;
 /// Une surface dont la normale a une composante verticale au moins égale
 /// est un sol (pente de 45° au plus).
 pub const WALKABLE: f32 = 0.7;
@@ -292,7 +295,15 @@ pub fn step_at(
     // Vertical.
     let [px, py, pz] = next.position;
     let fall = next.velocity[1] * dt;
-    if next.velocity[1] > 0.0 {
+    let caught = (!state.grounded && (-JUMP_SPEED..=0.0).contains(&next.velocity[1]))
+        .then(|| ledge(world, next.position, height, [x, z]))
+        .flatten();
+    if let Some(top) = caught {
+        // Presque sur un bord : on y monte au lieu de glisser à côté.
+        next.position[1] = (py + JUMP_SPEED * dt).min(top);
+        next.velocity[1] = 0.0;
+        next.grounded = false;
+    } else if next.velocity[1] > 0.0 {
         // Montée : plafond au-dessus de la tête ?
         match headroom(world, next.position, height, fall) {
             Some(room) => {
@@ -328,6 +339,34 @@ pub fn step_at(
         }
     }
     next
+}
+
+/// Hauteur d'un bord où monter : on avance vers lui (`toward`), les pieds sont
+/// juste en dessous, le corps n'est pas encore au-dessus, et on y tient debout.
+fn ledge(
+    world: &collision::CollisionMesh,
+    [x, y, z]: [f32; 3],
+    height: f32,
+    toward: [f32; 2],
+) -> Option<f32> {
+    let length = toward[0].hypot(toward[1]);
+    if length < 1e-3 {
+        return None;
+    }
+    let ahead = (RADIUS + 0.1) / length;
+    let (ax, az) = (x + toward[0] * ahead, z + toward[1] * ahead);
+    let hit = world.raycast([ax, y + LEDGE, az], [0.0, -1.0, 0.0], LEDGE - 0.02)?;
+    let top = y + LEDGE - hit.distance;
+    let free = world.walkable(&hit, WALKABLE)
+        && headroom(world, [x, y, z], height, top - y).is_none()
+        && obstacle(world, [x, top, z], [ax, top, az], height).is_none();
+    // Un sol déjà sous les pieds : rien à rattraper.
+    let under = world.raycast(
+        [x, y + STEP_HEIGHT, z],
+        [0.0, -1.0, 0.0],
+        STEP_HEIGHT + SNAP,
+    );
+    (free && under.is_none()).then_some(top)
 }
 
 /// Glissade sur une surface où l'on ne tient pas, posée à la hauteur
@@ -431,6 +470,25 @@ fn dash(
             _ => next.grounded = false,
         }
         held = next;
+    }
+    // Fini à cheval sur un bord : dessus.
+    if !held.grounded
+        && let Some(top) = ledge(world, held.position, height, [x, z])
+    {
+        let mut on = held.position;
+        on[1] = top;
+        advance(
+            world,
+            &mut on,
+            height,
+            x * (RADIUS + 0.1),
+            z * (RADIUS + 0.1),
+        );
+        let hit = world.raycast([on[0], top + 0.1, on[2]], [0.0, -1.0, 0.0], 0.2);
+        if hit.is_some_and(|hit| world.walkable(&hit, WALKABLE)) {
+            held.position = on;
+            held.grounded = true;
+        }
     }
     held
 }
@@ -909,6 +967,30 @@ mod tests {
         }
         assert!(peak <= 2.2 - HEIGHT + 1e-3, "sommet {peak}");
         assert!(state.grounded, "{state:?}");
+    }
+
+    /// Un saut qui manque un bord de justesse y monte ; trop bas, trop vite ou
+    /// sans avancer, on retombe à côté.
+    #[test]
+    fn a_near_miss_climbs_the_ledge() {
+        let (mut v, mut t) = (Vec::new(), Vec::new());
+        boxed(&mut v, &mut t, [-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]);
+        boxed(&mut v, &mut t, [-20.0, 0.0, 2.0], [20.0, 2.0, 20.0]);
+        let world = collision::CollisionMesh::new(v, t);
+        let ahead = Command {
+            forward: 127,
+            ..Command::default()
+        };
+        let falls = |feet: f32, speed: f32, command: Command| {
+            let mut state = PlayerState::at([0.0, feet, 2.0 - RADIUS]);
+            state.velocity[1] = speed;
+            state.grounded = false;
+            run(&world, state, command, 90).position[1]
+        };
+        assert!((falls(1.5, 0.0, ahead) - 2.0).abs() < 1e-3);
+        assert!(falls(1.3, 0.0, ahead) < 0.01);
+        assert!(falls(1.5, -9.0, ahead) < 0.01);
+        assert!(falls(1.5, 0.0, Command::default()) < 0.01);
     }
 
     #[test]

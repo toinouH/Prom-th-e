@@ -454,6 +454,24 @@ mod tests {
         assert!(player.state.position[1] < 0.2 && player.state.grounded);
     }
 
+    /// Un bond qui finit à cheval sur un bord finit dessus.
+    #[test]
+    fn a_dash_ending_on_an_edge_climbs_it() {
+        let edge = blink() + 0.2;
+        let roof = [
+            [-5.0, 0.4, edge],
+            [-5.0, 0.4, 20.0],
+            [5.0, 0.4, 20.0],
+            [5.0, 0.4, edge],
+        ];
+        let world = world(3.0, &[roof]);
+        let mut player = Player::new();
+        player.step(&press(ABILITY_1), Some(&world));
+        let [_, y, z] = player.state.position;
+        assert!(z > edge && (y - 0.4).abs() < 0.01, "{y} {z}");
+        assert!(player.state.grounded);
+    }
+
     /// Des marches au bord biseauté, trop raide pour y tenir : un bond les
     /// monte et les descend d'une traite.
     #[test]
