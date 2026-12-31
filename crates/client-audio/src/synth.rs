@@ -117,7 +117,7 @@ fn layers(sound: Sound) -> Vec<Layer> {
                 ..LAYER
             },
         ],
-        Sound::Step | Sound::Sneak | Sound::Jump => vec![Layer {
+        Sound::Step | Sound::Sprint | Sound::Sneak | Sound::Jump => vec![Layer {
             decay: 0.08,
             attack: 0.003,
             tone: [110.0, 70.0],

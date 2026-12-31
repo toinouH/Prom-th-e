@@ -253,16 +253,36 @@ pub fn set_captured(
 /// Délai maximal entre deux appuis sur Espace pour un double appui (s).
 const DOUBLE_TAP: f64 = 0.3;
 
-/// Vitesse à laquelle la caméra tourne toute seule (`--turn`), en rad/s.
+/// Pour les mesures : ce que le jeu fait sans le joueur.
 #[derive(Resource, Clone, Copy, Debug, Default)]
-pub struct Turning(pub f32);
+pub struct Autopilot {
+    /// Vitesse à laquelle la caméra tourne (`--turn`), en rad/s.
+    pub turn: f32,
+    /// Le héros court, saute, tire et se sert de ses capacités (`--play`).
+    pub play: bool,
+}
+
+impl Autopilot {
+    /// Les mêmes gestes à chaque essai, au même moment.
+    fn drive(self, now: f64, input: &mut PlayerInput) {
+        let during = |period: f64, length: f64| now % period < length;
+        input.forward = 127;
+        input.right = if during(4.0, 2.0) { 60 } else { -60 };
+        input.fire = during(3.0, 2.2);
+        input.jump = during(3.7, 0.1);
+        input.ability_1 = during(5.0, 1.2);
+        input.ability_2 = during(11.0, 0.1);
+        input.rockets = during(7.0, 0.05);
+        input.ultimate = during(13.0, 0.1);
+    }
+}
 
 fn read_input(
     time: Res<Time>,
     mut last_space: Local<f64>,
     (keys, buttons): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     motion: Res<AccumulatedMouseMotion>,
-    (menu, turning): (Res<Menu>, Res<Turning>),
+    (menu, autopilot): (Res<Menu>, Res<Autopilot>),
     mut input: ResMut<Input>,
     (mut was_captured, mut trigger): (Local<bool>, Local<bool>),
 ) {
@@ -328,7 +348,10 @@ fn read_input(
             now
         };
     }
-    input.yaw = (input.yaw + turning.0 * time.delta_secs()) % std::f32::consts::TAU;
+    if autopilot.play {
+        autopilot.drive(time.elapsed_secs_f64(), &mut input.state);
+    }
+    input.yaw = (input.yaw + autopilot.turn * time.delta_secs()) % std::f32::consts::TAU;
     if input.captured {
         input.yaw = (input.yaw - motion.delta.x * MOUSE_SENSITIVITY) % std::f32::consts::TAU;
         input.pitch =

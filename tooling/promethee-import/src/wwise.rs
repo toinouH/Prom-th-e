@@ -9,7 +9,7 @@
 //! 2022.1), celle du jeu.
 //!
 //! Ce qui dépend d'une variable du jeu (cadence, munitions…) est lu comme si
-//! elle valait zéro ; les filtres sont laissés de côté.
+//! elle valait zéro ; les filtres et les boucles sans fin sont laissés de côté.
 
 use std::collections::HashMap;
 
@@ -23,6 +23,7 @@ const VERSION: u32 = 145;
 const VOLUME: u8 = 0x00;
 const PITCH: u8 = 0x02;
 const GAIN: u8 = 0x06;
+const LOOP: u8 = 0x3A;
 const DELAY: u8 = 0x3B;
 const ATTENUATION: u8 = 0x46;
 
@@ -70,6 +71,8 @@ struct Common {
     rest: f32,
     /// Et selon la distance, s'il y a lieu.
     far: Option<Curve>,
+    /// Tourne sans fin : le jeu l'arrête quand l'action finit.
+    endless: bool,
     /// Atténuation, si l'objet a la sienne ; sinon, celle de son parent.
     attenuation: Option<u32>,
 }
@@ -176,6 +179,10 @@ fn properties(r: &mut Reader, common: &mut Common) -> ReadResult<()> {
     for name in names {
         if name == ATTENUATION {
             common.attenuation = Some(r.u32()?).filter(|id| *id != 0);
+            continue;
+        }
+        if name == LOOP {
+            common.endless = r.u32()? == 0;
             continue;
         }
         let value = r.f32()?;
@@ -453,7 +460,8 @@ impl Bank {
         }
         let object = self.objects.get(&id)?;
         let common = object.common()?;
-        if common.volume[0] + common.rest < SILENT {
+        // Un fond continu ne sait pas s'arrêter ici : mieux vaut s'en passer.
+        if common.endless || common.volume[0] + common.rest < SILENT {
             return None;
         }
         let inner = |id: &u32| self.node(*id, file, depth + 1);
@@ -624,6 +632,23 @@ mod tests {
         let files: Vec<_> = files.iter().map(|file| &file.play).collect();
         let expected = ["7.ogg", "8.ogg"].map(|file| Play::File(file.to_owned()));
         assert_eq!(files, expected.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_endless_loop_is_left_out() {
+        let mut objects = event(&[10, 11]);
+        objects.push(Writer::sound(10, 0, 7));
+        let (kind, id, mut looped) = Writer::sound(11, 0, 8);
+        // Ses réglages : seulement « sans fin », à la place de son volume.
+        let volume = looped.0.windows(2).rposition(|w| w == [1, VOLUME]);
+        let volume = volume.expect("un réglage");
+        looped.0[volume + 1] = LOOP;
+        objects.push((kind, id, looped));
+        let nodes = Bank::read(&bank(objects)).unwrap().event(1, &name);
+        let [only] = &nodes[..] else {
+            panic!("{nodes:?}")
+        };
+        assert_eq!(only.play, Play::File("7.ogg".to_owned()));
     }
 
     #[test]

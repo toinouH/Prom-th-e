@@ -290,6 +290,7 @@ fn a_hero_is_heard_with_its_own_recordings() {
         own: vec![own],
         others: vec![far],
         pause: None,
+        every: None,
     };
     let hero = HeroSounds {
         file: SoundFile {

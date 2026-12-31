@@ -12,12 +12,14 @@ use bevy::prelude::*;
 use client_audio::{Ears, Play, Sound, Voice};
 use client_render::ModelCamera;
 
+use crate::anim::SPRINT;
 use crate::combat::Combat;
 use crate::sim::Game;
 
-/// Temps entre deux pas à la course, en secondes, et accroupi : celui des
-/// animations de Tracer.
-const STEP: f32 = 0.267;
+/// Temps d'un pied à l'autre, en secondes, quand le héros ne le dit pas.
+const STEP: f32 = 0.3;
+/// Au-delà de sa course, en part de celle-ci, un héros sprinte.
+const FASTER: f32 = 1.2;
 /// Vitesse d'un saut à son départ, en m/s : descendre une marche n'en est pas un.
 const LEAP: f32 = 2.0;
 /// Vitesse de chute à partir de laquelle on s'entend retomber, en m/s.
@@ -94,14 +96,21 @@ fn voice(
     let state = &game.local.predicted;
     let (walker, was_grounded, fall, was_reloading) = &mut *own;
     let mover = &game.local.kit.mover;
-    let foot = |crouch: f32| {
-        if crouch < 0.5 {
-            (Sound::Step, mover.run_forward * STEP)
+    let hero = voice.0.as_ref();
+    let foot = |crouch: f32, speed: f32| {
+        let (sound, pace) = if crouch >= 0.5 {
+            (Sound::Sneak, mover.crouch_forward)
+        } else if speed > mover.run_forward * FASTER {
+            (Sound::Sprint, mover.run_forward * SPRINT)
         } else {
-            (Sound::Sneak, mover.crouch_forward * STEP)
-        }
+            (Sound::Step, mover.run_forward)
+        };
+        // Comme l'animation, les pas suivent le chemin fait.
+        let every = hero.and_then(|hero| hero.every(sound)).unwrap_or(STEP);
+        (sound, pace * every)
     };
-    let (step, stride) = foot(state.crouch);
+    let speed = Vec3::from(state.velocity).with_y(0.0).length();
+    let (step, stride) = foot(state.crouch, speed);
     if walker.advance(state.position.into(), state.grounded, stride) {
         own_sound(step);
     }
@@ -129,7 +138,7 @@ fn voice(
         // Le réseau ne dit pas s'ils touchent le sol : montée et descente nettes
         // sont un saut.
         let level = (place.y - walker.place.y).abs() < 0.05;
-        let (sound, stride) = foot(state.crouch);
+        let (sound, stride) = foot(state.crouch, 0.0);
         if walker.advance(place, level, stride) {
             out.write(Play {
                 sound,

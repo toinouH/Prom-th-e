@@ -234,7 +234,10 @@ fn main() {
             app.insert_resource(viewer::PreviewHero(hero));
         }
         app.add_plugins(sandbox::SandboxPlugin)
-            .insert_resource(sandbox::Turning(options.turn.unwrap_or(0.0).to_radians()));
+            .insert_resource(sandbox::Autopilot {
+                turn: options.turn.unwrap_or(0.0).to_radians(),
+                play: options.play,
+            });
         app.world_mut().resource_mut::<sim::Game>().local.kit = kit;
         if measuring {
             // Images comparables d'une version à l'autre : ni robots, ni

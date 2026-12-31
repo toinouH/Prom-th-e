@@ -38,6 +38,7 @@ options :
                    voir README), puis quitte
   --fps            écrit les images par seconde dans le journal
   --turn <deg/s>   tourne la caméra toute seule, pour mesurer la fluidité
+  --play           le héros court, saute et tire tout seul, pour la même raison
   -h, --help       affiche cette aide
 
 Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
@@ -70,6 +71,8 @@ pub struct Options {
     pub captures: Option<String>,
     pub fps: bool,
     pub turn: Option<f32>,
+    /// Le héros joue tout seul.
+    pub play: bool,
     pub orbit: bool,
     pub help: bool,
 }
@@ -123,6 +126,7 @@ where
                 let speed = speed.ok_or_else(|| CliError::Number("--turn", value.clone()))?;
                 options.turn = Some(speed);
             }
+            "--play" => options.play = true,
             "--orbit" => options.orbit = true,
             "--no-hero" => options.hero = Some(String::new()),
             "--hero" => {

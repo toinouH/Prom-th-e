@@ -37,6 +37,7 @@ pub enum Sound {
     Downed,
     Reload,
     Step,
+    Sprint,
     /// Pas accroupi.
     Sneak,
     Jump,
@@ -54,7 +55,7 @@ pub enum Sound {
 }
 
 impl Sound {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Shot,
         Self::Launch,
         Self::Impact,
@@ -63,6 +64,7 @@ impl Sound {
         Self::Downed,
         Self::Reload,
         Self::Step,
+        Self::Sprint,
         Self::Sneak,
         Self::Jump,
         Self::Land,
@@ -84,6 +86,7 @@ impl Sound {
             Self::Hit | Self::Headshot => "hit",
             Self::Reload => "reload",
             Self::Step => "step",
+            Self::Sprint => "sprint",
             Self::Sneak => "sneak",
             Self::Jump => "jump",
             Self::Land => "land",
@@ -110,7 +113,7 @@ impl Sound {
             Self::Shot | Self::Launch | Self::Reload => Family::Weapons,
             Self::Impact | Self::Blast => Family::Impacts,
             Self::Hit | Self::Headshot | Self::Downed => Family::Hits,
-            Self::Step | Self::Sneak | Self::Jump | Self::Land => Family::Moves,
+            Self::Step | Self::Sprint | Self::Sneak | Self::Jump | Self::Land => Family::Moves,
             Self::Dash | Self::Rewind | Self::Return => Family::Abilities,
             Self::Throw | Self::Stick | Self::Burst => Family::Abilities,
         }
@@ -126,7 +129,7 @@ impl Sound {
             Self::Hit | Self::Headshot => (0.4, 9),
             Self::Downed => (0.5, 10),
             Self::Reload => (0.3, 3),
-            Self::Step => (0.12, 2),
+            Self::Step | Self::Sprint => (0.12, 2),
             Self::Sneak => (0.04, 1),
             Self::Jump => (0.12, 2),
             Self::Land => (0.2, 3),
@@ -154,6 +157,13 @@ pub struct HeroSounds {
     pub file: SoundFile,
     /// Ogg Vorbis, par nom.
     pub recordings: HashMap<String, Arc<[u8]>>,
+}
+
+impl HeroSounds {
+    /// Temps d'un pied à l'autre, en secondes, à l'allure de ses animations.
+    pub fn every(&self, sound: Sound) -> Option<f32> {
+        self.file.sounds.get(sound.role()?)?.every
+    }
 }
 
 /// Le héros que l'on entend ; sans lui, des sons calculés.

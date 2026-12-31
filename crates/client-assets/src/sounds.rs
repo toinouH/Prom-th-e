@@ -40,6 +40,10 @@ pub struct Heard {
     /// tant de secondes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pause: Option<f32>,
+    /// Pour un pas : temps d'un pied à l'autre, en secondes, à l'allure de
+    /// l'animation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every: Option<f32>,
 }
 
 /// Valeur tirée au hasard entre `0` et `0 + 1`.
@@ -344,6 +348,12 @@ impl SoundFile {
                 .is_some_and(|pause| !(0.0..=60.0).contains(&pause))
             {
                 return Err(format!("{role} : pause refusée"));
+            }
+            if heard
+                .every
+                .is_some_and(|every| !(0.05..=5.0).contains(&every))
+            {
+                return Err(format!("{role} : cadence refusée"));
             }
             for node in heard.own.iter().chain(&heard.others) {
                 node.check(0).map_err(|e| format!("{role} : {e}"))?;

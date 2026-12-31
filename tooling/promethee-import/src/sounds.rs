@@ -424,6 +424,7 @@ impl Dump<'_> {
             own,
             others,
             pause: None,
+            every: None,
         }
     }
 
@@ -464,6 +465,7 @@ fn joined(mut versions: Vec<Heard>, choice: fn(Vec<Node>) -> Play) -> Heard {
         own: side(|heard| &heard.own),
         others: side(|heard| &heard.others),
         pause: None,
+        every: None,
     }
 }
 
@@ -635,6 +637,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
     for (role, clip) in [
         ("reload", "reload"),
         ("step", "run_0"),
+        ("sprint", "sprint_0"),
         ("sneak", "crouch_0"),
         ("jump", "leap"),
         ("land", "land"),
@@ -645,6 +648,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         let mut sides = [Vec::new(), Vec::new()]
             .into_iter()
             .zip([&hero.arms, &hero.body]);
+        let mut every = None;
         let sides: [_; 2] = std::array::from_fn(|_| {
             let (mut cues, roles) = sides.next().expect("deux côtés");
             let animation = of(roles, clip).and_then(|id| dump.json(&format!("{id}.006")));
@@ -654,6 +658,10 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
             if let Some(effect) = effect {
                 let (found, steps) = dump.effect(effect);
                 cues.extend(found);
+                let length = animation.as_ref().and_then(|s| s["duration"].as_f64());
+                if let (Some(length), 2..) = (length, steps.len()) {
+                    every = Some(length as f32 / steps.len() as f32);
+                }
                 if let (Some(set), Some(step)) = (&feet, steps.first()) {
                     let kind = step.checked_sub(FOOT).and_then(|foot| FEET.get(foot));
                     let kind = kind.copied().unwrap_or_default();
@@ -671,6 +679,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
             },
             others: body.others,
             pause: None,
+            every,
         };
         if heard != Heard::default() {
             sounds.entry(role.to_owned()).or_insert(heard);

@@ -683,7 +683,7 @@ const CROUCHED: [&str; 8] = [
 ];
 const SPRINTS: [&str; 8] = ["sprint_0", "sprint_1", "", "", "", "", "", "sprint_7"];
 /// Vitesse du sprint par rapport à la course.
-const SPRINT: f32 = 1.5;
+pub const SPRINT: f32 = 1.5;
 /// Du poignet à la paume, en mètres.
 const PALM: f32 = 0.09;
 
