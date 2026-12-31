@@ -50,12 +50,14 @@ struct Table {
 #[serde(deny_unknown_fields)]
 struct SixVsSix {
     health: Vec<Change>,
+    /// Dégâts d'une balle : `statistic` est alors la fiche de l'arme (`.09E`).
+    damage: Vec<Change>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
-    /// Statistique (`.130`), et ce que la fiche du jeu en dit.
+    /// Statistique (`.130`), et ce que le jeu en dit.
     statistic: String,
     sheet: f32,
     value: f32,
@@ -435,7 +437,7 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
                 let health = dump.value(&loadout["m_6994A2CF"]);
                 file.health = health.or(file.health);
                 if let (Some(sheet), Some(id)) = (health, loadout["m_6994A2CF"].as_str()) {
-                    match six_vs_six(id, sheet) {
+                    match changed(&SixVsSix::builtin().health, id, sheet) {
                         Ok(value) => file.health = Some(value),
                         Err(reason) => file.ignored.push(Ignored {
                             name: "Points de vie à six contre six".to_owned(),
@@ -446,7 +448,22 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
                 continue;
             }
             Some("Weapon") => {
-                file.weapon = file.weapon.or(weapon(&dump, loadout));
+                if file.weapon.is_none()
+                    && let Some(mut entry) = weapon(&dump, loadout)
+                {
+                    let graphs = dump.graphs.get(id).map_or(&[][..], Vec::as_slice);
+                    if let Some(sheet) = damage(graphs) {
+                        let value = changed(&SixVsSix::builtin().damage, id, sheet);
+                        entry.damage = Some(value.unwrap_or_else(|reason| {
+                            file.ignored.push(Ignored {
+                                name: "Dégâts à six contre six".to_owned(),
+                                reason,
+                            });
+                            sheet
+                        }));
+                    }
+                    file.weapon = Some(entry);
+                }
                 continue;
             }
             // Rôles.
@@ -500,11 +517,16 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
     })
 }
 
-/// Points de vie à six contre six, d'après ceux de la fiche.
-fn six_vs_six(statistic: &str, sheet: f32) -> Result<f32, String> {
-    let table: SixVsSix = toml::from_str(include_str!("../data/6v6.toml")).expect("table livrée");
-    let own = statistic.split('.').next();
-    let change = table.health.iter().find(|c| Some(&*c.statistic) == own);
+impl SixVsSix {
+    fn builtin() -> Self {
+        toml::from_str(include_str!("../data/6v6.toml")).expect("table livrée")
+    }
+}
+
+/// Valeur à six contre six, d'après celle du jeu installé.
+fn changed(table: &[Change], id: &str, sheet: f32) -> Result<f32, String> {
+    let own = id.split('.').next();
+    let change = table.iter().find(|c| Some(&*c.statistic) == own);
     match change {
         Some(change) if change.sheet == sheet => Ok(change.value),
         Some(change) => Err(format!(
@@ -513,6 +535,26 @@ fn six_vs_six(statistic: &str, sheet: f32) -> Result<f32, String> {
         )),
         None => Ok(sheet),
     }
+}
+
+/// Dégâts d'une balle, s'ils sont écrits tels quels dans les graphes de l'arme
+/// et partout les mêmes. Une variable (le fusil de Soldat 76) n'est pas devinée.
+fn damage(graphs: &[PathBuf]) -> Option<f32> {
+    let mut found = None;
+    for path in graphs {
+        let graph = std::fs::read_to_string(path).ok()?;
+        for hit in graph.split("\"m_modifyHealth\": {").skip(1) {
+            let (_, amount) = hit.split_once("\"m_amount\": {")?;
+            let amount = amount.split('}').next()?;
+            let value = amount.split_once("\"m_value\":")?.1;
+            let value: f32 = value.split([',', '\n']).next()?.trim().parse().ok()?;
+            if value <= 0.0 || found.is_some_and(|known| known != value) {
+                return None;
+            }
+            found = Some(value);
+        }
+    }
+    found
 }
 
 /// Ce que dit la fiche d'une arme ; rien s'il en manque.
@@ -533,6 +575,7 @@ fn weapon(dump: &Dump, loadout: &Value) -> Option<WeaponEntry> {
             .contains(&magazine)
             .then_some(magazine as u8)?,
         falloff: [near.min(far), near.max(far)],
+        damage: None,
     })
 }
 
@@ -718,6 +761,34 @@ mod tests {
     use serde_json::json;
 
     /// Une seule fiche de déplacement : ses réglages ; aucune, ou deux : rien.
+    #[test]
+    fn bullet_damage_is_read_only_when_the_graph_says_it_plainly() {
+        let path = std::env::temp_dir().join(format!("degats-{}.01B.json", std::process::id()));
+        let graph = |amounts: &[Value]| {
+            let hits = amounts.iter().map(|amount| {
+                json!({ "m_modifyHealth": { "m_knockbackRings": [{ "m_value": 100 }], "m_amount": amount } })
+            });
+            let text = serde_json::to_string_pretty(&json!(hits.collect::<Vec<_>>())).unwrap();
+            std::fs::write(&path, text).unwrap();
+            damage(std::slice::from_ref(&path))
+        };
+        let plain = |value: f32| json!({ "$type": "STUConfigVarFloat", "m_value": value });
+        let variable = json!({ "$type": "STUConfigVarDynamic", "m_identifier": 476 });
+        let found = [
+            graph(&[plain(6.0)]),
+            graph(&[plain(6.0), plain(6.0)]),
+            graph(&[plain(6.0), plain(7.0)]),
+            graph(&[plain(6.0), variable]),
+            graph(&[]),
+        ];
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(found, [Some(6.0), Some(6.0), None, None, None]);
+        let table = SixVsSix::builtin();
+        assert_eq!(changed(&table.damage, "000000000004.09E", 6.0), Ok(5.5));
+        assert!(changed(&table.damage, "000000000004.09E", 7.0).is_err());
+        assert_eq!(changed(&table.damage, "0000000000FF.09E", 7.0), Ok(7.0));
+    }
+
     #[test]
     fn a_hero_has_only_one_movement_sheet() {
         let folder = std::env::temp_dir().join(format!("fiche-{}", std::process::id()));

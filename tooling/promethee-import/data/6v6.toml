@@ -18,3 +18,9 @@ value = 200.0
 statistic = "000000000001"
 sheet = 175.0
 value = 150.0
+
+[[damage]]
+# Pulseurs de Tracer, par balle : 5,75 le 8 décembre, 5,5 depuis le 18.
+statistic = "000000000004"
+sheet = 6.0
+value = 5.5

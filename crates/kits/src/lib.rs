@@ -60,6 +60,9 @@ pub struct WeaponEntry {
     pub magazine: u8,
     /// Les dégâts baissent entre ces deux distances, en mètres.
     pub falloff: [f32; 2],
+    /// Dégâts d'une balle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +223,11 @@ impl AbilityFile {
             kit.weapon.reload = entry.reload;
             kit.weapon.magazine = entry.magazine;
             kit.weapon.falloff = entry.falloff;
+            if let Some(damage) = entry.damage {
+                within("arme", "dégâts", damage, 0.1, 1000.0)?;
+                // Deux pistolets tirent ensemble : un seul coup pour nous.
+                kit.weapon.damage = damage * f32::from(kit.weapon.rounds);
+            }
         }
         if let Some(entry) = &self.ultimate {
             kit.ultimate = Some(entry.apply(base)?);
@@ -434,7 +442,7 @@ mod tests {
               "effect": { "type": "rewind", "window": 2.0, "duration": 0.5 } }
         ],
         "health": 120.0,
-        "weapon": { "reload": 2.0, "magazine": 12, "falloff": [5.0, 9.0] },
+        "weapon": { "reload": 2.0, "magazine": 12, "falloff": [5.0, 9.0], "damage": 4.0 },
         "ultimate": { "name": "Paquet", "cost": 900.0,
             "effect": { "type": "bomb", "speed": 12.0, "radii": [1.5, 5.0], "fuse": 2.0,
                         "stick": 3.0, "blast": 200.0 } },
@@ -472,7 +480,8 @@ mod tests {
         );
         let base = heroes::kit("tracer");
         let kit = file.apply(base).unwrap();
-        assert_eq!(kit.weapon.damage, base.weapon.damage);
+        // Deux pistolets.
+        assert_eq!(kit.weapon.damage, 8.0);
         let [Some(dash), Some(rewind)] = &kit.abilities else {
             panic!("{:?}", kit.abilities);
         };
