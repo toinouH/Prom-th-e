@@ -14,6 +14,12 @@ dotnet build tooling/stu-dump -c Release -p:DataToolDir=<dossier de DataTool.dll
 dotnet target/stu-dump/stu-dump.dll <dossier de DataTool.dll> "C:\Program Files (x86)\Overwatch" Tracer <sortie> [apparence]
 ```
 
+À la place du héros :
+
+- `0x…` : un héros par son identifiant (plusieurs robots ont le même nom) ;
+- `carte:<nom ou numéro>` : les entités posées sur une carte, avec leur place et leurs réglages, un fichier par variante ;
+- `famille:<numéro>` : toutes les fiches d'une famille (`0C5` : les modes de jeu), et dans `index.tsv` celles qui ne s'ouvrent pas.
+
 Une apparence remplace des effets, des sons et des modèles : son nom, dans la langue du jeu, ou `0x0B28000000000050` pour le mode « Overwatch Classic ».
 
 Essayé avec DataTool 2.26.0.0-1155 et le jeu 2.26.0.1.

@@ -542,7 +542,7 @@ mod tests {
                 BoneTracks {
                     name,
                     positions: vec![(0, Vec3::X), (15, Vec3::Y)],
-                    rotations: vec![(0, glam::Quat::IDENTITY)],
+                    rotations: vec![(0, Quat::IDENTITY)],
                     ..BoneTracks::default()
                 },
                 BoneTracks {
@@ -940,7 +940,7 @@ pub fn map_to_glb(map: &crate::owmap::Map, assets: &MapAssets) -> (Vec<u8>, MapR
         let normalized = if brightest > 0.0 {
             light.color / brightest
         } else {
-            glam::Vec3::ZERO
+            Vec3::ZERO
         };
         let kind = match light.kind {
             LightKind::Point => 0,
@@ -1400,7 +1400,7 @@ pub fn map_collision_without(
             .iter()
             .map(|v| {
                 let p = transform
-                    .transform_point3(glam::Vec3::from(v.position))
+                    .transform_point3(Vec3::from(v.position))
                     .to_array();
                 *index_of.entry(p.map(f32::to_bits)).or_insert_with(|| {
                     vertices.push(p);

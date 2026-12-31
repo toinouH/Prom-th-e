@@ -22,7 +22,7 @@ use super::handshake::{self, Channel};
 
 /// Écriture sur une socket non bloquante : attend que le tampon d'envoi se
 /// libère au lieu d'échouer, pour ne jamais couper une trame chiffrée en deux.
-struct Patient<'a>(&'a TcpStream);
+pub struct Patient<'a>(pub &'a TcpStream);
 
 impl Write for Patient<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {

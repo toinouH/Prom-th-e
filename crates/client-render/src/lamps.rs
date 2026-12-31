@@ -258,16 +258,16 @@ impl LampMaps {
 /// Texel d'une carte, ou celui qui le prolonge au-delà d'un bord : le dépliage
 /// s'y recolle, en miroir autour du milieu du bord. Pour un cône, la bordure est
 /// hors de la lumière.
-fn wrapped(mut x: i32, mut y: i32) -> (usize, usize) {
+fn wrapped(x: i32, y: i32) -> (usize, usize) {
     let last = SIDE as i32 - 1;
-    if !(0..=last).contains(&x) {
-        x = if x < 0 { -1 - x } else { 2 * last + 1 - x };
-        y = last - y;
-    }
-    if !(0..=last).contains(&y) {
-        y = if y < 0 { -1 - y } else { 2 * last + 1 - y };
-        x = last - x;
-    }
+    // Chaque coordonnée qui déborde se replie, et retourne l'autre.
+    let fold = |over: i32, other: i32| match over {
+        _ if (0..=last).contains(&over) => (over, other),
+        _ if over < 0 => (-1 - over, last - other),
+        _ => (2 * last + 1 - over, last - other),
+    };
+    let (x, y) = fold(x, y);
+    let (y, x) = fold(y, x);
     (x as usize, y as usize)
 }
 

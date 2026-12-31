@@ -13,6 +13,7 @@
 //! shader du matériau : voir [`ColorRoles`] et `data/base-color-roles.toml`.
 
 use crate::reader::{ReadResult, Reader};
+use client_assets::shader_index;
 
 /// Rôle de la texture de couleur de base (albédo) des shaders principaux.
 pub const ROLE_BASE_COLOR: u32 = 0xAD10_F602;
@@ -146,19 +147,11 @@ struct ShaderEntry {
     source: Option<String>,
 }
 
-/// `0x…` ou décimal.
-fn number(text: &str) -> Option<u32> {
-    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => text.parse().ok(),
-    }
-}
-
 impl ColorRoles {
     /// Lit une table au format de `data/base-color-roles.toml`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: RolesFile = toml::from_str(text).map_err(|e| e.to_string())?;
-        let default = number(&file.default.role)
+        let default = shader_index(&file.default.role)
             .ok_or(format!("rôle « {} » illisible", file.default.role))?;
         let mut by_shader = std::collections::BTreeMap::new();
         let mut masks = std::collections::BTreeMap::new();
@@ -169,9 +162,10 @@ impl ColorRoles {
         let mut translucent = std::collections::BTreeMap::new();
         let mut additive = std::collections::BTreeSet::new();
         for entry in file.shader {
-            let shader =
-                number(&entry.shader).ok_or(format!("shader « {} » illisible", entry.shader))?;
-            let role = number(&entry.role).ok_or(format!("rôle « {} » illisible", entry.role))?;
+            let shader = shader_index(&entry.shader)
+                .ok_or(format!("shader « {} » illisible", entry.shader))?;
+            let role =
+                shader_index(&entry.role).ok_or(format!("rôle « {} » illisible", entry.role))?;
             if by_shader.insert(shader, role).is_some() {
                 return Err(format!("shader 0x{shader:X} présent deux fois"));
             }
@@ -190,7 +184,7 @@ impl ColorRoles {
             }
             match entry.mask {
                 Some(mask) => {
-                    let mask = number(&mask).ok_or(format!("masque « {mask} » illisible"))?;
+                    let mask = shader_index(&mask).ok_or(format!("masque « {mask} » illisible"))?;
                     masks.insert(shader, (mask, formats));
                 }
                 None if !formats.is_empty() => {
@@ -202,7 +196,7 @@ impl ColorRoles {
                 let list = entry
                     .fallback
                     .iter()
-                    .map(|r| number(r).ok_or(format!("rôle de repli « {r} » illisible")))
+                    .map(|r| shader_index(r).ok_or(format!("rôle de repli « {r} » illisible")))
                     .collect::<Result<Vec<_>, _>>()?;
                 fallbacks.insert(shader, list);
             }
@@ -224,7 +218,7 @@ impl ColorRoles {
                 translucent.insert(shader, opacity);
             }
             if let Some(layer) = entry.layer {
-                let layer = number(&layer).ok_or(format!("couche « {layer} » illisible"))?;
+                let layer = shader_index(&layer).ok_or(format!("couche « {layer} » illisible"))?;
                 layers.insert(shader, layer);
             }
         }
@@ -235,14 +229,14 @@ impl ColorRoles {
             let index = u64::from_str_radix(entry.material.trim().trim_start_matches("0x"), 16)
                 .map_err(|_| format!("matériau « {} » illisible", entry.material))?;
             if let Some(role) = &entry.tint_ramp {
-                let role = number(role).ok_or(format!("rôle « {role} » illisible"))?;
+                let role = shader_index(role).ok_or(format!("rôle « {role} » illisible"))?;
                 if !(0.0..=1.0).contains(&entry.tint_at) {
                     return Err(format!("matériau {} : tint_at hors de 0–1", entry.material));
                 }
                 material_tint.insert(index, (role, entry.tint_at));
             }
             if let Some(role) = &entry.color {
-                let role = number(role).ok_or(format!("rôle « {role} » illisible"))?;
+                let role = shader_index(role).ok_or(format!("rôle « {role} » illisible"))?;
                 material_color.insert(index, role);
             }
             let blend = match (entry.translucent, entry.additive) {

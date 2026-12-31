@@ -12,7 +12,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use client_net::game::{Appearance, EntityId, EntityState, PlayerState};
-use client_net::orpheus::channel::{self, EncodedMessage, MAX_PER_KIND};
+use client_net::orpheus::channel::{self, EncodedMessage};
+use client_net::orpheus::game::due;
 use client_net::orpheus::world::{self, SyntheticEntity, SyntheticLocal};
 use client_net::udp::receive_within;
 use orpheus_wire::bits::{BitReader, BitWriter};
@@ -30,7 +31,6 @@ const PONG: u32 = 20306;
 const MAP_LOADED: u32 = 21602;
 const PING: u32 = 21610;
 const SILENCE: Duration = Duration::from_secs(10);
-const RESEND: Duration = Duration::from_millis(250);
 /// Frames envoyées au plus d'un coup pour rattraper un retard.
 const MAX_BURST: u32 = 8;
 
@@ -101,14 +101,7 @@ impl Peer {
     /// Frame de monde : numéro, messages fiables dus, monde synthétique.
     fn frame(&mut self, shared: &Shared, players: &[SyntheticEntity]) -> Option<Vec<u8>> {
         let now = Instant::now();
-        let due: Vec<usize> = self
-            .outbox
-            .iter()
-            .enumerate()
-            .filter(|(_, out)| out.sent_at.is_none_or(|at| now - at >= RESEND))
-            .map(|(index, _)| index)
-            .take(MAX_PER_KIND)
-            .collect();
+        let due = due(self.outbox.iter().map(|out| out.sent_at), now);
         let reliable: Vec<(u32, EncodedMessage)> = due
             .iter()
             .map(|&i| (self.outbox[i].sequence, self.outbox[i].message.clone()))

@@ -5,7 +5,7 @@
 //! maillage, une matrice et éventuellement les matériaux de ses parties) et
 //! le point de vue ([`ModelCamera`]). La passe téléverse chaque maillage une
 //! fois (gardé tant qu'une instance l'utilise), range les textures de
-//! couleur dans des tableaux (voir [`crate::textures`]), regroupe les
+//! couleur dans des tableaux (voir [`textures`]), regroupe les
 //! instances par (tableau, maillage, partie), calcule la projection selon la
 //! taille de chaque vue et dessine avec un tampon de profondeur à elle. Comme le triangle, elle s'insère dans
 //! `Core2d` après la passe principale, sans aucun pipeline de matériaux Bevy.
@@ -1554,7 +1554,7 @@ fn bounding_sphere(instance: &ModelInstance) -> (Vec3, f32) {
 /// Cône de vision : plans des côtés de la vue (normales vers l'intérieur)
 /// et plan proche, pour écarter ce que la caméra ne voit pas.
 pub(crate) struct Frustum {
-    planes: [glam::Vec4; 5],
+    planes: [Vec4; 5],
 }
 
 impl Frustum {
@@ -1563,7 +1563,7 @@ impl Frustum {
     /// distance est bornée ailleurs).
     pub(crate) fn new(view_projection: Mat4, eye: Vec3, forward: Vec3) -> Self {
         let row = |i: usize| view_projection.row(i);
-        let normalize = |plane: glam::Vec4| plane / plane.truncate().length().max(1e-6);
+        let normalize = |plane: Vec4| plane / plane.truncate().length().max(1e-6);
         let forward = forward.normalize_or(Vec3::NEG_Z);
         Self {
             planes: [

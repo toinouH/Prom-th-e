@@ -611,11 +611,9 @@ mod tests {
 
     #[test]
     fn layer_pairs_share_a_category() {
-        let small =
-            TextureData::from_dds(&testing::solid_dds(Format::Rgba8Srgb, 4, [10, 20, 30])).unwrap();
+        let small = TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 4, [10, 20, 30])).unwrap();
         let big =
-            TextureData::from_dds(&testing::solid_dds(Format::Rgba8Srgb, 16, [200, 200, 200]))
-                .unwrap();
+            TextureData::from_dds(&solid_dds(Format::Rgba8Srgb, 16, [200, 200, 200])).unwrap();
         let (a, b) = TextureData::layer_pair(&big, &small);
         assert_eq!(
             (a.format, a.width, a.height, a.mips),

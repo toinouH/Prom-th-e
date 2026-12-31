@@ -38,6 +38,7 @@ use bevy::render::RenderPlugin;
 use bevy::render::settings::{Backends, WgpuSettings};
 use client_assets::library::{self, Category, Library};
 use client_assets::model;
+use client_assets::shader_index;
 use client_render::{PrometheeRenderPlugin, backend, recovery};
 
 use config::Config;
@@ -176,6 +177,9 @@ fn main() {
     };
 
     let mut app = App::new();
+    // Une panne d'un système (sortie audio absente, par exemple) s'écrit dans le
+    // journal et n'arrête pas le jeu.
+    app.set_error_handler(bevy::ecs::error::error);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -398,14 +402,6 @@ fn session_config(
     ))
 }
 
-/// Index de shader écrit en hexadécimal (0x..) ou en décimal.
-fn parse_shader(item: &str) -> Option<u32> {
-    match item.strip_prefix("0x").or_else(|| item.strip_prefix("0X")) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => item.parse().ok(),
-    }
-}
-
 /// Lit `--map-hide` (« untextured » et des shaders) et `--map-overlay`
 /// (des shaders, ou « none »).
 fn map_filter(
@@ -428,7 +424,7 @@ fn map_filter(
         ..Default::default()
     };
     for item in items(hide) {
-        match (item.as_str(), parse_shader(&item)) {
+        match (item.as_str(), shader_index(&item)) {
             ("untextured", _) => filter.untextured = true,
             ("decal-sheets", _) => filter.decal_sheets = true,
             ("volumes", _) => filter.volumes = true,
@@ -442,7 +438,7 @@ fn map_filter(
         Some(spec) => {
             let mut overlays = Vec::new();
             for item in items(Some(spec)) {
-                match parse_shader(&item) {
+                match shader_index(&item) {
                     Some(shader) => overlays.push(shader),
                     None if item == "none" => {}
                     None => notes.push(format!("--map-overlay : « {item} » ignoré")),

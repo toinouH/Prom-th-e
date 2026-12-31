@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use client_net::orpheus::lobby::Patient;
 use hmac::{Hmac, KeyInit, Mac};
 use orpheus_wire::jam_cipher::Jam;
 use orpheus_wire::jam_codec::{Fields, Value};
@@ -15,28 +16,6 @@ use orpheus_wire::jam_framing::{self, FrameReader};
 use sha2::Sha256;
 
 use crate::{Seat, Shared, Step};
-
-/// Écriture sur une socket non bloquante : attend que le tampon d'envoi se
-/// libère au lieu d'échouer, pour ne jamais couper une trame chiffrée en deux.
-struct Patient<'a>(&'a TcpStream);
-
-impl Write for Patient<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        loop {
-            match (&mut &*self.0).write(data) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                other => return other,
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 const HELLO_CLIENT: &[u8; 17] = b"HELLO PRO CLIENT\0";
 const HELLO_SERVER: &[u8; 17] = b"HELLO PRO SERVER\0";

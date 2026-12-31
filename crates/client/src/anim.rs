@@ -1076,7 +1076,7 @@ mod tests {
             tracks[0].places = vec![(0.0, Vec3::Y * height), (end, Vec3::Y * height)];
             tracks
         };
-        let mut clips: std::collections::BTreeMap<_, _> = RUNS
+        let mut clips: BTreeMap<_, _> = RUNS
             .iter()
             .enumerate()
             .map(|(direction, name)| ((*name).to_owned(), clip(2.0 + direction as f32, 0.6)))

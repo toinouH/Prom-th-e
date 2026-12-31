@@ -13,7 +13,7 @@
 //! une même géométrie peut y être habillée différemment d'une instance à
 //! l'autre, et les textures de couleur (DDS) sont lues avec elle.
 //!
-//! Un héros humanoïde garde un squelette simplifié ([`crate::rig`]), qui sert
+//! Un héros humanoïde garde un squelette simplifié ([`rig`]), qui sert
 //! à l'animer ; si le paquet a les animations attendues (`idle`, `run_0` à
 //! `run_7`), il garde son squelette complet ([`crate::skeleton`]).
 
@@ -332,7 +332,7 @@ pub struct SceneLight {
     /// Position dans le repère de la scène.
     pub position: Vec3,
     /// Orientation dans le repère de la scène.
-    pub rotation: glam::Quat,
+    pub rotation: Quat,
     /// Couleur × intensité, en valeurs du jeu (`extras.owColor` ×
     /// `extras.owIntensity`) si l'importeur les a notées, sinon couleur ×
     /// intensité glTF. L'échelle est inconnue : le rendu la règle.
@@ -527,12 +527,7 @@ pub fn load_glb_scene_with(bytes: &[u8], uv_set: u32) -> Result<SceneModel, Mode
         if let Some(index) = texture_of.get(&image.index()) {
             return *index;
         }
-        let data = match image.source() {
-            gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
-                view_bytes(&view, blob).and_then(|b| TextureData::from_dds(b).ok())
-            }
-            _ => None,
-        };
+        let data = embedded(&image, blob);
         let index = match data {
             Some(data) => {
                 scene.textures.push(data);
@@ -762,13 +757,18 @@ fn base_color_texture(
         .source();
     cache
         .entry(image.index())
-        .or_insert_with(|| match image.source() {
-            gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
-                view_bytes(&view, blob).and_then(|b| TextureData::from_dds(b).ok())
-            }
-            _ => None,
-        })
+        .or_insert_with(|| embedded(&image, blob))
         .clone()
+}
+
+/// Texture DDS embarquée ; `None` : un autre format, ou illisible.
+fn embedded(image: &gltf::Image<'_>, blob: Option<&[u8]>) -> Option<TextureData> {
+    match image.source() {
+        gltf::image::Source::View { view, mime_type } if mime_type == DDS_MIME => {
+            TextureData::from_dds(view_bytes(&view, blob)?).ok()
+        }
+        _ => None,
+    }
 }
 
 /// Octets d'une vue du tampon binaire.

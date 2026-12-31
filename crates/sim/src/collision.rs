@@ -605,7 +605,7 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn scale(a: [f32; 3], s: f32) -> [f32; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -658,8 +658,9 @@ fn vertical_hit(a: [f32; 3], b: [f32; 3], c: [f32; 3], x: f32, z: f32) -> Option
     if d.abs() < 1e-12 {
         return None;
     }
-    let l1 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
-    let l2 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
+    let weight =
+        |p: [f32; 3], q: [f32; 3]| ((p[2] - q[2]) * (x - c[0]) + (q[0] - p[0]) * (z - c[2])) / d;
+    let (l1, l2) = (weight(b, c), weight(c, a));
     let l3 = 1.0 - l1 - l2;
     (l1 >= 0.0 && l2 >= 0.0 && l3 >= 0.0).then(|| l1 * a[1] + l2 * b[1] + l3 * c[1])
 }

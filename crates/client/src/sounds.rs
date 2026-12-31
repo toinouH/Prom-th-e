@@ -65,7 +65,7 @@ fn listen(camera: Res<ModelCamera>, game: Res<Game>, mut ears: ResMut<Ears>) {
     ears.position = camera.eye;
     ears.forward = camera.target - camera.eye;
     let world = game.local.world.as_ref();
-    if world.map(std::sync::Arc::as_ptr) != ears.world.as_ref().map(std::sync::Arc::as_ptr) {
+    if world.map(Arc::as_ptr) != ears.world.as_ref().map(Arc::as_ptr) {
         ears.world = world.cloned();
     }
 }

@@ -2,7 +2,7 @@
 //! État du jeu côté client, sans fenêtre ni rendu.
 //!
 //! Le réseau (`client-net`) produit des événements neutres ; ce module en
-//! tire le monde vu par le joueur ([`world::GameWorld`]) : entités
+//! tire le monde vu par le joueur ([`GameWorld`]) : entités
 //! répliquées et leur interpolation ([`remote`]), horloge du serveur
 //! ([`clock`]), joueur local prédit et corrigé ([`local`]). La coquille
 //! Bevy (`crates/client`) le nourrit et en lit l'état ; le rendu

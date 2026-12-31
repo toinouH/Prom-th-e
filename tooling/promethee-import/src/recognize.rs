@@ -990,7 +990,7 @@ mod tests {
         let away = |side: usize| {
             move |frame: u32| hands[side] + Vec3::Y * 0.2 * (frame as f32 * 0.1).sin()
         };
-        let spin = |frame: u32| Quat::from_rotation_x(frame as f32 / 31.0 * std::f32::consts::TAU);
+        let spin = |frame: u32| Quat::from_rotation_x(frame as f32 / 31.0 * TAU);
         let move_hands = |frames, at: fn(u32) -> Vec3, pad: usize| {
             let mut tracks = vec![places("d", frames, at), places("g", frames, at)];
             tracks.extend((0..pad).map(|_| BoneTracks::default()));

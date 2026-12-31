@@ -23,6 +23,14 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+/// Index de shader du jeu, écrit en hexadécimal (`0x…`) ou en décimal.
+pub fn shader_index(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+    digits
+        .map_or_else(|| text.parse(), |hex| u32::from_str_radix(hex, 16))
+        .ok()
+}
+
 /// Version du format de manifeste que ce client sait lire.
 pub const FORMAT_VERSION: u32 = 1;
 

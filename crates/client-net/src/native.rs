@@ -404,7 +404,7 @@ mod tests {
     fn snapshots_become_spawns_moves_and_despawns() {
         let mut decoder = SnapshotDecoder::new(1000);
         let local = (
-            promethee_sim::PlayerState::default(),
+            PlayerState::default(),
             WeaponState::default(),
             AbilityState::default(),
         );

@@ -291,7 +291,7 @@ fn a_tracer_dashes_and_rewinds_with_the_values_of_her_package() {
         };
         handle.commands.send(command).unwrap();
         // Au rythme du jeu : le serveur ne garde qu'une seconde de commandes.
-        std::thread::sleep(std::time::Duration::from_millis(4));
+        std::thread::sleep(Duration::from_millis(4));
         let gear = (&mut weapon, &mut abilities);
         (state, _) = step_hero(&state, gear, &kit, &command, 0.016, None);
         if sequence == 20 {

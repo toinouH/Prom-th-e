@@ -23,6 +23,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use client_assets::texture::{Format, TextureData};
 use promethee_import::animations::{LEFT_POINT, Table, WEAPON_POINT};
 use promethee_import::moves::Moves;
 use promethee_import::recognize::{self, Roles, Subject};
@@ -277,7 +278,7 @@ fn import_map(input: &std::path::Path) -> Result<(Vec<u8>, Vec<u8>), String> {
         let relative = format!("Textures/{:012X}.dds", guid & 0xFFFF_FFFF_FFFF);
         let checked = std::fs::read(base.join(&relative))
             .ok()
-            .filter(|bytes| client_assets::texture::TextureData::from_dds(bytes).is_ok());
+            .filter(|bytes| TextureData::from_dds(bytes).is_ok());
         match checked {
             Some(bytes) => {
                 assets.textures.insert(relative.clone(), bytes);
@@ -394,11 +395,11 @@ fn read_as(
     base: &std::path::Path,
     material: &str,
     relative: Option<&str>,
-    format: client_assets::texture::Format,
+    format: Format,
 ) -> Option<(String, Vec<u8>)> {
     let path = locate(base, material, relative?)?;
     let bytes = std::fs::read(base.join(&path)).ok()?;
-    client_assets::texture::TextureData::from_dds(&bytes)
+    TextureData::from_dds(&bytes)
         .is_ok_and(|texture| texture.format == format)
         .then_some((path, bytes))
 }
@@ -457,7 +458,7 @@ impl MaterialsRead {
 /// Format et taille d'une texture DDS, pour le rapport.
 fn describe_texture(path: &std::path::Path) -> String {
     match std::fs::read(path) {
-        Ok(bytes) => match client_assets::texture::TextureData::from_dds(&bytes) {
+        Ok(bytes) => match TextureData::from_dds(&bytes) {
             Ok(t) => format!("{:?} {}×{}", t.format, t.width, t.height),
             Err(e) => format!("({e})"),
         },
@@ -555,8 +556,7 @@ fn read_materials<'a>(
                     .find(|texture| {
                         !srgb_only
                             || std::fs::read(base.join(texture)).ok().is_some_and(|bytes| {
-                                client_assets::texture::TextureData::from_dds(&bytes)
-                                    .is_ok_and(|t| t.format.is_srgb())
+                                TextureData::from_dds(&bytes).is_ok_and(|t| t.format.is_srgb())
                             })
                     })
                 else {
@@ -578,14 +578,7 @@ fn read_materials<'a>(
                 }
                 if !assets.textures.contains_key(&texture) {
                     let path = base.join(&texture);
-                    let checked =
-                        std::fs::read(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|bytes| {
-                                client_assets::texture::TextureData::from_dds(&bytes)
-                                    .map(|_| bytes)
-                                    .map_err(|e| e.to_string())
-                            });
+                    let checked = readable(&path);
                     match checked {
                         Ok(bytes) => {
                             assets.textures.insert(texture.clone(), bytes);
@@ -608,8 +601,8 @@ fn read_materials<'a>(
                         std::fs::read(&path)
                             .map_err(|e| e.to_string())
                             .and_then(|bytes| {
-                                let texture = client_assets::texture::TextureData::from_dds(&bytes)
-                                    .map_err(|e| e.to_string())?;
+                                let texture =
+                                    TextureData::from_dds(&bytes).map_err(|e| e.to_string())?;
                                 let found = format!("{:?}", texture.format);
                                 if formats.is_empty() {
                                     return Ok((bytes, 0));
@@ -641,14 +634,7 @@ fn read_materials<'a>(
                     && let Some(layer) = locate(base, &material_path, relative)
                 {
                     let path = base.join(&layer);
-                    let loaded =
-                        std::fs::read(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|bytes| {
-                                client_assets::texture::TextureData::from_dds(&bytes)
-                                    .map(|_| bytes)
-                                    .map_err(|e| e.to_string())
-                            });
+                    let loaded = readable(&path);
                     match loaded {
                         Ok(bytes) => {
                             assets.textures.insert(layer.clone(), bytes);
@@ -666,8 +652,7 @@ fn read_materials<'a>(
                     && let Some(occlusion) = locate(base, &material_path, relative)
                 {
                     let loaded = std::fs::read(base.join(&occlusion)).ok().filter(|bytes| {
-                        client_assets::texture::TextureData::from_dds(bytes)
-                            .is_ok_and(|t| t.format == client_assets::texture::Format::Bc4)
+                        TextureData::from_dds(bytes).is_ok_and(|t| t.format == Format::Bc4)
                     });
                     if let Some(bytes) = loaded {
                         assets.textures.insert(occlusion.clone(), bytes);
@@ -678,7 +663,6 @@ fn read_materials<'a>(
                 }
                 // Normales (BC5) et surface (BC1 linéaire) : les autres
                 // formats de ces rôles sont des remplissages.
-                use client_assets::texture::Format;
                 if let Some((path, bytes)) =
                     read_as(base, &material_path, material.normals(), Format::Bc5)
                 {
@@ -989,6 +973,13 @@ fn write_output(
         }
     }
     Ok(())
+}
+
+/// Octets d'une texture que le client saura lire.
+fn readable(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    TextureData::from_dds(&bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 /// Écrit les robots et le départ d'une carte déjà installée dans `folder`.

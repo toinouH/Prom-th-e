@@ -611,7 +611,7 @@ fn bevy_pass_keeps_near_surfaces_in_front() {
                 mesh: quad.clone(),
                 transform: Mat4::from_scale_rotation_translation(
                     Vec3::splat(8.0),
-                    glam::Quat::IDENTITY,
+                    Quat::IDENTITY,
                     Vec3::new(0.0, 0.0, -4.0),
                 ),
                 materials: material([0, 0, 255]),
@@ -658,7 +658,7 @@ fn bevy_pass_reads_a_single_layer_across_a_large_surface() {
     // Un carré de 1 m couché et étiré en sol de 200 m sur 200 m.
     let transform = Mat4::from_scale_rotation_translation(
         Vec3::new(200.0, 200.0, 1.0),
-        glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
         Vec3::ZERO,
     );
     let instance = |base_color: &Arc<TextureData>, transform, hidden| ModelInstance {

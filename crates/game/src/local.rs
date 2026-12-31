@@ -17,6 +17,7 @@ use std::sync::Arc;
 use client_net::game::{AbilityState, Command, EntityId, PlayerState};
 use glam::Vec3;
 use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Abilities, ULTIMATE, step_hero};
+use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
 use promethee_sim::heroes::{Kit, TRAINING};
 use promethee_sim::mover::Mover;
@@ -109,7 +110,7 @@ pub struct LocalPlayer {
     /// Corrections faites (journal et tests).
     pub corrections: u32,
     /// Géométrie de collision, s'il y en a une.
-    pub world: Option<Arc<promethee_sim::collision::CollisionMesh>>,
+    pub world: Option<Arc<CollisionMesh>>,
     /// Vol libre (double Espace, hors ligne).
     pub flying: bool,
     /// Face à un serveur : pas de vol (le serveur ne le connaît pas).
@@ -369,8 +370,8 @@ mod tests {
     }
 
     /// Sol plat de 40 × 40 m à y = 0.
-    fn floor() -> std::sync::Arc<promethee_sim::collision::CollisionMesh> {
-        std::sync::Arc::new(promethee_sim::collision::CollisionMesh::new(
+    fn floor() -> Arc<CollisionMesh> {
+        Arc::new(CollisionMesh::new(
             vec![
                 [-20.0, 0.0, -20.0],
                 [20.0, 0.0, -20.0],

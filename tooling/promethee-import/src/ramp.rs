@@ -17,7 +17,7 @@ pub fn texel(dds: &[u8], at: f32) -> Option<[f32; 4]> {
     if width == 0 {
         return None;
     }
-    let texel = ((at.clamp(0.0, 1.0) * (width - 1) as f32).round()) as usize;
+    let texel = (at.clamp(0.0, 1.0) * (width - 1) as f32).round() as usize;
     let start = 148 + texel * 8;
     let half = |i: usize| -> Option<f32> {
         let bits = u16::from_le_bytes(dds.get(start + i * 2..start + i * 2 + 2)?.try_into().ok()?);

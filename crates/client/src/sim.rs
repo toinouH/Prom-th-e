@@ -261,13 +261,13 @@ pub fn is_decal_sheet(mesh: &ModelMesh, cutout: impl Fn(usize) -> bool) -> bool 
 pub const DEFAULT_OVERLAYS: [u32; 0] = [];
 
 impl MapScene {
-    pub fn new(scene: client_assets::model::SceneModel, offset: f32, filter: &MapFilter) -> Self {
+    pub fn new(scene: model::SceneModel, offset: f32, filter: &MapFilter) -> Self {
         let meshes: Vec<Arc<ModelMesh>> = scene.meshes.into_iter().map(Arc::new).collect();
-        let textures: Vec<Arc<client_assets::texture::TextureData>> =
+        let textures: Vec<Arc<TextureData>> =
             scene.textures.iter().cloned().map(Arc::new).collect();
         // Couleur de chaque matériau ; découpée par son masque d'opacité
         // s'il en a un (décalques), une seule fois par matériau.
-        let colors: Vec<Option<(Arc<client_assets::texture::TextureData>, bool)>> = scene
+        let colors: Vec<Option<(Arc<TextureData>, bool)>> = scene
             .materials
             .iter()
             .map(|material| {
@@ -328,15 +328,13 @@ impl MapScene {
             };
         // Matériaux à deux couches : les deux couleurs rendues compatibles
         // (même tableau de textures), une fois par matériau.
-        let layered: Vec<Option<[Arc<client_assets::texture::TextureData>; 2]>> = scene
+        let layered: Vec<Option<[Arc<TextureData>; 2]>> = scene
             .materials
             .iter()
             .map(|material| {
                 let (base, layer) = (material.base_color?, material.layer?);
-                let (first, second) = client_assets::texture::TextureData::layer_pair(
-                    &scene.textures[base],
-                    &scene.textures[layer],
-                );
+                let (first, second) =
+                    TextureData::layer_pair(&scene.textures[base], &scene.textures[layer]);
                 Some([Arc::new(first), Arc::new(second)])
             })
             .collect();
@@ -962,7 +960,7 @@ fn build_scene(
 
 /// Sol en damier de `tiles` × `tiles` cases de `size` m, centré sur l'origine.
 pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
-    use client_assets::model::Vertex;
+    use model::Vertex;
     let mut mesh = ModelMesh::default();
     let half = tiles as f32 * size / 2.0;
     for row in 0..tiles {
@@ -993,7 +991,7 @@ pub fn ground_grid(tiles: u32, size: f32) -> ModelMesh {
         }
     }
     mesh.bounds = [[-half, 0.0, -half], [half, 0.0, half]];
-    mesh.parts = vec![client_assets::model::MeshPart {
+    mesh.parts = vec![model::MeshPart {
         first_index: 0,
         index_count: mesh.indices.len() as u32,
     }];
@@ -1108,7 +1106,7 @@ mod ground_tests {
 #[cfg(test)]
 mod pick_tests {
     use super::*;
-    use client_assets::model::{Look, MeshPart, SceneMaterial, SceneModel, Vertex};
+    use model::{Look, MeshPart, SceneMaterial, SceneModel, Vertex};
 
     /// Carrés de demi-côté `half`, centrés en `x`, un par partie.
     fn quads(spec: &[(f32, f32)]) -> ModelMesh {

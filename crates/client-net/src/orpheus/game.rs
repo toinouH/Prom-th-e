@@ -45,6 +45,16 @@ const RECEIVE_WAIT: Duration = Duration::from_millis(20);
 pub const KEEPALIVE: Duration = Duration::from_secs(1);
 /// Délai avant de renvoyer un message fiable non acquitté.
 pub const RESEND: Duration = Duration::from_millis(250);
+
+/// Messages à envoyer ou à renvoyer, d'après l'heure de leur dernier envoi :
+/// leurs places dans la file, pas plus que n'en tient une frame.
+pub fn due(sent: impl Iterator<Item = Option<Instant>>, now: Instant) -> Vec<usize> {
+    sent.enumerate()
+        .filter(|(_, sent)| sent.is_none_or(|at| now - at >= RESEND))
+        .map(|(index, _)| index)
+        .take(MAX_PER_KIND)
+        .collect()
+}
 /// Intervalle des pings.
 pub const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// Durée maximale de lecture par appel à [`GameLink::poll`].
@@ -200,19 +210,17 @@ impl GameLink {
     fn receive(&mut self) -> Result<Option<Packet>, GameError> {
         let mut buffer = [0; MAX_DATAGRAM];
         loop {
-            match receive_within(&self.socket, &mut buffer, RECEIVE_WAIT)? {
-                Some((count, _)) => {
-                    // Paquet non authentifié, d'une autre connexion ou rejoué : ignoré.
-                    let Some(packet) = self.cipher.open(&buffer[..count]) else {
-                        continue;
-                    };
-                    if packet.conn != self.connection || !self.window.accept(packet.seq) {
-                        continue;
-                    }
-                    self.acknowledged(packet.ack, packet.ack_bits);
-                    return Ok(Some(packet));
-                }
-                None => return Ok(None),
+            let received = receive_within(&self.socket, &mut buffer, RECEIVE_WAIT)?;
+            let Some((count, _)) = received else {
+                return Ok(None);
+            };
+            // Paquet non authentifié, d'une autre connexion ou rejoué : ignoré.
+            let Some(packet) = self.cipher.open(&buffer[..count]) else {
+                continue;
+            };
+            if packet.conn == self.connection && self.window.accept(packet.seq) {
+                self.acknowledged(packet.ack, packet.ack_bits);
+                return Ok(Some(packet));
             }
         }
     }
@@ -308,14 +316,7 @@ impl GameLink {
     /// un simple ACK si `acknowledge` et rien d'autre à dire.
     fn flush(&mut self, acknowledge: bool, tail: Option<&[u8]>) -> Result<(), GameError> {
         let now = Instant::now();
-        let due: Vec<usize> = self
-            .outbox
-            .iter()
-            .enumerate()
-            .filter(|(_, outgoing)| outgoing.sent_at.is_none_or(|at| now - at >= RESEND))
-            .map(|(index, _)| index)
-            .take(MAX_PER_KIND)
-            .collect();
+        let due = due(self.outbox.iter().map(|outgoing| outgoing.sent_at), now);
         let ping = self.ping_message();
         if due.is_empty() && ping.is_none() && tail.is_none() {
             if acknowledge || self.last_sent.elapsed() >= KEEPALIVE {

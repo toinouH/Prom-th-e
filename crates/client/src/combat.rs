@@ -1845,9 +1845,18 @@ mod tests {
     use super::*;
 
     /// La dernière capacité se retient, puis s'oublie ; seul un retour dure.
+    /// Ce que fait le client de ce que le juge annonce.
+    fn receive(events: &mut Vec<GameEvent>, game: &mut GameWorld, combat: &mut Combat, now: f64) {
+        for event in events.drain(..) {
+            if let Some(client_game::Change::Shot(shot)) = game.apply(event, now) {
+                combat.judged(&shot, game, now);
+            }
+        }
+    }
+
     #[test]
     fn the_last_ability_is_remembered_for_a_while() {
-        let kit = promethee_sim::heroes::TRACER;
+        let kit = heroes::TRACER;
         let path = [Vec3::ZERO, Vec3::Z * 7.0];
         let mut combat = Combat::default();
         combat.used(&kit, 128, Vec3::Z, path, 5.0);
@@ -1895,11 +1904,7 @@ mod tests {
         let mut events = Vec::new();
         for step in 0..150 {
             let now = f64::from(step) * f64::from(dt);
-            for event in events.drain(..) {
-                if let Some(client_game::Change::Shot(shot)) = game.apply(event, now) {
-                    combat.judged(&shot, &game, now);
-                }
-            }
+            receive(&mut events, &mut game, &mut combat, now);
             // Le premier robot est droit devant : viser le corps.
             let input = client_game::PlayerInput {
                 fire: step > 10,
@@ -1941,11 +1946,7 @@ mod tests {
         let (dt, mut events, mut seen) = (0.016, Vec::new(), 0);
         for step in 0..60 {
             let now = f64::from(step) * f64::from(dt);
-            for event in events.drain(..) {
-                if let Some(client_game::Change::Shot(shot)) = game.apply(event, now) {
-                    combat.judged(&shot, &game, now);
-                }
-            }
+            receive(&mut events, &mut game, &mut combat, now);
             seen += usize::from(!combat.rockets.is_empty());
             let input = client_game::PlayerInput {
                 rockets: true,
@@ -1984,11 +1985,7 @@ mod tests {
         let (dt, mut events, mut stuck, mut burst) = (0.016, Vec::new(), 0, false);
         for step in 0..150 {
             let now = f64::from(step) * f64::from(dt);
-            for event in events.drain(..) {
-                if let Some(client_game::Change::Shot(shot)) = game.apply(event, now) {
-                    combat.judged(&shot, &game, now);
-                }
-            }
+            receive(&mut events, &mut game, &mut combat, now);
             combat.carry(&game, now);
             stuck += usize::from(combat.bombs.iter().any(|bomb| bomb.stuck.is_some()));
             burst |= combat.blasts.iter().any(|blast| blast.bomb);

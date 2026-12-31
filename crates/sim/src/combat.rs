@@ -6,7 +6,7 @@
 //! sa vue, jusqu'à la première surface ou cible. Les valeurs de l'arme sont
 //! des données ([`Weapon`]) : un héros est d'abord un autre jeu de valeurs.
 
-use crate::collision::{CollisionMesh, flags};
+use crate::collision::{CollisionMesh, dot, flags};
 use crate::heroes::{Kit, Visor};
 use crate::mover::Mover;
 use crate::{GROUND, PlayerState};
@@ -283,10 +283,6 @@ pub fn trace(
         }
     }
     best
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Distance d'entrée dans une sphère (0 si l'on est dedans).
