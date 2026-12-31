@@ -29,10 +29,11 @@ use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
 use client_render::{
     Lighting, ModelCamera, ModelInstance, ModelScene, PartMaterial, ShadowQuality, Shown,
 };
+use promethee_sim::arena::BOT_HERO;
 use promethee_sim::{MOVE_SPEED, heroes};
 
 use crate::ContentLibrary;
-use crate::anim::{Animator, Motion};
+use crate::anim::{Animator, Motion, barrels};
 use crate::combat::{self, Combat, fallen};
 use crate::effects::{self, Effects};
 use crate::fx::AbilityFx;
@@ -625,6 +626,9 @@ impl HeroModel {
     }
 }
 
+/// Modèle libre livré avec Prométhée, à la place d'un robot du jeu.
+const STAND_IN: &str = "mannequin";
+
 /// Modèles des héros, chargés à la demande depuis `resources/heroes/`.
 #[derive(Resource, Default)]
 struct HeroMeshes(HashMap<String, Option<HeroModel>>);
@@ -796,6 +800,16 @@ fn build_scene(
                 (None, None) => {}
             }
             instance.pose = Some(posed.pose);
+        } else if let (Some(animators), Some(full)) = (animators.as_mut(), &model.mesh.armature) {
+            let animator = animators.0.entry(who).or_default();
+            instance.pose = animator.sway(full, who.unwrap_or(0), now);
+            if let Some(combat) = combat {
+                let ends = barrels(full).into_iter();
+                combat.aim_from(
+                    who,
+                    ends.map(|end| transform.transform_point3(end)).collect(),
+                );
+            }
         }
         instances.push(instance);
     };
@@ -874,7 +888,16 @@ fn build_scene(
         let model = meshes
             .0
             .entry(hero.clone())
-            .or_insert_with(|| load_hero(library.as_deref(), hero))
+            .or_insert_with(|| {
+                let own = load_hero(library.as_deref(), hero);
+                // Le robot du jeu, si le joueur l'a extrait ; sinon le nôtre.
+                own.or_else(|| {
+                    let known = hero == BOT_HERO;
+                    known
+                        .then(|| load_hero(library.as_deref(), STAND_IN))
+                        .flatten()
+                })
+            })
             .clone()
             .or_else(|| preview.as_ref().map(|p| p.0.clone()))
             .unwrap_or_else(|| robot.get_or_insert_with(combat::robot).clone());

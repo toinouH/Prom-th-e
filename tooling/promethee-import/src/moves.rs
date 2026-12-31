@@ -185,6 +185,9 @@ impl Moves {
         for kind in ["", "sprint_"] {
             leaps(table, &files, kind, roles);
         }
+        if !roles.contains_key("idle") {
+            stance(table, &files, roles);
+        }
         let idle = roles.get("idle").map(|(path, _)| path.clone());
         for (button, aliases) in &self.aliases {
             // Un seul alias du graphe a une entrée dans une table donnée.
@@ -218,6 +221,32 @@ impl Moves {
             if let Some(path) = entry.end.as_ref().and_then(|end| files.get(end)) {
                 roles.insert(format!("{button}_end"), (path.clone(), Use::Layer));
             }
+        }
+    }
+}
+
+/// Un corps sans jambes (robot, drone) n'a pas de course où reconnaître
+/// l'arrêt. Sa table a une entrée de cinq fichiers par posture : la pose, tenue
+/// au début et à la fin, et à la quatrième place son balancement, superposé. La
+/// posture au repos est celle qu'on retrouve au milieu d'un regard en hauteur
+/// (bas, droit, haut).
+fn stance(table: &HashMap<u64, Entry>, files: &BTreeMap<String, PathBuf>, roles: &mut Roles) {
+    let straight = |pose: &String| {
+        let mut looks = table.values().filter(|entry| entry.clips.len() == 3);
+        looks.any(|entry| entry.clips[1].as_ref() == Some(pose))
+    };
+    let postures = table.iter().filter_map(|(alias, entry)| {
+        let [Some(pose), _, _, Some(sway), Some(last)] = entry.clips.as_slice() else {
+            return None;
+        };
+        (pose == last && pose != sway && straight(pose)).then_some((alias, pose, sway))
+    });
+    let Some((_, pose, sway)) = postures.min_by_key(|(alias, ..)| **alias) else {
+        return;
+    };
+    for (name, clip, way) in [("idle", pose, Use::Whole), ("sway", sway, Use::Layer)] {
+        if let Some(path) = files.get(clip) {
+            roles.insert(name.to_owned(), (path.clone(), way));
         }
     }
 }
@@ -360,6 +389,30 @@ mod tests {
         // Sans saut de sprint reconnu, rien n'est inventé.
         leaps(&table, &files, "sprint_", &mut roles);
         assert!(!roles.keys().any(|name| name.starts_with("sprint")));
+    }
+
+    #[test]
+    fn a_body_without_legs_stands_as_its_table_says() {
+        let entry = |clips: &[&str]| Entry {
+            clips: clips.iter().map(|clip| Some((*clip).to_owned())).collect(),
+            ..Entry::default()
+        };
+        let mut table = HashMap::from([
+            (1, entry(&["A", "X", "X", "B", "A"])),
+            (2, entry(&["C", "X", "X", "D", "C"])),
+            (3, entry(&["low", "C", "high"])),
+        ]);
+        let files = ["A", "B", "C", "D"].map(|name| (name.to_owned(), PathBuf::from(name)));
+        let files = BTreeMap::from(files);
+        let mut roles = Roles::new();
+        stance(&table, &files, &mut roles);
+        assert_eq!(roles["idle"], ("C".into(), Use::Whole));
+        assert_eq!(roles["sway"], ("D".into(), Use::Layer));
+        // Sans regard pour désigner la posture, rien n'est inventé.
+        table.remove(&3);
+        roles.clear();
+        stance(&table, &files, &mut roles);
+        assert!(roles.is_empty());
     }
 
     /// Export et fichiers inventés : un bond par direction, et un geste qui

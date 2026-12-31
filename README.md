@@ -126,6 +126,8 @@ Les points de vie, le chargeur, le rechargement et l'atténuation de l'arme vien
 
 Pour les robots d'un champ de tir et le point de départ : `stu-dump … carte:<nom>` lit les entités de la carte, et `promethee-import --range <resources/maps/nom> <cet export> [export d'un robot]` écrit `range.json` à côté de la carte installée. À refaire si la carte est réimportée.
 
+Leur modèle est celui du paquet `heroes/training-bot` ; sans lui, ce sont des mannequins. Il s'extrait avec `DataTool … extract-npcs <export> "Training Bot" --skip-sound --convert-textures-type=dds` (modèle `00000000312E.00C`), puis `promethee-import --kind hero --name training-bot --out resources --logic <export de stu-dump du robot> <modèle.owmdl>` : la table d'animations du robot donne sa posture et son balancement.
+
 Ce que l'importeur ne reconnaît pas est signalé et n'est pas deviné. Sans ce fichier, le jeu garde ses propres valeurs. L'état d'un joueur (position, arme, charges, chemin récent) est une simple valeur copiable et le temps se compte en pas : rejouer les mêmes commandes redonne exactement la même partie, ce dont se servent la prédiction et, plus tard, un mode replay.
 
 ## Rejoindre un serveur ORPHEUS

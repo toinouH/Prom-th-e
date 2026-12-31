@@ -20,8 +20,9 @@ const EYES: f32 = Mover::COMMON.eyes;
 pub const BOT_HEALTH: u16 = 200;
 /// Secondes avant qu'un robot abattu réapparaisse.
 pub const RESPAWN: f32 = 3.0;
-/// Nom du héros dont les robots prennent le modèle.
-pub const BOT_HERO: &str = "mannequin";
+/// Paquet dont les robots prennent le modèle : celui du robot d'entraînement du
+/// jeu. Un client qui ne l'a pas montre le mannequin.
+pub const BOT_HERO: &str = "training-bot";
 /// Premier identifiant d'entité des robots.
 pub const FIRST_BOT: u32 = 1;
 /// Robots au plus (leurs identifiants restent sous ceux des joueurs).

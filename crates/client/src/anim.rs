@@ -237,6 +237,8 @@ pub struct Animator {
     landed: Option<Landed>,
     /// Dernière pose, et ce dont elle vient.
     shown: Option<(Motion, Posed)>,
+    /// De même pour un corps qui n'est pas celui d'un humain, et son instant.
+    held: Option<(u64, Arc<Pose>)>,
 }
 
 /// Une réception : quand, dans quelle direction, en sprint ou non, et avec
@@ -272,6 +274,25 @@ impl Animator {
         let posed = self.advance(rig, motion, now);
         self.shown = Some((*motion, posed.clone()));
         posed
+    }
+
+    /// Pose d'un corps qui n'est pas celui d'un humain (robot flottant) : il ne
+    /// fait que se balancer. `shift` sépare les robots, qui sinon bougeraient,
+    /// et seraient recalculés, tous à la fois.
+    pub fn sway(&mut self, full: &Armature, shift: u32, now: f64) -> Option<Arc<Pose>> {
+        let clip = ["sway", "idle"].iter().find_map(|n| full.clips.get(*n))?;
+        let now = now + f64::from(shift % 64) * 0.618;
+        let step = (now / REFRESH) as u64;
+        if let Some((at, pose)) = &self.held
+            && *at == step
+        {
+            return Some(pose.clone());
+        }
+        let part = (now / f64::from(clip.duration())).fract() as f32;
+        let pose = blend(full, &[(clip, part, 1.0)]);
+        let pose: Arc<Pose> = full.moves(&full.globals(&pose)).into();
+        self.held = Some((step, pose.clone()));
+        Some(pose)
     }
 
     fn advance(&mut self, rig: &Rig, motion: &Motion, now: f64) -> Posed {
@@ -692,6 +713,17 @@ pub const WEAPON_POINT: &str = "hardpoint_000A";
 /// De même, dans la main gauche.
 pub const LEFT_POINT: &str = "hardpoint_000B";
 
+/// Bouts des canons d'un robot qui n'a pas de mains.
+const BARRELS: [&str; 2] = ["hardpoint_0005", "hardpoint_0007"];
+
+/// Bouts des canons, dans le repère du corps en pose de référence.
+pub fn barrels(full: &Armature) -> Vec<Vec3> {
+    let rest: Vec<Local> = full.bones.iter().map(|bone| bone.rest).collect();
+    let rest = full.globals(&rest);
+    let ends = BARRELS.iter().filter_map(|name| full.point(&rest, name));
+    ends.map(|end| end.w_axis.truncate()).collect()
+}
+
 /// Part d'une action (rechargement) dans la pose, selon son avancée : elle
 /// arrive et repart sans à-coup.
 pub fn presence(part: f32) -> f32 {
@@ -1033,6 +1065,39 @@ mod tests {
                 hand.distance(grip)
             );
         }
+    }
+
+    /// Un robot flottant : deux os, un canon, et un balancement.
+    #[test]
+    fn a_body_without_legs_sways_out_of_step() {
+        use client_assets::skeleton::{Bone, Points, Tracks};
+        let bone = |parent: Option<usize>| Bone {
+            parent,
+            base: Mat4::IDENTITY,
+            rest: Local {
+                place: Vec3::Y,
+                turn: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+            segment: 0,
+        };
+        let mut tracks = vec![Tracks::default(); 2];
+        tracks[1].places = vec![(0.0, Vec3::Y), (2.0, Vec3::Y * 2.0)];
+        let clips = BTreeMap::from([("sway".to_owned(), tracks)]);
+        let gun = (1, Mat4::from_translation(Vec3::Z));
+        let points = Points::from([("hardpoint_0005".to_owned(), gun)]);
+        let full = Armature::new(vec![bone(None), bone(Some(0))], clips, points).unwrap();
+        assert_eq!(barrels(&full), [Vec3::new(0.0, 2.0, 1.0)]);
+        let mut animator = Animator::default();
+        let first = animator.sway(&full, 0, 0.0).unwrap();
+        assert!(first[1].w_axis.y.abs() < 1e-4);
+        // Entre deux mises à jour, la même pose : rien à refaire au rendu.
+        let same = animator.sway(&full, 0, REFRESH * 0.5).unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        let later = animator.sway(&full, 0, 1.0).unwrap();
+        assert!((later[1].w_axis.y - 0.5).abs() < 0.05, "{:?}", later[1]);
+        let other = Animator::default().sway(&full, 1, 1.0).unwrap();
+        assert!((other[1].w_axis.y - later[1].w_axis.y).abs() > 0.1);
     }
 
     /// Squelette complet du robot : un os par segment, et des animations

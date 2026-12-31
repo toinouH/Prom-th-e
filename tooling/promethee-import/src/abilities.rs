@@ -402,6 +402,17 @@ pub fn fields() -> Vec<String> {
     fields.map(|known| format!("{}.09E", known.id)).collect()
 }
 
+/// Export d'un robot : des animations (`.021`), mais aucune capacité (`.09E`).
+pub fn is_robot(folder: &Path) -> bool {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let names: Vec<_> = files.map(|file| file.file_name()).collect();
+    let any = |end: &str| {
+        let mut names = names.iter().filter_map(|name| name.to_str());
+        names.any(|name| name.ends_with(end))
+    };
+    any(".021.json") && !any(".09E.json")
+}
+
 /// Lit l'export `folder` et traduit ce qui est reconnu.
 pub fn read(folder: &Path) -> Result<Logic, String> {
     let table = Table::builtin();

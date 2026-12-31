@@ -72,8 +72,8 @@ pub struct ModelMesh {
     /// Squelette d'un humanoïde ; [`Vertex::uv1`] porte alors les segments
     /// (ou os, avec un squelette complet) et poids de chaque sommet ([`rig::pack`]).
     pub rig: Option<Rig>,
-    /// Os et animations d'un modèle qui n'est pas un personnage entier (arme,
-    /// bras) ; [`Vertex::uv1`] porte alors les os.
+    /// Os et animations d'un modèle qui n'est pas un humain entier (arme, bras,
+    /// robot flottant) ; [`Vertex::uv1`] porte alors les os.
     pub armature: Option<Arc<Armature>>,
     /// Écrans d'une arme : partie, et nom (`extras.owScreen` du matériau).
     pub screens: Vec<(usize, String)>,
@@ -201,14 +201,21 @@ fn load(bytes: &[u8], person: bool) -> Result<(ModelMesh, Vec<Option<TextureData
         };
         let every = (0..).take(joints.len()).collect();
         let matrices: Vec<u16> = if person {
-            let (mut rig, segments) = Rig::find(&joints)?;
-            rig.skeleton = whole(&segments).filter(moves).and_then(Skeleton::new);
-            let full = rig.skeleton.is_some();
-            mesh.rig = Some(rig);
-            if full {
-                every
+            if let Some((mut rig, segments)) = Rig::find(&joints) {
+                rig.skeleton = whole(&segments).filter(moves).and_then(Skeleton::new);
+                let full = rig.skeleton.is_some();
+                mesh.rig = Some(rig);
+                if full {
+                    every
+                } else {
+                    segments.into_iter().map(u16::from).collect()
+                }
             } else {
-                segments.into_iter().map(u16::from).collect()
+                // Pas un humain (robot flottant) : seulement ses animations.
+                let bones = whole(&vec![0; joints.len()]);
+                let bones = bones.filter(|bones| bones.clips.contains_key("idle"));
+                mesh.armature = Some(Arc::new(bones?));
+                every
             }
         } else {
             mesh.armature = Some(Arc::new(whole(&vec![0; joints.len()])?));

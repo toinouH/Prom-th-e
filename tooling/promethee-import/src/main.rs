@@ -710,7 +710,15 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     let weapon = gear.weapon.as_ref().map(subject).transpose()?;
     let mut roles = recognize::hero(&subject(&input)?, arms.as_ref(), weapon.as_ref());
     // Ce que le jeu dit des capacités : réglages, et animations.
-    let logic = LOGIC.get().map(|folder| {
+    // Un robot n'a pas de capacités, seulement des animations.
+    let logic = LOGIC.get().filter(|folder| {
+        let robot = abilities::is_robot(folder);
+        if robot {
+            println!("pas de capacités : seulement les animations");
+        }
+        !robot
+    });
+    let logic = logic.map(|folder| {
         let logic = abilities::read(folder)?;
         let fx = fx::read(folder, &logic.graphs)?;
         Ok::<_, String>((logic.file, Moves::read(folder, logic.aliases)?, fx, folder))
@@ -726,6 +734,9 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
                 moves.add(path, roles);
             }
         }
+    }
+    if let (Some(folder), None) = (LOGIC.get(), &logic) {
+        Moves::read(folder, Vec::new())?.add(&input, &mut roles.body);
     }
     let none = Roles::new();
     let glb = convert(&input, None, &roles.body, None)?;
@@ -778,6 +789,7 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
                     }));
                 }
             }
+            None if LOGIC.get().is_some() => {}
             None => println!(
                 "sans --logic : capacités de Prométhée, pas celles du jeu (voir tooling/stu-dump)"
             ),
