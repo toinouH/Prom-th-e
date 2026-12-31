@@ -60,12 +60,17 @@ struct Sign {
 #[serde(rename_all = "snake_case")]
 enum UltimateKind {
     Bomb,
+    Visor,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UltimateSign {
-    node: String,
+    /// Nœud de son graphe, ou fiche quand aucun ne la distingue.
+    #[serde(default)]
+    node: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
     effect: UltimateKind,
 }
 
@@ -89,6 +94,7 @@ enum Unit {
     Metres,
     MetresPerSecond,
     Seconds,
+    Degrees,
     Percent,
     Other,
 }
@@ -145,6 +151,8 @@ fn unit(format: &str, after: &str) -> Option<Unit> {
         // « m par seconde », « m per second »…
         "m" | "m/s" => Unit::MetresPerSecond,
         "s" => Unit::Seconds,
+        "°" => Unit::Degrees,
+        _ if word.starts_with("degr") || word.starts_with("deg.") => Unit::Degrees,
         _ if word.starts_with('%') => Unit::Percent,
         _ => Unit::Other,
     })
@@ -468,7 +476,12 @@ fn unleash(
     loadout: &Value,
 ) -> Result<(f32, UltimateEffectEntry), String> {
     let nodes = dump.nodes.get(id).ok_or("aucun graphe ne la cite")?;
-    let sign = table.ultimates.iter().find(|s| nodes.contains(&s.node));
+    let own = id.split('.').next();
+    let mut signs = table.ultimates.iter();
+    let sign = signs.find(|sign| match (&sign.id, &sign.node) {
+        (Some(id), _) => own == Some(id),
+        (None, node) => node.as_ref().is_some_and(|node| nodes.contains(node)),
+    });
     let kind = sign
         .ok_or("effet inconnu : aucun nœud reconnu dans son graphe")?
         .effect;
@@ -501,6 +514,17 @@ fn unleash(
                 fuse: only(Unit::Seconds, "délai")?,
                 stick: a.min(b),
                 blast: a.max(b),
+            }
+        }
+        UltimateKind::Visor => {
+            // On recharge bien plus vite que la visée ne dure.
+            let [a, b] = of(&shown, Unit::Seconds)[..] else {
+                return Err("durée et rechargement attendus dans la fiche".to_owned());
+            };
+            UltimateEffectEntry::Visor {
+                duration: a.max(b),
+                reload: a.min(b),
+                angle: only(Unit::Degrees, "angle")?,
             }
         }
     };
@@ -798,5 +822,42 @@ mod tests {
         assert_eq!(boom.effect, expected);
         let file = export("sans-delai", &sheets("|Rfn%1$s:N0; pas")).unwrap();
         assert!(file.ultimate.is_none() && file.ignored.len() == 1);
+    }
+
+    /// Visière inventée : la ligne de la durée sert aussi de valeur de secours
+    /// aux deux autres.
+    #[test]
+    fn an_ultimate_visor_is_recognised() {
+        let read = |stat: &str| json!({ "m_DBF61E9A": { "m_DBF61E9A": stat } });
+        let row = |shown: Value| {
+            json!({ "m_description": "02.07C |Rfn%1$s:N0; s", "m_0230ACA2": ["C1.130"],
+                "m_37A4BBD9": shown })
+        };
+        let sheet = json!({ "m_name": "01.07C Eyes", "m_category": "UltimateAbility",
+            "m_33E28024": { "m_367CCBF5": [read("C4.130")] },
+            "m_51A1774F": [
+                row(Value::Null),
+                row(display("|Rfn%1$s:N1; s", &[read("C2.130")])),
+                row(display("|Rfn%1$s:N0; degrés", &[read("C3.130")])),
+            ] });
+        let files = [
+            ("000000000091.09E", sheet),
+            (
+                "B1.01B",
+                graph("000000000091.09E", "STUStatescriptStateWait"),
+            ),
+            ("C1.130", statistic(4.0)),
+            ("C2.130", statistic(0.25)),
+            ("C3.130", statistic(30.0)),
+            ("C4.130", statistic(800.0)),
+        ];
+        let found = export("visiere", &files).unwrap().ultimate.unwrap();
+        assert_eq!((found.name.as_str(), found.cost), ("Eyes", 800.0));
+        let expected = UltimateEffectEntry::Visor {
+            duration: 4.0,
+            reload: 0.25,
+            angle: 30.0,
+        };
+        assert_eq!(found.effect, expected);
     }
 }

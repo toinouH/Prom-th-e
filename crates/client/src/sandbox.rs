@@ -394,13 +394,17 @@ fn predict(
     if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
         combat.launched(&state, rockets, &game, now);
     }
-    if let Some(ultimate) = kit.ultimate.as_ref().filter(|_| done.fired.ultimate) {
-        let promethee_sim::heroes::UltimateEffect::Bomb(bomb) = ultimate.effect;
+    let ultimate = kit.ultimate.as_ref().filter(|_| done.fired.ultimate);
+    if ultimate.is_some() {
+        combat.unleashed(now);
+    }
+    if let Some(bomb) = ultimate.and_then(|ultimate| ultimate.effect.bomb()) {
         combat.thrown(&state, bomb, &game, now);
     }
     if let Some(mut offline) = offline {
         let world = game.local.world.as_deref();
-        let dealt = offline.step((&kit, &state, &done), dt, world, &mut inbox.0);
+        let abilities = game.local.abilities;
+        let dealt = offline.step((&kit, &abilities, &state, &done), dt, world, &mut inbox.0);
         game.local.abilities.earn(&kit, dealt);
     }
     outbox.0.push(done.command);

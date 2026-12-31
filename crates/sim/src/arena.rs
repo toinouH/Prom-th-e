@@ -5,9 +5,10 @@
 
 use std::collections::VecDeque;
 
+use crate::abilities::Abilities;
 use crate::bomb::{Bomb, Flight};
 use crate::collision::{CollisionMesh, SPAWN_CLEARANCE, flags};
-use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, trace};
+use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, guided, trace};
 use crate::heroes::{Kit, Rockets};
 use crate::mover::Mover;
 use crate::{Command, PlayerState, step_in};
@@ -465,16 +466,17 @@ impl Arena {
     }
 
     /// Juge un tir : `state` est le tireur au moment du tir, `seen` l'instant
-    /// du serveur qu'il voyait ([`SEEN_UNIT`]) ; 0 : l'instant présent.
+    /// du serveur qu'il voyait ([`SEEN_UNIT`]) ; 0 : l'instant présent. Une
+    /// visée automatique en cours (`abilities`) guide la balle.
     pub fn fire(
         &mut self,
         shooter: u32,
         state: &PlayerState,
-        kit: &Kit,
+        (kit, abilities): (&Kit, &Abilities),
         seen: u32,
         world: Option<&CollisionMesh>,
     ) -> Shot {
-        let (origin, direction) = aim(state, &kit.mover);
+        let (origin, look) = aim(state, &kit.mover);
         let weapon = &kit.weapon;
         let at = match seen {
             0 => f64::INFINITY,
@@ -486,6 +488,11 @@ impl Arena {
             .filter(|bot| bot.alive())
             .map(|bot| (bot.id, bot.position_at(at)))
             .collect();
+        let direction = abilities.visor(kit).and_then(|visor| {
+            let targets = targets.iter().copied();
+            guided((origin, look), &visor, weapon.range, world, targets)
+        });
+        let direction = direction.unwrap_or(look);
         let impact = trace(origin, direction, weapon.range, world, targets);
         let hit = impact.target.and_then(|(id, head)| {
             let bot = self.bots.iter_mut().find(|bot| bot.id == id)?;
@@ -534,7 +541,7 @@ fn sheltered(from: [f32; 3], feet: [f32; 3], world: Option<&CollisionMesh>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heroes::{SOLDIER_76, TRACER, TRAINING, UltimateEffect};
+    use crate::heroes::{SOLDIER_76, TRACER, TRAINING};
 
     const DT: f32 = 0.016;
 
@@ -562,12 +569,44 @@ mod tests {
         assert!((first.yaw.abs() - std::f32::consts::PI).abs() < 1e-3);
     }
 
+    /// La visière guide la balle vers une cible du cône, pas au-delà, et pas
+    /// à travers un mur.
+    #[test]
+    fn a_visor_guides_the_bullet_inside_its_cone() {
+        let visor = SOLDIER_76.ultimate.as_ref().unwrap().effect;
+        let half = (visor.visor().unwrap().angle * 0.5).to_radians();
+        let mut active = Abilities::full(&SOLDIER_76);
+        active.state.visor = 1.0;
+        let mut arena = Arena::new(1, None, [0.0; 3]);
+        let straight = aiming_at(arena.bots[0].state.position);
+        let mut hits = |turn: f32, abilities: &Abilities, world: Option<&CollisionMesh>| {
+            let state = PlayerState {
+                yaw: straight.yaw + turn,
+                ..straight
+            };
+            let shot = arena.fire(1000, &state, (&SOLDIER_76, abilities), 0, world);
+            shot.hit.is_some()
+        };
+        let idle = Abilities::full(&SOLDIER_76);
+        assert!(hits(half * 0.8, &active, None));
+        assert!(!hits(half * 0.8, &idle, None));
+        assert!(!hits(half * 1.2, &active, None));
+        let wall = [
+            [-9.0, 0.0, 2.0],
+            [9.0, 0.0, 2.0],
+            [9.0, 9.0, 2.0],
+            [-9.0, 9.0, 2.0],
+        ];
+        let wall = CollisionMesh::new(wall.to_vec(), vec![[0, 1, 2], [0, 2, 3]]);
+        assert!(!hits(half * 0.8, &active, Some(&wall)));
+    }
+
     #[test]
     fn a_bot_falls_then_comes_back() {
         let mut arena = Arena::new(1, None, [0.0; 3]);
         let shooter = aiming_at(arena.bots[0].state.position);
         let shots: Vec<Shot> = (0..11)
-            .map(|_| arena.fire(1000, &shooter, &TRAINING, 0, None))
+            .map(|_| arena.fire(1000, &shooter, (&TRAINING, &Abilities::default()), 0, None))
             .collect();
         let damage: u16 = shots.iter().filter_map(|s| s.hit).map(|h| h.damage).sum();
         assert_eq!(damage, BOT_HEALTH);
@@ -660,7 +699,15 @@ mod tests {
             let mut arena = arena.clone();
             let shooter = aiming_at(places[59 - back]);
             let seen = ((60 - back) as f64 * SEEN_UNIT) as u32;
-            arena.fire(1000, &shooter, &TRAINING, seen, None).hit
+            arena
+                .fire(
+                    1000,
+                    &shooter,
+                    (&TRAINING, &Abilities::default()),
+                    seen,
+                    None,
+                )
+                .hit
         };
         assert!(judge(0).is_some());
         assert!(judge(12).is_some(), "0,2 s de retard");
@@ -668,12 +715,17 @@ mod tests {
         // Sans indication, l'instant présent : viser le passé rate.
         let shooter = aiming_at(places[59 - 25]);
         let mut now = arena.clone();
-        assert_eq!(now.fire(1000, &shooter, &TRAINING, 0, None).hit, None);
+        assert_eq!(
+            now.fire(1000, &shooter, (&TRAINING, &Abilities::default()), 0, None)
+                .hit,
+            None
+        );
     }
 
     /// Bombe de Tracer lancée sur `target`, jusqu'à l'explosion.
     fn bombed(arena: &mut Arena, target: [f32; 3]) -> Vec<Shot> {
-        let UltimateEffect::Bomb(bomb) = TRACER.ultimate.as_ref().unwrap().effect;
+        let effect = TRACER.ultimate.as_ref().unwrap().effect;
+        let bomb = effect.bomb().unwrap();
         let shooter = aiming_at(target);
         let mut shots = vec![arena.throw(1000, &shooter, &bomb, &Mover::COMMON)];
         for tick in 1..400 {

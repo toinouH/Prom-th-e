@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
 use promethee_sim::bomb::Bomb;
-use promethee_sim::heroes::{self, Kit, Rockets, Ultimate, UltimateEffect};
+use promethee_sim::heroes::{self, Kit, Rockets, Ultimate, UltimateEffect, Visor};
 use promethee_sim::mover::Mover;
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +84,13 @@ pub enum UltimateEffectEntry {
         /// À la cible où elle se colle, puis au centre de l'explosion.
         stick: f32,
         blast: f32,
+    },
+    /// Visée automatique : durée, rechargement pendant ce temps, et ouverture du
+    /// cône en degrés.
+    Visor {
+        duration: f32,
+        reload: f32,
+        angle: f32,
     },
 }
 
@@ -237,38 +244,55 @@ impl UltimateEntry {
     fn apply(&self, base: &Kit) -> Result<Ultimate, KitError> {
         let within = |what, value, low, high| within(&self.name, what, value, low, high);
         within("charge", self.cost, 1.0, 100_000.0)?;
-        let UltimateEffectEntry::Bomb {
-            speed,
-            radii: [near, far],
-            fuse,
-            stick,
-            blast,
-        } = self.effect;
-        within("vitesse", speed, 1.0, 500.0)?;
-        within("rayon", far, 0.1, 50.0)?;
-        within("rayon intérieur", near, 0.0, far)?;
-        within("délai", fuse, 0.0, 30.0)?;
-        within("dégâts collée", stick, 0.0, 2000.0)?;
-        within("explosion", blast, 0.0, 2000.0)?;
-        // Ce que l'extraction ne dit pas reste celui de Prométhée.
-        let (gravity, size, edge) = match base.ultimate.as_ref().map(|known| known.effect) {
-            Some(UltimateEffect::Bomb(bomb)) => {
-                (bomb.gravity, bomb.size, bomb.blast[1] / bomb.blast[0])
+        let effect = match self.effect {
+            UltimateEffectEntry::Visor {
+                duration,
+                reload,
+                angle,
+            } => {
+                within("durée", duration, 0.1, 60.0)?;
+                within("rechargement", reload, 0.0, 10.0)?;
+                within("angle", angle, 1.0, 180.0)?;
+                UltimateEffect::Visor(Visor {
+                    duration,
+                    reload,
+                    angle,
+                })
             }
-            None => (1.0, 0.2, 0.2),
+            UltimateEffectEntry::Bomb {
+                speed,
+                radii: [near, far],
+                fuse,
+                stick,
+                blast,
+            } => {
+                within("vitesse", speed, 1.0, 500.0)?;
+                within("rayon", far, 0.1, 50.0)?;
+                within("rayon intérieur", near, 0.0, far)?;
+                within("délai", fuse, 0.0, 30.0)?;
+                within("dégâts collée", stick, 0.0, 2000.0)?;
+                within("explosion", blast, 0.0, 2000.0)?;
+                // Ce que l'extraction ne dit pas reste celui de Prométhée.
+                let known = base.ultimate.as_ref();
+                let known = known.and_then(|known| known.effect.bomb());
+                let (gravity, size, edge) = known.map_or((1.0, 0.2, 0.2), |bomb| {
+                    (bomb.gravity, bomb.size, bomb.blast[1] / bomb.blast[0])
+                });
+                UltimateEffect::Bomb(Bomb {
+                    speed,
+                    gravity,
+                    size,
+                    fuse,
+                    stick,
+                    blast: [blast, blast * edge],
+                    radii: [near, far],
+                })
+            }
         };
         Ok(Ultimate {
             name: Cow::Owned(self.name.clone()),
             cost: self.cost,
-            effect: UltimateEffect::Bomb(Bomb {
-                speed,
-                gravity,
-                size,
-                fuse,
-                stick,
-                blast: [blast, blast * edge],
-                radii: [near, far],
-            }),
+            effect,
         })
     }
 }
@@ -396,7 +420,7 @@ mod tests {
         assert_eq!((rewind.charges, rewind.cooldown), (1, 9.0));
         let ultimate = kit.ultimate.unwrap();
         assert_eq!((&*ultimate.name, ultimate.cost), ("Paquet", 900.0));
-        let UltimateEffect::Bomb(bomb) = ultimate.effect;
+        let bomb = ultimate.effect.bomb().unwrap();
         assert_eq!(
             (bomb.fuse, bomb.radii, bomb.blast[0]),
             (2.0, [1.5, 5.0], 200.0)

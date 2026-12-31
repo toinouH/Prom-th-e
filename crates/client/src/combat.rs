@@ -19,12 +19,12 @@ use client_game::{GameWorld, LocalPlayer, Prediction, RemoteEntity};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
 use promethee_sim::PlayerState;
-use promethee_sim::abilities::{Ability, Effect};
+use promethee_sim::abilities::{Abilities, Ability, Effect};
 use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
 use promethee_sim::bomb::{Bomb, Flight};
 use promethee_sim::collision::CollisionMesh;
-use promethee_sim::combat::{aim, trace};
-use promethee_sim::heroes::{self, Kit, Rockets, SOLDIER_76, UltimateEffect};
+use promethee_sim::combat::{aim, guided, trace};
+use promethee_sim::heroes::{self, Kit, Rockets, SOLDIER_76, Ultimate, UltimateEffect};
 
 use crate::anim::{Cast, Firing, RECENT};
 use crate::effects::Effects;
@@ -72,12 +72,12 @@ const ROCKET_SPEED: f32 = match SOLDIER_76.rockets {
 /// Place de l'ultime parmi les capacités ([`Cast`]).
 const ULTIMATE: usize = 2;
 /// Bombe des autres joueurs : la même qu'ici, faute de connaître leurs réglages.
-const OTHERS_BOMB: Bomb = match heroes::TRACER.ultimate {
-    Some(ultimate) => {
-        let UltimateEffect::Bomb(bomb) = ultimate.effect;
-        bomb
-    }
-    None => panic!("Tracer a une bombe"),
+const OTHERS_BOMB: Bomb = match &heroes::TRACER.ultimate {
+    Some(Ultimate {
+        effect: UltimateEffect::Bomb(bomb),
+        ..
+    }) => *bomb,
+    _ => panic!("Tracer a une bombe"),
 };
 /// Bout du canon dans le repère de la vue (droite, haut, avant), en mètres.
 const MUZZLE: Vec3 = Vec3::new(0.15, -0.14, 0.72);
@@ -118,7 +118,7 @@ impl Offline {
     /// le même chemin que celles d'un serveur. Renvoie la charge ultime gagnée.
     pub fn step(
         &mut self,
-        (kit, state, done): (&Kit, &PlayerState, &Prediction),
+        (kit, abilities, state, done): (&Kit, &Abilities, &PlayerState, &Prediction),
         dt: f32,
         world: Option<&CollisionMesh>,
         events: &mut Vec<GameEvent>,
@@ -126,12 +126,13 @@ impl Offline {
         let mut earned = 0.0;
         if done.fired.bullet {
             let seen = done.command.seen;
-            let shot = self.arena.fire(OFFLINE_SHOOTER, state, kit, seen, world);
+            let gear = (kit, abilities);
+            let shot = self.arena.fire(OFFLINE_SHOOTER, state, gear, seen, world);
             earned += shot.charge();
             events.push(GameEvent::Shot(shot));
         }
-        if let Some(ultimate) = kit.ultimate.as_ref().filter(|_| done.fired.ultimate) {
-            let UltimateEffect::Bomb(bomb) = ultimate.effect;
+        let ultimate = kit.ultimate.as_ref().filter(|_| done.fired.ultimate);
+        if let Some(bomb) = ultimate.and_then(|ultimate| ultimate.effect.bomb()) {
             self.arena.throw(OFFLINE_SHOOTER, state, &bomb, &kit.mover);
         }
         if let Some(rockets) = kit.rockets.as_ref().filter(|_| done.fired.rocket) {
@@ -413,19 +414,21 @@ impl Combat {
     /// que montre l'écran.
     pub fn fired(&mut self, state: &PlayerState, game: &GameWorld, now: f64) {
         self.say(Sound::Shot);
-        let (origin, direction) = aim(state, &game.local.kit.mover);
+        let kit = &game.local.kit;
+        let (origin, look) = aim(state, &kit.mover);
         let targets: Vec<_> = game
             .remotes_at(now)
             .filter(|(remote, _)| remote.health.is_some_and(|(health, _)| health > 0))
             .map(|(remote, shown)| (remote.id, shown.position))
             .collect();
-        let impact = trace(
-            origin,
-            direction,
-            game.local.kit.weapon.range,
-            game.local.world.as_deref(),
-            targets,
-        );
+        let (range, world) = (kit.weapon.range, game.local.world.as_deref());
+        // La même visée que celle du juge.
+        let direction = game.local.abilities.visor(kit).and_then(|visor| {
+            let targets = targets.iter().copied();
+            guided((origin, look), &visor, range, world, targets)
+        });
+        let direction = direction.unwrap_or(look);
+        let impact = trace(origin, direction, range, world, targets);
         let (eye, look) = (Vec3::from(origin), Vec3::from(direction));
         self.note(None, false, now);
         for from in self.muzzle(eye, look) {
@@ -456,8 +459,12 @@ impl Combat {
     pub fn thrown(&mut self, state: &PlayerState, bomb: Bomb, game: &GameWorld, now: f64) {
         let (origin, direction) = aim(state, &game.local.kit.mover);
         let hand = self.muzzle(origin.into(), direction.into())[0] - Vec3::from(origin);
-        self.say(Sound::Throw);
         self.lob(None, bomb, bomb.thrown(origin, direction), hand, now);
+    }
+
+    /// Le joueur déclenche son ultime : le geste et son bruit.
+    pub fn unleashed(&mut self, now: f64) {
+        self.say(Sound::Throw);
         let cast = Cast {
             slot: ULTIMATE,
             age: 0.0,
@@ -1446,6 +1453,11 @@ fn cell(player: &LocalPlayer, cell: Cell) -> Option<(String, Color)> {
         Cell::Second => 1,
         Cell::Ultimate => {
             let ultimate = kit.ultimate.as_ref()?;
+            let left = player.abilities.state.visor;
+            if left > 0.0 {
+                let shown = format!("{} : {left:.0} s", ultimate.name, left = left.ceil());
+                return Some((shown, ACTIVE));
+            }
             let part = player.abilities.state.charge / ultimate.cost;
             return Some(if part >= 1.0 {
                 (ultimate.name.to_string(), ACTIVE)
@@ -1650,7 +1662,12 @@ mod tests {
             if done.fired.bullet {
                 combat.fired(&state, &game, now);
             }
-            offline.step((&game.local.kit, &state, &done), dt, None, &mut events);
+            offline.step(
+                (&game.local.kit, &game.local.abilities, &state, &done),
+                dt,
+                None,
+                &mut events,
+            );
             if combat.downed > 0 {
                 break;
             }
@@ -1691,7 +1708,12 @@ mod tests {
                 let rockets = game.local.kit.rockets.as_ref().unwrap();
                 combat.launched(&state, rockets, &game, now);
             }
-            offline.step((&game.local.kit, &state, &done), dt, None, &mut events);
+            offline.step(
+                (&game.local.kit, &game.local.abilities, &state, &done),
+                dt,
+                None,
+                &mut events,
+            );
         }
         assert!((5..20).contains(&seen), "{seen} pas de vol");
         assert!(combat.rockets.is_empty() && combat.confirmed.is_some());
@@ -1728,10 +1750,10 @@ mod tests {
             let state = game.local.predicted;
             if done.fired.ultimate {
                 let ultimate = game.local.kit.ultimate.as_ref().unwrap();
-                let UltimateEffect::Bomb(bomb) = ultimate.effect;
+                let bomb = ultimate.effect.bomb().unwrap();
                 combat.thrown(&state, bomb, &game, now);
             }
-            let step = (&*game.local.kit, &state, &done);
+            let step = (&*game.local.kit, &game.local.abilities, &state, &done);
             assert_eq!(offline.step(step, dt, None, &mut events), 0.0);
         }
         assert!((55..70).contains(&stuck), "{stuck} pas collée");

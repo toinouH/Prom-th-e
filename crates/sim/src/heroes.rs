@@ -45,6 +45,35 @@ pub struct Ultimate {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UltimateEffect {
     Bomb(Bomb),
+    Visor(Visor),
+}
+
+/// Visée automatique : tant qu'elle dure, chaque balle part vers la cible en
+/// vue la plus proche du centre de l'écran, dans un cône.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Visor {
+    /// En secondes.
+    pub duration: f32,
+    /// Durée d'un rechargement pendant ce temps.
+    pub reload: f32,
+    /// Ouverture du cône, d'un bord à l'autre, en degrés.
+    pub angle: f32,
+}
+
+impl UltimateEffect {
+    pub const fn bomb(self) -> Option<Bomb> {
+        match self {
+            Self::Bomb(bomb) => Some(bomb),
+            Self::Visor(_) => None,
+        }
+    }
+
+    pub const fn visor(self) -> Option<Visor> {
+        match self {
+            Self::Visor(visor) => Some(visor),
+            Self::Bomb(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,7 +124,15 @@ pub const SOLDIER_76: Kit = Kit {
         cooldown: 7.0,
     }),
     abilities: [None, None],
-    ultimate: None,
+    ultimate: Some(Ultimate {
+        name: Cow::Borrowed("Visière"),
+        cost: 2000.0,
+        effect: UltimateEffect::Visor(Visor {
+            duration: 5.0,
+            reload: 0.8,
+            angle: 40.0,
+        }),
+    }),
 };
 
 /// Tracer, version de base : deux pistolets, un bond et un retour en
@@ -193,7 +230,7 @@ mod tests {
         let mut state = WeaponState::full(&TRACER.weapon);
         let mut shots = 0;
         while state.ammo > 0 {
-            shots += u32::from(state.step(&TRACER, FIRE, dt).bullet);
+            shots += u32::from(state.step(&TRACER, FIRE, dt, None).bullet);
         }
         assert_eq!(shots, 20);
     }

@@ -76,11 +76,11 @@ impl Bomb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::heroes::{TRACER, UltimateEffect};
+    use crate::heroes::TRACER;
 
     fn bomb() -> Bomb {
-        let UltimateEffect::Bomb(bomb) = TRACER.ultimate.as_ref().unwrap().effect;
-        bomb
+        let effect = TRACER.ultimate.as_ref().unwrap().effect;
+        effect.bomb().unwrap()
     }
 
     #[test]

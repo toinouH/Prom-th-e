@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Protocole natif de Prométhée, version 5 (v1 : armes, tirs, points de
-//! vie ; v2 : capacités des héros, roquettes ; v5 : capacité ultime).
+//! Protocole natif de Prométhée, version 6 (v1 : armes, tirs, points de
+//! vie ; v2 : capacités des héros, roquettes ; v5 : capacité ultime ;
+//! v6 : visée automatique).
 //!
 //! Chaque message est un datagramme UDP autonome : l'en-tête `PRM`, la
 //! version du protocole, le type du message, puis ses champs en petit-boutiste.
@@ -22,7 +23,7 @@ use promethee_sim::{Command, PlayerState};
 /// En-tête de chaque datagramme.
 pub const MAGIC: [u8; 3] = *b"PRM";
 /// Version du protocole ; un pair d'une autre version est refusé.
-pub const VERSION: u8 = 5;
+pub const VERSION: u8 = 6;
 /// Port UDP par défaut du serveur.
 pub const DEFAULT_PORT: u16 = 7777;
 /// Taille maximale d'un datagramme, proche d'un MTU Internet prudent.
@@ -215,6 +216,7 @@ impl Writer {
         self.u16(state.held);
         self.f32(state.charge);
         self.f32(state.rewind);
+        self.f32(state.visor);
     }
     fn vector(&mut self, value: [f32; 3]) {
         for v in value {
@@ -317,6 +319,7 @@ impl Reader<'_> {
         state.held = self.u16()?;
         state.charge = self.f32()?;
         state.rewind = self.f32()?;
+        state.visor = self.f32()?;
         Ok(state)
     }
     fn vector(&mut self) -> Result<[f32; 3], DecodeError> {
@@ -564,7 +567,7 @@ impl ServerMessage {
 }
 
 /// Octets des capacités dans un `Snapshot`.
-const ABILITIES_SIZE: usize = SLOTS * 5 + 2 + 4 + 4;
+const ABILITIES_SIZE: usize = SLOTS * 5 + 2 + 4 + 4 + 4;
 /// Octets d'un tir dans un `Snapshot`.
 const SHOT_SIZE: usize = 4 + 1 + 4 + 36 + 7;
 
@@ -625,7 +628,7 @@ mod tests {
             ClientMessage::Bye,
         ] {
             let bytes = message.encode().unwrap();
-            assert_eq!(&bytes[..4], b"PRM\x05");
+            assert_eq!(&bytes[..4], b"PRM\x06");
             assert_eq!(ClientMessage::decode(&bytes), Ok(message));
         }
     }
@@ -670,6 +673,7 @@ mod tests {
                     ],
                     held: 16,
                     rewind: 0.25,
+                    visor: 1.75,
                     charge: 321.5,
                 },
                 shots: vec![
@@ -715,7 +719,7 @@ mod tests {
             Err(DecodeError::Version(9))
         );
         assert_eq!(
-            ServerMessage::decode(b"PRM\x05\x63"),
+            ServerMessage::decode(b"PRM\x06\x63"),
             Err(DecodeError::Kind(0x63))
         );
         let mut ping = ClientMessage::Ping { id: 1 }.encode().unwrap();

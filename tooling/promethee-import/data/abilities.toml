@@ -33,6 +33,12 @@ effect = "projectile"
 node = "STUStatescriptWeaponProjectileExplosionRing"
 effect = "bomb"
 
+# Visière de Soldat 76 : son graphe vise avec des nœuds que d'autres capacités
+# ont aussi. La fiche donne la durée, le rechargement et l'angle.
+[[ultimate]]
+id = "000000000091"
+effect = "visor"
+
 # Corrections : fiches dont le graphe n'a aucun nœud qui les distingue.
 [[loadout]]
 # Course de Soldat 76 : seulement une vitesse en plus.

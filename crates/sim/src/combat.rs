@@ -7,7 +7,7 @@
 //! des données ([`Weapon`]) : un héros est d'abord un autre jeu de valeurs.
 
 use crate::collision::{CollisionMesh, flags};
-use crate::heroes::Kit;
+use crate::heroes::{Kit, Visor};
 use crate::mover::Mover;
 use crate::{GROUND, PlayerState};
 
@@ -105,10 +105,15 @@ impl WeaponState {
         }
     }
 
-    /// Avance d'un pas l'arme et les roquettes de `kit`.
-    pub fn step(&mut self, kit: &Kit, buttons: u16, dt: f32) -> Fired {
+    /// Avance d'un pas l'arme et les roquettes de `kit` ; `reload` remplace la
+    /// durée de son rechargement.
+    pub fn step(&mut self, kit: &Kit, buttons: u16, dt: f32, reload: Option<f32>) -> Fired {
+        let weapon = Weapon {
+            reload: reload.unwrap_or(kit.weapon.reload),
+            ..kit.weapon
+        };
         let mut fired = Fired {
-            bullet: self.advance(&kit.weapon, buttons, dt),
+            bullet: self.advance(&weapon, buttons, dt),
             ..Fired::default()
         };
         self.rockets = (self.rockets - dt).max(0.0);
@@ -172,6 +177,39 @@ pub fn aim(state: &PlayerState, mover: &Mover) -> ([f32; 3], [f32; 3]) {
         [x, y + mover.eye_height(state.crouch), z],
         [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch],
     )
+}
+
+/// Direction d'une balle guidée ([`Visor`]) : vers le corps de la cible la plus
+/// proche du centre de la vue, parmi celles que rien ne cache. Aucune : `None`,
+/// la balle suit le regard.
+pub fn guided(
+    (origin, direction): ([f32; 3], [f32; 3]),
+    visor: &Visor,
+    range: f32,
+    world: Option<&CollisionMesh>,
+    targets: impl IntoIterator<Item = (u32, [f32; 3])>,
+) -> Option<[f32; 3]> {
+    let edge = (visor.angle * 0.5).to_radians().cos();
+    let mut best: Option<(f32, [f32; 3])> = None;
+    for (id, feet) in targets {
+        let middle = feet[1] + (BODY_LOW + BODY_HIGH) * 0.5;
+        let to = [feet[0] - origin[0], middle - origin[1], feet[2] - origin[2]];
+        let distance = dot(to, to).sqrt();
+        if !(1e-3..=range).contains(&distance) {
+            continue;
+        }
+        let toward = to.map(|k| k / distance);
+        let center = dot(toward, direction);
+        if center < edge || best.is_some_and(|(known, _)| known >= center) {
+            continue;
+        }
+        // Le même rayon que la balle.
+        let seen = trace(origin, toward, range, world, [(id, feet)]);
+        if seen.target.is_some() {
+            best = Some((center, toward));
+        }
+    }
+    best.map(|(_, toward)| toward)
 }
 
 /// Ce qu'un tir a touché.
@@ -399,14 +437,18 @@ mod tests {
         let kit = crate::heroes::SOLDIER_76;
         let mut state = WeaponState::full(&kit.weapon);
         let launched: Vec<usize> = (0..1000)
-            .filter(|_| state.step(&kit, FIRE | ROCKETS, DT).rocket)
+            .filter(|_| state.step(&kit, FIRE | ROCKETS, DT, None).rocket)
             .collect();
         assert_eq!(launched[0], 0);
         let wait = (launched[1] - launched[0]) as f32 * DT;
         assert!((wait - 7.0).abs() < 0.04, "{wait}");
         assert_eq!(launched.len(), 3);
         let mut other = WeaponState::full(&TRAINING_RIFLE);
-        assert!(!other.step(&crate::heroes::TRAINING, ROCKETS, DT).rocket);
+        assert!(
+            !other
+                .step(&crate::heroes::TRAINING, ROCKETS, DT, None)
+                .rocket
+        );
     }
 
     #[test]

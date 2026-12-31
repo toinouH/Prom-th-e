@@ -11,7 +11,7 @@ use std::borrow::Cow;
 
 use crate::collision::CollisionMesh;
 use crate::combat::{FIRE, Fired, RELOAD, ROCKETS, WeaponState};
-use crate::heroes::Kit;
+use crate::heroes::{Kit, UltimateEffect, Visor};
 use crate::{Command, MAX_PITCH, PlayerState, SPRINT, dash, step_at};
 
 /// Bouton de la première capacité (Maj) : le même que la course.
@@ -71,6 +71,8 @@ pub struct AbilityState {
     pub charge: f32,
     /// Secondes restantes d'un retour en arrière ; 0 : aucun.
     pub rewind: f32,
+    /// Et d'une visée automatique.
+    pub visor: f32,
 }
 
 impl AbilityState {
@@ -79,6 +81,7 @@ impl AbilityState {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         self.held == other.held
             && near(self.rewind, other.rewind)
+            && near(self.visor, other.visor)
             && (self.charge - other.charge).abs() < 0.1
             && self
                 .slots
@@ -172,6 +175,12 @@ impl Abilities {
         self.state.rewind > 0.0
     }
 
+    /// Visée automatique en cours, s'il y en a une.
+    pub fn visor(&self, kit: &Kit) -> Option<Visor> {
+        let ultimate = kit.ultimate.as_ref().filter(|_| self.state.visor > 0.0)?;
+        ultimate.effect.visor()
+    }
+
     fn recharge(&mut self, kit: &Kit, dt: f32) {
         for (slot, ability) in self.state.slots.iter_mut().zip(&kit.abilities) {
             let Some(ability) = ability.as_ref().filter(|a| slot.charges < a.charges) else {
@@ -213,7 +222,11 @@ impl Abilities {
     }
 
     /// Charge gagnée en infligeant `damage` : seul celui qui juge le sait.
+    /// Rien ne se gagne pendant qu'elle sert.
     pub fn earn(&mut self, kit: &Kit, damage: f32) {
+        if self.state.visor > 0.0 {
+            return;
+        }
         let cost = kit.ultimate.as_ref().map_or(0.0, |ultimate| ultimate.cost);
         self.state.charge = (self.state.charge + damage).min(cost);
     }
@@ -227,6 +240,10 @@ impl Abilities {
         let asked = buttons & !held & ULTIMATE != 0;
         let gone = ready && asked && !self.rewinding();
         if gone {
+            let effect = kit.ultimate.as_ref().map(|ultimate| ultimate.effect);
+            if let Some(visor) = effect.and_then(UltimateEffect::visor) {
+                self.state.visor = visor.duration;
+            }
             self.state.charge = 0.0;
         }
         gone
@@ -252,6 +269,7 @@ pub fn step_hero(
     world: Option<&CollisionMesh>,
 ) -> (PlayerState, Fired) {
     abilities.recharge(kit, dt);
+    abilities.state.visor = (abilities.state.visor - dt).max(0.0);
     abilities.earn(kit, PASSIVE_CHARGE * dt);
     let held = abilities.state.held;
     let used = abilities.used(kit, command.buttons);
@@ -285,7 +303,7 @@ pub fn step_hero(
                 crouch: point.crouch,
             };
             let hands_off = command.buttons & !(FIRE | RELOAD | ROCKETS);
-            weapon.step(kit, hands_off, dt);
+            weapon.step(kit, hands_off, dt, None);
             if done {
                 *weapon = WeaponState {
                     rockets: weapon.rockets,
@@ -298,7 +316,8 @@ pub fn step_hero(
         None => {
             abilities.state.rewind = 0.0;
             let next = step_at(&start, command, dt, world, &kit.mover, kit.boost(command));
-            (next, weapon.step(kit, command.buttons, dt))
+            let reload = abilities.visor(kit).map(|visor| visor.reload);
+            (next, weapon.step(kit, command.buttons, dt, reload))
         }
     };
     if let Some((window, _)) = rewind.filter(|_| !abilities.rewinding()) {
@@ -385,6 +404,34 @@ mod tests {
             [20.0, 5.0, z],
             [-20.0, 5.0, z],
         ]
+    }
+
+    /// La visière vide la charge, dure ce qu'elle dit, ne se recharge pas
+    /// pendant ce temps et raccourcit le rechargement.
+    #[test]
+    fn a_visor_lasts_and_reloads_faster() {
+        let kit = &crate::heroes::SOLDIER_76;
+        let ultimate = kit.ultimate.as_ref().unwrap();
+        let visor = ultimate.effect.visor().unwrap();
+        let mut weapon = WeaponState::full(&kit.weapon);
+        let mut abilities = Abilities::full(kit);
+        abilities.earn(kit, ultimate.cost);
+        weapon.ammo = 1;
+        let state = PlayerState::at([0.0; 3]);
+        let step = |weapon: &mut WeaponState, abilities: &mut Abilities, buttons| {
+            step_hero(&state, (weapon, abilities), kit, &press(buttons), DT, None).1
+        };
+        assert!(step(&mut weapon, &mut abilities, ULTIMATE | RELOAD).ultimate);
+        assert_eq!(weapon.reload, visor.reload);
+        abilities.earn(kit, 100.0);
+        assert_eq!(abilities.state.charge, 0.0);
+        let mut steps = 0;
+        while abilities.visor(kit).is_some() {
+            step(&mut weapon, &mut abilities, 0);
+            steps += 1;
+        }
+        assert!((steps as f32 * DT - visor.duration).abs() <= 2.0 * DT);
+        assert_eq!(weapon.ammo, kit.weapon.magazine);
     }
 
     #[test]

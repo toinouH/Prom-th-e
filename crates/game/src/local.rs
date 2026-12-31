@@ -181,7 +181,7 @@ impl LocalPlayer {
                 promethee_sim::step_fly(&self.predicted, &command, dt, world, &self.kit.mover);
             self.predicted = next;
             if let Some(weapon) = &mut self.weapon {
-                fired = weapon.step(&self.kit, command.buttons, dt);
+                fired = weapon.step(&self.kit, command.buttons, dt, None);
             }
             if landed {
                 self.flying = false;
