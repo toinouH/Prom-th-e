@@ -18,6 +18,7 @@ use std::{
     thread,
 };
 
+use super::sticky;
 use glow::HasContext;
 use glutin_wgl_sys::wgl_extra::{
     Wgl, CONTEXT_CORE_PROFILE_BIT_ARB, CONTEXT_DEBUG_BIT_ARB, CONTEXT_FLAGS_ARB,
@@ -116,126 +117,6 @@ impl AdapterContext {
     }
 }
 
-/// Prométhée: keeping the context current between two calls.
-///
-/// `wglMakeCurrent` costs far more than most of the calls it wraps. A thread
-/// that calls [`keep_current`] leaves the context current when it unlocks it,
-/// so its next lock is free. Another thread that wants the context says so
-/// ([`WAITERS`]) and gets it at the next unlock, or when the thread stops
-/// keeping it.
-///
-/// The keeping thread must never wait for a thread that wants the context:
-/// here, only pipeline compilation runs elsewhere, and it holds no wgpu lock
-/// while it waits.
-mod sticky {
-    use core::cell::Cell;
-    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
-
-    use parking_lot::{Condvar, Mutex};
-
-    use windows::Win32::Graphics::OpenGL;
-
-    thread_local! {
-        /// This thread asked to keep the context.
-        static KEEP: Cell<bool> = const { Cell::new(false) };
-        /// Context and device left current on this thread.
-        static KEPT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    }
-
-    /// Context left current on a thread that does not hold its lock.
-    static PARKED: Mutex<usize> = Mutex::new(0);
-    static FREED: Condvar = Condvar::new();
-    static WAITERS: AtomicU32 = AtomicU32::new(0);
-
-    static SWITCHES: AtomicU64 = AtomicU64::new(0);
-    static NANOS: AtomicU64 = AtomicU64::new(0);
-    static LOCKS: AtomicU64 = AtomicU64::new(0);
-
-    /// Locks, switches of context, and time spent switching, since last asked.
-    pub fn stats() -> (u64, u64, Duration) {
-        (
-            LOCKS.swap(0, Ordering::Relaxed),
-            SWITCHES.swap(0, Ordering::Relaxed),
-            Duration::from_nanos(NANOS.swap(0, Ordering::Relaxed)),
-        )
-    }
-
-    pub fn timed<T>(switch: impl FnOnce() -> T) -> T {
-        let start = Instant::now();
-        let done = switch();
-        SWITCHES.fetch_add(1, Ordering::Relaxed);
-        NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        done
-    }
-
-    pub fn keep_current(keep: bool) {
-        KEEP.set(keep);
-        if !keep && KEPT.get().0 != 0 {
-            release();
-        }
-    }
-
-    fn release() {
-        // Nothing to do about an error: the next lock reports it.
-        let _ = timed(|| unsafe { OpenGL::wglMakeCurrent(Default::default(), Default::default()) });
-        KEPT.set((0, 0));
-        *PARKED.lock() = 0;
-        FREED.notify_all();
-    }
-
-    /// Is `context` still current here, on `device`?
-    pub fn is_kept(context: usize, device: usize) -> bool {
-        LOCKS.fetch_add(1, Ordering::Relaxed);
-        KEPT.get() == (context, device)
-    }
-
-    /// Another context or device is about to be made current here: it takes
-    /// the place of the kept one.
-    pub fn forget() {
-        if KEPT.get().0 != 0 {
-            KEPT.set((0, 0));
-            *PARKED.lock() = 0;
-            FREED.notify_all();
-        }
-    }
-
-    pub fn parked_elsewhere(context: usize) -> bool {
-        KEPT.get().0 != context && *PARKED.lock() == context
-    }
-
-    /// Waits until the thread that keeps `context` lets it go.
-    pub fn wait(context: usize, limit: Duration) {
-        WAITERS.fetch_add(1, Ordering::SeqCst);
-        let end = Instant::now() + limit;
-        let mut parked = PARKED.lock();
-        let mut stuck = false;
-        while *parked == context && !stuck {
-            stuck = FREED.wait_until(&mut parked, end).timed_out();
-        }
-        drop(parked);
-        WAITERS.fetch_sub(1, Ordering::SeqCst);
-        assert!(!stuck, "Could not get the GL context. This is most-likely a deadlock.");
-    }
-
-    /// Unlocking: `true` if the context stays current on this thread.
-    pub fn park(context: usize, device: usize, allowed: bool) -> bool {
-        if !allowed || !KEEP.get() || WAITERS.load(Ordering::SeqCst) > 0 {
-            if KEPT.get().0 != 0 {
-                KEPT.set((0, 0));
-                *PARKED.lock() = 0;
-                FREED.notify_all();
-            }
-            return false;
-        }
-        KEPT.set((context, device));
-        *PARKED.lock() = context;
-        true
-    }
-}
-
-pub use sticky::{keep_current, stats as context_stats};
-
 /// A guard containing a lock to an [`AdapterContext`], while the GL context is kept current.
 pub struct AdapterContextLock<'a> {
     inner: MutexGuard<'a, Inner>,
@@ -255,7 +136,15 @@ impl<'a> Drop for AdapterContextLock<'a> {
         if let Some(wgl) = &self.inner.context {
             // The device of a window is released after use: never keep that one.
             let own = self.device == self.inner.device.dc;
-            if !sticky::park(wgl.id(), self.device.0 as usize, own) {
+            let kept = own
+                && sticky::park(wgl.id(), self.device.0 as usize, || {
+                    // An error here shows up at the next lock.
+                    let _ = unsafe {
+                        OpenGL::wglMakeCurrent(Default::default(), Default::default())
+                    };
+                });
+            if !kept {
+                sticky::forget();
                 sticky::timed(|| wgl.unmake_current()).unwrap()
             }
         }

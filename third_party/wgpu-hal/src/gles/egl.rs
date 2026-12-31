@@ -2,12 +2,13 @@ use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{ffi, mem::ManuallyDrop, ptr, time::Duration};
 use std::sync::LazyLock;
 
+use super::sticky;
 use glow::HasContext;
 use hashbrown::HashMap;
 use parking_lot::{MappedMutexGuard, Mutex, MutexGuard, RwLock};
 
 /// The amount of time to wait while trying to obtain a lock to the adapter context
-const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
+const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 10;
 
 const EGL_CONTEXT_FLAGS_KHR: i32 = 0x30FC;
 const EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR: i32 = 0x0001;
@@ -252,6 +253,7 @@ impl Drop for AdapterContext {
         // requires the context to be current when anything that may be holding
         // the `Arc<AdapterShared>` is dropped.
         let _guard = self.egl.as_ref().map(|egl| {
+            sticky::forget();
             egl.make_current();
             CurrentGuard(egl)
         });
@@ -262,6 +264,7 @@ impl Drop for AdapterContext {
 }
 
 struct EglContextLock<'a> {
+    context: usize,
     instance: &'a Arc<EglInstance>,
     display: khronos_egl::Display,
 }
@@ -284,8 +287,15 @@ impl<'a> core::ops::Deref for AdapterContextLock<'a> {
 impl<'a> Drop for AdapterContextLock<'a> {
     fn drop(&mut self) {
         if let Some(egl) = self.egl.take() {
-            if let Err(err) = egl.instance.make_current(egl.display, None, None, None) {
-                log::error!("Failed to make EGL context current: {err:?}");
+            let (instance, display) = (egl.instance.clone(), egl.display);
+            let unmake = move || {
+                if let Err(err) = instance.make_current(display, None, None, None) {
+                    log::error!("Failed to make EGL context current: {err:?}");
+                }
+            };
+            if !sticky::park(egl.context, 0, unmake.clone()) {
+                sticky::forget();
+                sticky::timed(unmake);
             }
         }
     }
@@ -315,16 +325,29 @@ impl AdapterContext {
     /// do rendering.
     #[track_caller]
     pub fn lock<'a>(&'a self) -> AdapterContextLock<'a> {
-        let glow = self
-            .glow
-            // Don't lock forever. If it takes longer than 1 second to get the lock we've got a
-            // deadlock and should panic to show where we got stuck
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let context = self.raw_context() as usize;
+        let limit = Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS);
+        let glow = loop {
+            let glow = self
+                .glow
+                // Don't lock forever. If it takes longer than this to get the lock we've got a
+                // deadlock and should panic to show where we got stuck
+                .try_lock_for(limit)
+                .expect("Could not lock adapter context. This is most-likely a deadlock.");
+            if self.egl.is_none() || !sticky::parked_elsewhere(context) {
+                break glow;
+            }
+            drop(glow);
+            sticky::wait(context, limit);
+        };
 
         let egl = self.egl.as_ref().map(|egl| {
-            egl.make_current();
+            if !sticky::is_kept(context, 0) {
+                sticky::forget();
+                sticky::timed(|| egl.make_current());
+            }
             EglContextLock {
+                context,
                 instance: &egl.instance,
                 display: egl.display,
             }
@@ -1120,6 +1143,8 @@ impl Surface {
             "Surface has no swap-chain configured",
         ))?;
 
+        // The surface takes the place of the context kept on this thread.
+        sticky::forget();
         self.egl
             .instance
             .make_current(

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use bevy::core_pipeline::Core2d;
 use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use bevy::render::RenderSystems;
 use bevy::render::renderer::{RenderAdapter, RenderGraph};
 use bevy::render::{Render, RenderApp, RenderStartup};
@@ -86,7 +86,7 @@ impl Plugin for PrometheeRenderPlugin {
         triangle::build(app, shaders.handles[TRIANGLE.name].clone());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(RenderStartup, render_on_one_thread);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             render_app.add_systems(
                 Render,
                 (
@@ -99,9 +99,9 @@ impl Plugin for PrometheeRenderPlugin {
     }
 }
 
-/// OpenGL sous Windows : le contexte reste pris pendant toute une image, au
+/// OpenGL : le contexte reste pris pendant toute une image, au
 /// lieu d'être rendu et repris à chaque appel (voir third_party/wgpu-hal).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod gl_context {
     use bevy::prelude::*;
     use bevy::render::renderer::RenderAdapter;

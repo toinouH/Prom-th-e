@@ -86,6 +86,8 @@ mod egl;
 mod emscripten;
 #[cfg(webgl)]
 mod web;
+#[cfg(any(windows, not(webgl)))]
+mod sticky;
 #[cfg(windows)]
 mod wgl;
 
@@ -96,6 +98,8 @@ mod device;
 mod fence;
 mod queue;
 
+#[cfg(any(windows, not(webgl)))]
+pub use self::sticky::{context_stats, keep_current};
 pub use fence::Fence;
 
 #[cfg(not(any(windows, webgl)))]
@@ -111,7 +115,7 @@ pub use self::web::{Instance, Surface};
 #[cfg(windows)]
 use self::wgl::AdapterContext;
 #[cfg(windows)]
-pub use self::wgl::{context_stats, keep_current, Instance, Surface};
+pub use self::wgl::{Instance, Surface};
 
 use alloc::{boxed::Box, string::String, string::ToString as _, sync::Arc, vec::Vec};
 use core::{
