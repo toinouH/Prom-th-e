@@ -638,6 +638,8 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         ("sneak", "crouch_0"),
         ("jump", "leap"),
         ("land", "land"),
+        // Sur place, elle ne dit parfois rien.
+        ("land", "land_0"),
         ("throw", "ultimate"),
     ] {
         let mut sides = [Vec::new(), Vec::new()]
@@ -671,7 +673,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
             pause: None,
         };
         if heard != Heard::default() {
-            sounds.insert(role.to_owned(), heard);
+            sounds.entry(role.to_owned()).or_insert(heard);
         }
     }
 
