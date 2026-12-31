@@ -798,6 +798,8 @@ struct Batch {
     mesh: usize,
     part: usize,
     instances: std::ops::Range<u32>,
+    /// Fin des premières, celles qui cachent d'autres objets.
+    hides: u32,
 }
 
 struct GpuMesh {
@@ -827,7 +829,7 @@ struct ModelKey {
     samples: u32,
     /// Pipeline des couches superposées.
     overlay: bool,
-    /// Profondeur seule, avant les couleurs.
+    /// Profondeur seule des objets qui en cachent d'autres.
     depth: bool,
     reflections: Reflections,
 }
@@ -837,7 +839,8 @@ struct ModelKey {
 struct ModelView {
     pipeline: CachedRenderPipelineId,
     overlay: CachedRenderPipelineId,
-    before: CachedRenderPipelineId,
+    /// Profondeur des objets qui cachent, avant les couleurs.
+    depth_first: CachedRenderPipelineId,
     key: ModelKey,
     depth: TextureView,
     /// Taille et échantillons de la cible de Bevy, et réglages appliqués.
@@ -1084,11 +1087,6 @@ fn forget_model_views(mut commands: Commands, views: Query<Entity, With<ModelVie
     }
 }
 
-fn prepass() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PROMETHEE_PREPASS").is_some())
-}
-
 impl SpecializedRenderPipeline for ModelPipeline {
     type Key = ModelKey;
 
@@ -1106,14 +1104,18 @@ impl SpecializedRenderPipeline for ModelPipeline {
         };
         RenderPipelineDescriptor {
             label: Some("model".into()),
-            // Groupe 2 (occlusion) : même forme que le groupe 1 (couleur).
-            layout: [
-                self.layout.clone(),
-                self.textures_layout.clone(),
-                self.textures_layout.clone(),
-                self.detail_layout.clone(),
-            ][..if key.depth { 1 } else { 4 }]
-                .to_vec(),
+            // Groupe 2 (occlusion) : même forme que le groupe 1 (couleur). La
+            // profondeur seule n'a pas besoin des textures.
+            layout: if key.depth {
+                vec![self.layout.clone()]
+            } else {
+                vec![
+                    self.layout.clone(),
+                    self.textures_layout.clone(),
+                    self.textures_layout.clone(),
+                    self.detail_layout.clone(),
+                ]
+            },
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some(vertex.name.into()),
@@ -1175,7 +1177,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 depth_write_enabled: Some(!key.overlay),
                 // Profondeur inversée : plus grand = plus proche. Une couche
                 // superposée passe à égalité et est un peu avancée.
-                depth_compare: Some(if key.overlay || (prepass() && !key.depth) {
+                depth_compare: Some(if key.overlay {
                     CompareFunction::GreaterEqual
                 } else {
                     CompareFunction::Greater
@@ -1185,6 +1187,14 @@ impl SpecializedRenderPipeline for ModelPipeline {
                     DepthBiasState {
                         constant: 8,
                         slope_scale: 1.0,
+                        clamp: 0.0,
+                    }
+                } else if key.depth {
+                    // Un rien plus loin que la surface elle-même, qui passe
+                    // donc devant malgré les arrondis des deux calculs.
+                    DepthBiasState {
+                        constant: -4,
+                        slope_scale: -1.0,
                         clamp: 0.0,
                     }
                 } else {
@@ -1726,8 +1736,10 @@ fn group(
     }
 }
 
-/// Pas, en mètres, du point d'où se compte l'ordre des lots.
-const ORDER_STEP: f32 = 2.0;
+/// Un objet en cache d'autres si son rayon dépasse cette part de sa distance.
+const HIDING: f32 = 0.25;
+/// Pas, en mètres, du point d'où se compte cette distance.
+const HIDING_STEP: f32 = 2.0;
 
 /// Téléverse les maillages nouveaux, libère ceux qui ne servent plus, range
 /// les instances par lot et écrit celles que la caméra peut voir.
@@ -1881,24 +1893,23 @@ fn upload_scene(
     let visible =
         |entry: &Entry| entry.shown != Shown::Shadow && frustum.sees(entry.center, entry.radius);
 
-    // Lots opaques : du plus proche au plus lointain. Un pixel caché par un mur
-    // n'est alors ni éclairé ni texturé ; dans une salle, c'est l'essentiel de
-    // l'image. Lots superposés : par (tableau, maillage, partie), leur ordre
-    // d'avant. La distance se compte d'un point qui n'avance que tous les
-    // `ORDER_STEP` mètres : le tampon n'est pas réécrit à chaque pas.
-    let from = (camera.eye / ORDER_STEP).round() * ORDER_STEP;
-    let away = |entry: &Entry| (entry.center.distance(from) - entry.radius).max(0.0);
-    let sources = fixed.batches.iter().map(|batch| (batch, 0));
-    let sources = sources.chain(mobile.batches.iter().map(|batch| (batch, 1)));
-    let mut keys: Vec<(bool, u32, GroupKey, u8)> = sources
-        .map(|((key, entries), source)| {
-            let opaque = key.0 == 0;
-            let nearest = entries.iter().filter(|entry| visible(entry)).map(away);
-            // En centimètres : un ordre total, et stable.
-            let nearest = nearest.fold(f32::INFINITY, f32::min) * 100.0;
-            let rank = if opaque { nearest as u32 } else { 0 };
-            (!opaque, rank, *key, source)
-        })
+    // Ceux qui en cachent d'autres : grands à l'écran. Leur profondeur est
+    // dessinée d'abord ; ce qui est derrière n'est alors ni éclairé ni texturé.
+    // Dans une salle, c'est l'essentiel de l'image. La distance se compte d'un
+    // point qui n'avance que par pas : l'ordre, donc le tampon, reste stable.
+    let from = (camera.eye / HIDING_STEP).round() * HIDING_STEP;
+    let hides = |entry: &Entry| {
+        entry.shown == Shown::Everywhere
+            && entry.radius >= HIDING * (entry.center.distance(from) - entry.radius).max(1.0)
+    };
+
+    // Lots opaques et superposés : carte et mobiles, par (passe, tableau,
+    // maillage, partie) pour changer de tableau aussi rarement que possible.
+    let mut keys: Vec<(GroupKey, u8)> = fixed
+        .batches
+        .keys()
+        .map(|k| (*k, 0))
+        .chain(mobile.batches.keys().map(|k| (*k, 1)))
         .collect();
     keys.sort_unstable();
     let mut batches = Vec::with_capacity(keys.len());
@@ -1908,7 +1919,11 @@ fn upload_scene(
     let mut push =
         |key: GroupKey, entries: &mut dyn Iterator<Item = &Entry>, bytes: &mut Vec<u8>| {
             let start = next;
+            let mut hiding = 0;
             for entry in entries {
+                if hiding == next - start && hides(entry) {
+                    hiding += 1;
+                }
                 for value in entry.record {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
@@ -1924,23 +1939,23 @@ fn upload_scene(
                     mesh,
                     part,
                     instances: start..next,
+                    hides: next.min(start + hiding),
                 });
             }
         };
-    let mut seen: Vec<&Entry> = Vec::new();
-    for (overlay, _, key, source) in keys {
+    for (key, source) in keys {
         let entries = if source == 0 {
             &fixed.batches[&key]
         } else {
             &mobile.batches[&key]
         };
         count += entries.len();
-        seen.clear();
-        seen.extend(entries.iter().filter(|entry| visible(entry)));
-        if !overlay {
-            seen.sort_by(|a, b| away(a).total_cmp(&away(b)));
-        }
-        push(key, &mut seen.iter().copied(), &mut bytes);
+        // Ceux qui cachent d'abord : ils se dessinent en une fois.
+        let seen = || entries.iter().filter(|entry| visible(entry));
+        let mut seen = seen()
+            .filter(|entry| hides(entry))
+            .chain(seen().filter(|entry| !hides(entry)));
+        push(key, &mut seen, &mut bytes);
     }
     // Translucides visibles, de la plus lointaine à la plus proche.
     let mut translucent: Vec<&(GroupKey, Entry)> = fixed
@@ -2358,7 +2373,7 @@ fn prepare_model(
         if let Some(view) = current.filter(|v| v.key.format == format && v.full == full) {
             waiting |= !ready(view.pipeline)
                 || !ready(view.overlay)
-                || !ready(view.before)
+                || !ready(view.depth_first)
                 || view.reduced.as_ref().is_some_and(|r| !ready(r.pipeline));
             continue;
         }
@@ -2380,7 +2395,7 @@ fn prepare_model(
                 ..key
             },
         );
-        let before =
+        let depth_first =
             pipelines.specialize(&pipeline_cache, &pipeline, ModelKey { depth: true, ..key });
         // Autre réglage pour la même cible : l'ancien rendu reste à l'écran
         // tant que les shaders du nouveau se compilent, au lieu d'une image
@@ -2394,7 +2409,8 @@ fn prepare_model(
                     resolution::upscale_pipeline(&pipeline_cache, shader, format, full.1)
                 })
         });
-        let all_ready = ready(id) && ready(overlay) && ready(before) && upscale.is_none_or(ready);
+        let all_ready =
+            ready(id) && ready(overlay) && ready(depth_first) && upscale.is_none_or(ready);
         waiting |= !all_ready;
         if !all_ready
             && current.is_some_and(|view| {
@@ -2421,7 +2437,7 @@ fn prepare_model(
         commands.entity(entity).insert(ModelView {
             pipeline: id,
             overlay,
-            before,
+            depth_first,
             key,
             depth,
             full,
@@ -2458,9 +2474,10 @@ fn draw_model(
     if pipeline.batches.is_empty() {
         return;
     }
-    let (Some(render_pipeline), Some(overlay_pipeline)) = (
+    let (Some(render_pipeline), Some(overlay_pipeline), Some(depth_first)) = (
         pipeline_cache.get_render_pipeline(model_view.pipeline),
         pipeline_cache.get_render_pipeline(model_view.overlay),
+        pipeline_cache.get_render_pipeline(model_view.depth_first),
     ) else {
         return; // pipelines encore en compilation
     };
@@ -2595,10 +2612,7 @@ fn draw_model(
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 
-    if prepass() {
-        let Some(before) = pipeline_cache.get_render_pipeline(model_view.before) else {
-            return;
-        };
+    {
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -2613,25 +2627,27 @@ fn draw_model(
                 }),
                 ..default()
             });
-        pass.set_pipeline(before);
+        pass.set_pipeline(depth_first);
         pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
-        let mut bound = None;
+        let mut bound_mesh = None;
         for batch in pipeline.batches.iter().filter(|batch| !batch.overlay) {
             let Some(mesh) = pipeline.meshes.get(&batch.mesh) else {
                 continue;
             };
-            let Some(indices) = mesh.parts.get(batch.part).filter(|r| !r.is_empty()) else {
+            let indices = mesh.parts.get(batch.part).filter(|r| !r.is_empty());
+            let hiding = batch.hides - batch.instances.start;
+            let Some(indices) = indices.filter(|_| hiding > 0) else {
                 continue;
             };
-            if bound != Some(batch.mesh) {
+            if bound_mesh != Some(batch.mesh) {
                 pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
                 pass.set_index_buffer((*mesh.indices).slice(..), IndexFormat::Uint32);
-                bound = Some(batch.mesh);
+                bound_mesh = Some(batch.mesh);
             }
             let start = u64::from(batch.instances.start) * INSTANCE_SIZE;
-            let end = u64::from(batch.instances.end) * INSTANCE_SIZE;
+            let end = u64::from(batch.hides) * INSTANCE_SIZE;
             pass.set_vertex_buffer(1, (**instances).slice(start..end));
-            pass.draw_indexed(indices.clone(), 0, 0..batch.instances.len() as u32);
+            pass.draw_indexed(indices.clone(), 0, 0..hiding);
         }
     }
 
@@ -2647,11 +2663,7 @@ fn draw_model(
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &model_view.depth,
                 depth_ops: Some(Operations {
-                    load: if prepass() {
-                        LoadOp::Load
-                    } else {
-                        LoadOp::Clear(0.0)
-                    },
+                    load: LoadOp::Load,
                     store: StoreOp::Discard,
                 }),
                 stencil_ops: None,
