@@ -25,9 +25,8 @@ use bevy::ui_widgets::{
 };
 use bevy::window::{CursorOptions, PrimaryWindow};
 
-use crate::config::Graphics;
 use crate::sandbox::{self, Input};
-use crate::settings::{self, Row};
+use crate::settings::{self, Live, Row, Settings};
 
 const PANEL: Color = Color::srgba(0.035, 0.05, 0.08, 0.93);
 const BUTTON: Color = Color::srgb(0.11, 0.14, 0.20);
@@ -174,15 +173,13 @@ fn on_activate(
     event: On<Activate>,
     (choices, actions): (Query<&Choice>, Query<&Action>),
     mut menu: ResMut<Menu>,
-    mut graphics: ResMut<Graphics>,
+    mut live: Live,
     mut input: ResMut<Input>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if let Ok(Choice(row, index)) = choices.get(event.entity) {
-        change(&mut menu, &mut graphics, |graphics| {
-            row.choose(graphics, *index);
-        });
+        menu.unsaved |= live.change(|settings| row.choose(settings, *index));
     }
     match actions.get(event.entity) {
         Ok(Action::Resume) => {
@@ -200,28 +197,17 @@ fn on_slide(
     event: On<ValueChange<f32>>,
     gauges: Query<&Gauge>,
     mut menu: ResMut<Menu>,
-    mut graphics: ResMut<Graphics>,
+    mut live: Live,
 ) {
     if let Ok(Gauge(row)) = gauges.get(event.source) {
-        change(&mut menu, &mut graphics, |graphics| {
-            row.set_value(graphics, event.value);
-        });
-    }
-}
-
-/// Modifie les réglages ; rien n'est signalé si la valeur était déjà là.
-fn change(menu: &mut Menu, graphics: &mut ResMut<Graphics>, edit: impl FnOnce(&mut Graphics)) {
-    let mut next = (**graphics).clone();
-    edit(&mut next);
-    if graphics.set_if_neq(next) {
-        menu.unsaved = true;
+        menu.unsaved |= live.change(|settings| row.set_value(settings, event.value));
     }
 }
 
 /// Crée ou retire le panneau, à l'échelle de la fenêtre.
 fn show(
     mut commands: Commands,
-    (mut menu, fonts, graphics): (ResMut<Menu>, Res<Fonts>, Res<Graphics>),
+    (mut menu, fonts, live): (ResMut<Menu>, Res<Fonts>, Live),
     panels: Query<Entity, With<Panel>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     (mut scale, mut picking): (ResMut<UiScale>, ResMut<PickingSettings>),
@@ -246,7 +232,7 @@ fn show(
         }
     }
     match (menu.open, panels.iter().next()) {
-        (true, None) => spawn_panel(&mut commands, &fonts, &graphics),
+        (true, None) => spawn_panel(&mut commands, &fonts, &live.now()),
         (false, Some(panel)) => {
             commands.entity(panel).despawn();
             // Sinon Espace, en jeu, irait encore au dernier bouton.
@@ -279,7 +265,7 @@ fn button_node() -> impl Bundle {
     )
 }
 
-fn spawn_panel(commands: &mut Commands, fonts: &Fonts, graphics: &Graphics) {
+fn spawn_panel(commands: &mut Commands, fonts: &Fonts, settings: &Settings) {
     let panel = Node {
         position_type: PositionType::Absolute,
         left: px(0),
@@ -330,7 +316,7 @@ fn spawn_panel(commands: &mut Commands, fonts: &Fonts, graphics: &Graphics) {
                             label(title, &fonts.bold, 20.0, CHOSEN),
                         ));
                         for row in rows {
-                            spawn_row(list, *row, fonts, graphics);
+                            spawn_row(list, *row, fonts, settings);
                         }
                     }
                 });
@@ -361,7 +347,7 @@ fn spawn_panel(commands: &mut Commands, fonts: &Fonts, graphics: &Graphics) {
         });
 }
 
-fn spawn_row(list: &mut ChildSpawnerCommands, row: Row, fonts: &Fonts, graphics: &Graphics) {
+fn spawn_row(list: &mut ChildSpawnerCommands, row: Row, fonts: &Fonts, settings: &Settings) {
     list.spawn(Node {
         align_items: AlignItems::Center,
         justify_content: JustifyContent::SpaceBetween,
@@ -413,7 +399,7 @@ fn spawn_row(list: &mut ChildSpawnerCommands, row: Row, fonts: &Fonts, graphics:
                             track_click: TrackClick::Snap,
                             ..default()
                         },
-                        SliderValue(row.value(graphics)),
+                        SliderValue(row.value(settings)),
                         SliderRange::new(range.min, range.max),
                         SliderStep(range.step),
                         Hovered::default(),
@@ -469,7 +455,7 @@ fn spawn_row(list: &mut ChildSpawnerCommands, row: Row, fonts: &Fonts, graphics:
                             margin: UiRect::left(px(12)),
                             ..default()
                         },
-                        label(row.text(graphics), &fonts.regular, 20.0, TEXT),
+                        label(row.text(settings), &fonts.regular, 20.0, TEXT),
                     ));
                 });
             }
@@ -483,13 +469,14 @@ type MenuButton = Or<(With<Choice>, With<Action>)>;
 /// Couleur des boutons, d'après les réglages : qu'ils viennent du menu ou des
 /// touches.
 fn paint_buttons(
-    graphics: Res<Graphics>,
+    live: Live,
     mut buttons: Query<(&Hovered, &mut BackgroundColor, &Children, Option<&Choice>), MenuButton>,
     mut colors: Query<&mut TextColor>,
 ) {
+    let settings = live.now();
     for (hovered, mut background, parts, choice) in &mut buttons {
         let chosen =
-            choice.is_some_and(|Choice(row, index)| row.selected(&graphics) == Some(*index));
+            choice.is_some_and(|Choice(row, index)| row.selected(&settings) == Some(*index));
         let (fill, text) = match (chosen, hovered.get()) {
             (true, false) => (CHOSEN, TEXT_CHOSEN),
             (true, true) => (CHOSEN_HOVER, TEXT_CHOSEN),
@@ -520,14 +507,15 @@ fn paint_focus(
 /// Place des curseurs et texte de leur valeur.
 fn paint_gauges(
     mut commands: Commands,
-    graphics: Res<Graphics>,
+    live: Live,
     gauges: Query<(Entity, &Gauge, &SliderValue, &SliderRange)>,
     children: Query<&Children>,
     mut thumbs: Query<&mut Node, With<SliderThumb>>,
     mut texts: Query<(&GaugeText, &mut Text)>,
 ) {
+    let settings = live.now();
     for (entity, Gauge(row), shown, range) in &gauges {
-        let value = SliderValue(row.value(&graphics));
+        let value = SliderValue(row.value(&settings));
         if *shown != value {
             commands.entity(entity).insert(value);
         }
@@ -541,7 +529,7 @@ fn paint_gauges(
         }
     }
     for (GaugeText(row), mut text) in &mut texts {
-        let value = row.text(&graphics);
+        let value = row.text(&settings);
         if text.0 != value {
             text.0 = value;
         }
@@ -568,7 +556,7 @@ fn show_fps(
 
 /// Enregistre à la fermeture du menu, ou du jeu menu ouvert, ce que le joueur
 /// a changé dans le menu.
-fn store(mut menu: ResMut<Menu>, graphics: Res<Graphics>, mut exits: MessageReader<AppExit>) {
+fn store(mut menu: ResMut<Menu>, live: Live, mut exits: MessageReader<AppExit>) {
     let leaving = exits.read().count() > 0;
     if !menu.unsaved || (menu.open && !leaving) {
         return;
@@ -576,19 +564,20 @@ fn store(mut menu: ResMut<Menu>, graphics: Res<Graphics>, mut exits: MessageRead
     menu.unsaved = false;
     #[cfg(not(target_arch = "wasm32"))]
     match crate::config::path() {
-        Some(path) => match crate::config::save(&path, &graphics) {
+        Some(path) => match crate::config::save(&path, &live.now()) {
             Ok(()) => info!("réglages enregistrés : {}", path.display()),
             Err(error) => error!("réglages non enregistrés : {} : {error}", path.display()),
         },
         None => error!("réglages non enregistrés : emplacement inconnu"),
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = graphics;
+    let _ = live;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Graphics;
 
     /// Client sans fenêtre ni carte graphique, avec le seul menu.
     fn app() -> App {
@@ -603,6 +592,7 @@ mod tests {
             .init_resource::<PickingSettings>()
             .init_resource::<Input>()
             .insert_resource(Graphics::default())
+            .init_resource::<client_audio::Audio>()
             .insert_resource(Graphics::default().lighting(true))
             .insert_resource(Graphics::default().resolution())
             .add_plugins(MenuPlugin);

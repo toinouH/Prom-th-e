@@ -76,6 +76,13 @@ light_scale = 1.0
 sun_azimuth = 30.0
 sun_elevation = 50.0
 
+[audio]
+# Volume, de 0 à 1.
+volume = 0.6
+# Écoute : "studio" (sans retouche), "headphones" (son 3D au casque, plus lourd
+# pour le processeur) ou "speakers" (gauche et droite bien séparées).
+profile = "studio"
+
 [assets]
 # Dossier du contenu installé (héros, maps), relatif à l'exécutable ou absolu.
 # Chaque paquet y est rangé dans heroes/<nom>/ ou maps/<nom>/, avec son

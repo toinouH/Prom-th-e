@@ -1,14 +1,48 @@
 // SPDX-License-Identifier: MIT
-//! Réglages graphiques en cours de jeu.
+//! Réglages en cours de jeu.
 //!
-//! [`Graphics`] est la seule source : le menu et les touches la modifient, et
-//! [`apply`] la reporte au rendu, à la fenêtre et au limiteur. Chaque ligne du
+//! [`Graphics`] et [`Audio`] sont la seule source : le menu et les touches les
+//! modifient ([`Live`]). Le moteur de son lit la seconde ; [`apply`] reporte la
+//! première au rendu, à la fenêtre et au limiteur. Chaque ligne du
 //! menu est une [`Row`] : ajouter un réglage, c'est ajouter une ligne ici.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, PrimaryWindow};
+use client_audio::{Audio, Profile};
 
 use crate::config::{Graphics, LightingSetting, QualitySetting, ReflectionSetting, ShadowSetting};
+
+/// Tout ce que le menu règle.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub graphics: Graphics,
+    pub audio: Audio,
+}
+
+/// Les réglages en vigueur.
+#[derive(SystemParam)]
+pub struct Live<'w> {
+    graphics: ResMut<'w, Graphics>,
+    audio: ResMut<'w, Audio>,
+}
+
+impl Live<'_> {
+    pub fn now(&self) -> Settings {
+        Settings {
+            graphics: self.graphics.clone(),
+            audio: *self.audio,
+        }
+    }
+
+    /// Modifie les réglages ; faux si rien n'a changé.
+    pub fn change(&mut self, edit: impl FnOnce(&mut Settings)) -> bool {
+        let mut next = self.now();
+        edit(&mut next);
+        let graphics = self.graphics.set_if_neq(next.graphics);
+        self.audio.set_if_neq(next.audio) || graphics
+    }
+}
 
 /// Un réglage du menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +63,8 @@ pub enum Row {
     LightScale,
     SunAzimuth,
     SunElevation,
+    Volume,
+    Listening,
 }
 
 /// Bornes et pas d'un curseur.
@@ -53,11 +89,13 @@ const BACKENDS: (&[&str], &[&str]) = (&["auto", "metal"], &["Auto", "Metal"]);
 const BACKENDS: (&[&str], &[&str]) = (&["auto"], &["Auto (WebGPU)"]);
 #[cfg(not(any(windows, target_os = "macos", target_arch = "wasm32")))]
 const BACKENDS: (&[&str], &[&str]) = (&["auto", "vulkan", "gl"], &["Auto", "Vulkan", "OpenGL"]);
+/// Profils d'écoute, dans l'ordre du menu.
+const PROFILES: [Profile; 3] = [Profile::Studio, Profile::Headphones, Profile::Speakers];
 const ON_OFF: [&str; 2] = ["Non", "Oui"];
 
 impl Row {
     /// Lignes par rubrique, dans l'ordre du menu.
-    pub const SECTIONS: [(&str, &[Self]); 3] = [
+    pub const SECTIONS: [(&str, &[Self]); 4] = [
         (
             "Qualité",
             &[
@@ -78,6 +116,7 @@ impl Row {
             "Éclairage de la carte",
             &[Self::LightScale, Self::SunAzimuth, Self::SunElevation],
         ),
+        ("Son", &[Self::Volume, Self::Listening]),
     ];
 
     pub fn label(self) -> &'static str {
@@ -98,6 +137,8 @@ impl Row {
             Self::LightScale => "Intensité des lampes",
             Self::SunAzimuth => "Direction du soleil",
             Self::SunElevation => "Hauteur du soleil",
+            Self::Volume => "Volume",
+            Self::Listening => "Écoute",
         }
     }
 
@@ -111,18 +152,20 @@ impl Row {
             Self::Reflections => &["Non", "Simples", "Moyens"],
             Self::MaxFps => &["30", "60", "120", "240", "Sans limite"],
             Self::Backend => BACKENDS.1,
+            Self::Listening => &["Référence studio", "Casque 3D", "Enceintes"],
             Self::Antialiasing
             | Self::Relief
             | Self::Occlusion
             | Self::SkyAmbient
             | Self::LampShadows
             | Self::Vsync => &ON_OFF,
-            Self::LightScale | Self::SunAzimuth | Self::SunElevation => &[],
+            Self::LightScale | Self::SunAzimuth | Self::SunElevation | Self::Volume => &[],
         }
     }
 
     /// Choix actuel ; `None` si la valeur du fichier n'est pas proposée.
-    pub fn selected(self, g: &Graphics) -> Option<usize> {
+    pub fn selected(self, settings: &Settings) -> Option<usize> {
+        let g = &settings.graphics;
         match self {
             Self::Quality => Some(match g.quality {
                 QualitySetting::Low => 0,
@@ -162,16 +205,20 @@ impl Row {
                 let name = g.backend.trim().to_ascii_lowercase();
                 BACKENDS.0.iter().position(|b| *b == name)
             }
-            Self::LightScale | Self::SunAzimuth | Self::SunElevation => None,
+            Self::Listening => PROFILES
+                .iter()
+                .position(|profile| *profile == settings.audio.profile),
+            Self::LightScale | Self::SunAzimuth | Self::SunElevation | Self::Volume => None,
         }
     }
 
     /// Prend le choix `index`. Modifier un réglage que la qualité globale fixe
     /// la fait passer à « personnalisée ».
-    pub fn choose(self, g: &mut Graphics, index: usize) {
+    pub fn choose(self, settings: &mut Settings, index: usize) {
         if index >= self.options().len() {
             return;
         }
+        let g = &mut settings.graphics;
         let on = index == 1;
         match self {
             Self::Quality => {
@@ -215,7 +262,8 @@ impl Row {
             Self::MaxFps => g.max_fps = LIMITS[index],
             Self::Vsync => g.vsync = on,
             Self::Backend => g.backend = BACKENDS.0[index].to_owned(),
-            Self::LightScale | Self::SunAzimuth | Self::SunElevation => {}
+            Self::Listening => settings.audio.profile = PROFILES[index],
+            Self::LightScale | Self::SunAzimuth | Self::SunElevation | Self::Volume => {}
         }
         if matches!(
             self,
@@ -231,10 +279,12 @@ impl Row {
     }
 
     /// Choix suivant, en boucle.
-    pub fn cycle(self, g: &mut Graphics) {
+    pub fn cycle(self, settings: &mut Settings) {
         let count = self.options().len().max(1);
-        let next = self.selected(g).map_or(0, |index| (index + 1) % count);
-        self.choose(g, next);
+        let next = self
+            .selected(settings)
+            .map_or(0, |index| (index + 1) % count);
+        self.choose(settings, next);
     }
 
     /// Bornes d'un curseur ; `None` pour une liste de choix.
@@ -244,40 +294,47 @@ impl Row {
             Self::LightScale => range(0.0, 5.0, 0.1),
             Self::SunAzimuth => range(0.0, 360.0, 5.0),
             Self::SunElevation => range(5.0, 90.0, 5.0),
+            Self::Volume => range(0.0, 1.0, 0.05),
             _ => None,
         }
     }
 
-    pub fn value(self, g: &Graphics) -> f32 {
+    pub fn value(self, settings: &Settings) -> f32 {
+        let g = &settings.graphics;
         match self {
             Self::LightScale => g.light_scale,
             Self::SunAzimuth => g.sun_azimuth,
             Self::SunElevation => g.sun_elevation,
+            Self::Volume => settings.audio.volume,
             _ => 0.0,
         }
     }
 
     /// Place un curseur, arrondi à son pas.
-    pub fn set_value(self, g: &mut Graphics, value: f32) {
+    pub fn set_value(self, settings: &mut Settings, value: f32) {
         let Some(range) = self.range().filter(|_| value.is_finite()) else {
             return;
         };
         let value = ((value / range.step).round() * range.step).clamp(range.min, range.max);
+        let g = &mut settings.graphics;
         match self {
             Self::LightScale => g.light_scale = value,
             Self::SunAzimuth => g.sun_azimuth = value,
             Self::SunElevation => g.sun_elevation = value,
+            Self::Volume => settings.audio.volume = value,
             _ => {}
         }
     }
 
     /// Valeur actuelle, telle qu'affichée.
-    pub fn text(self, g: &Graphics) -> String {
+    pub fn text(self, settings: &Settings) -> String {
+        let g = &settings.graphics;
         match self {
             Self::LightScale => format!("× {:.1}", g.light_scale),
             Self::SunAzimuth => format!("{:.0}°", g.sun_azimuth),
             Self::SunElevation => format!("{:.0}°", g.sun_elevation),
-            _ => match self.selected(g) {
+            Self::Volume => format!("{:.0} %", settings.audio.volume * 100.0),
+            _ => match self.selected(settings) {
                 Some(index) => self.options()[index].to_owned(),
                 None => "autre".to_owned(),
             },
@@ -302,11 +359,11 @@ const SHORTCUTS: [(KeyCode, &str, Row); 9] = [
 /// - [`SHORTCUTS`] : choix suivant ;
 /// - F8 / F9 : intensité des lampes ÷ ou × 1,25 ;
 /// - [ / ] : soleil tourné de 15° (azimut), avec Maj : hauteur ± 5°.
-pub fn shortcuts(keys: Res<ButtonInput<KeyCode>>, mut graphics: ResMut<Graphics>) {
+pub fn shortcuts(keys: Res<ButtonInput<KeyCode>>, mut live: Live) {
     for (key, name, row) in SHORTCUTS {
         if keys.just_pressed(key) {
-            row.cycle(&mut graphics);
-            info!("{} : {} ({name})", row.label(), row.text(&graphics));
+            live.change(|settings| row.cycle(settings));
+            info!("{} : {} ({name})", row.label(), row.text(&live.now()));
         }
     }
     let direction = |down, up| match (keys.just_pressed(down), keys.just_pressed(up)) {
@@ -314,6 +371,7 @@ pub fn shortcuts(keys: Res<ButtonInput<KeyCode>>, mut graphics: ResMut<Graphics>
         (false, true) => Some(1.0),
         _ => None,
     };
+    let graphics = &mut live.graphics;
     if let Some(way) = direction(KeyCode::F8, KeyCode::F9) {
         graphics.light_scale = (graphics.light_scale * 1.25_f32.powf(way)).clamp(0.01, 100.0);
         info!(
@@ -378,10 +436,10 @@ mod tests {
             let options = row.options();
             assert_ne!(options.is_empty(), row.range().is_none(), "{row:?}");
             for (index, name) in options.iter().enumerate() {
-                let mut graphics = Graphics::default();
-                row.choose(&mut graphics, index);
-                assert_eq!(row.selected(&graphics), Some(index), "{row:?} : {name}");
-                assert_eq!(row.text(&graphics), *name);
+                let mut settings = Settings::default();
+                row.choose(&mut settings, index);
+                assert_eq!(row.selected(&settings), Some(index), "{row:?} : {name}");
+                assert_eq!(row.text(&settings), *name);
             }
         }
     }
@@ -389,43 +447,48 @@ mod tests {
     #[test]
     fn cycling_visits_every_choice() {
         for row in rows().filter(|row| row.range().is_none()) {
-            let mut graphics = Graphics::default();
-            let start = row.selected(&graphics);
+            let mut settings = Settings::default();
+            let start = row.selected(&settings);
             for _ in row.options() {
-                row.cycle(&mut graphics);
+                row.cycle(&mut settings);
             }
-            assert_eq!(row.selected(&graphics), start, "{row:?}");
+            assert_eq!(row.selected(&settings), start, "{row:?}");
         }
         // Une valeur absente du menu (fichier) repart du premier choix.
-        let mut graphics = Graphics {
-            max_fps: 144,
-            ..Graphics::default()
-        };
-        assert_eq!(Row::MaxFps.text(&graphics), "autre");
-        Row::MaxFps.cycle(&mut graphics);
-        assert_eq!(graphics.max_fps, 30);
+        let mut settings = Settings::default();
+        settings.graphics.max_fps = 144;
+        assert_eq!(Row::MaxFps.text(&settings), "autre");
+        Row::MaxFps.cycle(&mut settings);
+        assert_eq!(settings.graphics.max_fps, 30);
     }
 
     #[test]
     fn a_detail_change_makes_the_quality_custom() {
-        let mut graphics = Graphics::default();
-        Row::Quality.choose(&mut graphics, 0);
-        assert_eq!(graphics.shadows, ShadowSetting::Off);
-        Row::Vsync.choose(&mut graphics, 0);
-        assert_eq!(graphics.quality, QualitySetting::Low, "sans rapport");
-        Row::Shadows.choose(&mut graphics, 2);
-        assert_eq!(graphics.quality, QualitySetting::Custom);
-        assert!(graphics.render_scale < 1.0, "le reste ne bouge pas");
+        let mut settings = Settings::default();
+        Row::Quality.choose(&mut settings, 0);
+        assert_eq!(settings.graphics.shadows, ShadowSetting::Off);
+        Row::Vsync.choose(&mut settings, 0);
+        assert_eq!(
+            settings.graphics.quality,
+            QualitySetting::Low,
+            "sans rapport"
+        );
+        Row::Shadows.choose(&mut settings, 2);
+        assert_eq!(settings.graphics.quality, QualitySetting::Custom);
+        assert!(
+            settings.graphics.render_scale < 1.0,
+            "le reste ne bouge pas"
+        );
     }
 
     #[test]
     fn sliders_snap_to_their_step_and_bounds() {
-        let mut graphics = Graphics::default();
-        Row::SunElevation.set_value(&mut graphics, 47.4);
-        assert_eq!(graphics.sun_elevation, 45.0);
-        Row::SunElevation.set_value(&mut graphics, -300.0);
-        assert_eq!(graphics.sun_elevation, 5.0);
-        Row::SunElevation.set_value(&mut graphics, f32::NAN);
-        assert_eq!(graphics.sun_elevation, 5.0);
+        let mut settings = Settings::default();
+        Row::SunElevation.set_value(&mut settings, 47.4);
+        assert_eq!(settings.graphics.sun_elevation, 45.0);
+        Row::SunElevation.set_value(&mut settings, -300.0);
+        assert_eq!(settings.graphics.sun_elevation, 5.0);
+        Row::SunElevation.set_value(&mut settings, f32::NAN);
+        assert_eq!(settings.graphics.sun_elevation, 5.0);
     }
 }

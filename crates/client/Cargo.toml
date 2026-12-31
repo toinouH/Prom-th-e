@@ -30,6 +30,7 @@ bevy = { workspace = true, features = [
     "ui_picking",
 ] }
 client-assets = { workspace = true }
+client-audio = { workspace = true }
 client-game = { workspace = true }
 client-net = { workspace = true }
 promethee-kits = { workspace = true }

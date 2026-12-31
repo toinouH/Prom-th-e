@@ -8,8 +8,12 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::Resource;
+use client_audio::Audio;
 use client_render::GraphicsBackend;
 use serde::{Deserialize, Serialize};
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::settings::Settings;
 
 /// Nom du fichier de configuration.
 pub const FILE_NAME: &str = "promethee.toml";
@@ -21,6 +25,7 @@ pub const DEFAULT_TOML: &str = include_str!("../promethee.toml");
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub graphics: Graphics,
+    pub audio: Audio,
     pub assets: Assets,
     pub preview: Preview,
     pub server: Server,
@@ -419,16 +424,17 @@ pub fn load(path: Option<&Path>) -> (Config, Vec<String>) {
     }
 }
 
-/// Écrit la section `[graphics]` dans le fichier, en gardant ses commentaires
-/// et ses autres sections. Un fichier illisible n'est pas touché.
+/// Écrit les sections `[graphics]` et `[audio]` dans le fichier, en gardant ses
+/// commentaires et ses autres sections. Un fichier illisible n'est pas touché.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save(path: &Path, graphics: &Graphics) -> Result<(), String> {
+pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_TOML.to_owned(),
         Err(error) => return Err(error.to_string()),
     };
-    let text = with_graphics(&text, graphics)?;
+    let text = with_section(&text, "graphics", &settings.graphics)?;
+    let text = with_section(&text, "audio", &settings.audio)?;
     // Écriture à côté puis remplacement : une coupure ne laisse pas un
     // fichier à moitié écrit.
     let draft = path.with_extension("toml.nouveau");
@@ -437,15 +443,15 @@ pub fn save(path: &Path, graphics: &Graphics) -> Result<(), String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn with_graphics(text: &str, graphics: &Graphics) -> Result<String, String> {
+fn with_section(text: &str, name: &str, settings: &impl Serialize) -> Result<String, String> {
     use toml_edit::{DocumentMut, Item, Table, value};
     let mut document: DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
-    let values = toml::Table::try_from(graphics).map_err(|e| e.to_string())?;
+    let values = toml::Table::try_from(settings).map_err(|e| e.to_string())?;
     let section = document
-        .entry("graphics")
+        .entry(name)
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
-        .ok_or("[graphics] n'est pas une section")?;
+        .ok_or_else(|| format!("[{name}] n'est pas une section"))?;
     for (key, new) in values {
         let mut item = match new {
             toml::Value::String(text) => value(text),
@@ -496,7 +502,7 @@ mod tests {
             max_fps: 0,
             ..Graphics::default()
         };
-        let text = with_graphics(DEFAULT_TOML, &graphics).unwrap();
+        let text = with_section(DEFAULT_TOML, "graphics", &graphics).unwrap();
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.graphics, graphics);
         assert_eq!(config.preview, Preview::default());
@@ -512,15 +518,15 @@ mod tests {
         // soient ses fins de ligne.
         let unix = DEFAULT_TOML.replace("\r\n", "\n");
         for original in [unix.replace('\n', "\r\n"), unix] {
-            let same = with_graphics(&original, &Graphics::default()).unwrap();
+            let same = with_section(&original, "graphics", &Graphics::default()).unwrap();
             assert_eq!(same, original);
         }
         // Fichier réduit par le joueur, avec un commentaire en fin de ligne.
         let short = "[graphics]\nmax_fps = 60 # mon écran\n\n[server]\nname = \"Moi\"\n";
-        let text = with_graphics(short, &graphics).unwrap();
+        let text = with_section(short, "graphics", &graphics).unwrap();
         assert!(text.contains("max_fps = 0 # mon écran"), "{text}");
         assert_eq!(Config::parse(&text).unwrap().server.name, "Moi");
-        assert!(with_graphics("[graphics\n", &graphics).is_err());
+        assert!(with_section("[graphics\n", "graphics", &graphics).is_err());
     }
 
     #[test]

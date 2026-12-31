@@ -30,6 +30,7 @@ mod probes;
 mod sandbox;
 mod settings;
 mod sim;
+mod sounds;
 mod viewer;
 
 use bevy::prelude::*;
@@ -219,7 +220,8 @@ fn main() {
     // visionneuse.
     app.insert_resource(config.graphics.lighting(!options.orbit))
         .insert_resource(config.graphics.resolution())
-        .insert_resource(config.graphics.clone());
+        .insert_resource(config.graphics.clone())
+        .insert_resource(config.audio);
     // Par défaut, on pilote son héros ; --orbit : simple visionneuse autour de lui.
     if options.orbit {
         if let Some(hero) = shown {
@@ -250,7 +252,8 @@ fn main() {
                 ..default()
             });
             app.insert_resource(sim::Animators::default());
-            app.add_plugins(combat::HudPlugin);
+            app.add_plugins(combat::HudPlugin)
+                .add_plugins(sounds::SoundsPlugin);
             app.world_mut().resource_mut::<menu::Menu>().in_game = true;
         }
         #[cfg(not(target_arch = "wasm32"))]

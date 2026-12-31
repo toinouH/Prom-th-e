@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use client_assets::model::{MeshPart, ModelMesh, Vertex};
 use client_assets::rig::{self, ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
+use client_audio::{Play, Sound};
 use client_game::{GameWorld, LocalPlayer, Prediction, RemoteEntity};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
@@ -263,6 +264,8 @@ struct Fired {
 /// Effets du tir en cours d'affichage.
 #[derive(Resource, Default)]
 pub struct Combat {
+    /// Sons à jouer, vidés à chaque image (`sounds.rs`).
+    pub sounds: Vec<Play>,
     trails: Vec<Trail>,
     marks: Vec<Mark>,
     rockets: Vec<Flying>,
@@ -324,6 +327,10 @@ impl Combat {
             Some(Effect::Dash { distance }) => (None, from.distance(to) / distance.max(0.01)),
             None => (None, 1.0),
         };
+        self.say(match effect {
+            Some(Effect::Rewind { .. }) => Sound::Rewind,
+            _ => Sound::Dash,
+        });
         let cast = Cast {
             slot,
             age: 0.0,
@@ -403,6 +410,7 @@ impl Combat {
     /// Une balle du joueur part de `state` : effets immédiats, d'après ce
     /// que montre l'écran.
     pub fn fired(&mut self, state: &PlayerState, game: &GameWorld, now: f64) {
+        self.say(Sound::Shot);
         let (origin, direction) = aim(state, &game.local.kit.mover);
         let targets: Vec<_> = game
             .remotes_at(now)
@@ -431,6 +439,7 @@ impl Combat {
         let (origin, direction) = aim(state, &game.local.kit.mover);
         let world = game.local.world.as_deref();
         let end = trace(origin, direction, rockets.range, world, []);
+        self.say(Sound::Launch);
         self.note(None, true, now);
         self.rockets.push(Flying {
             shooter: None,
@@ -445,6 +454,7 @@ impl Combat {
     pub fn thrown(&mut self, state: &PlayerState, bomb: Bomb, game: &GameWorld, now: f64) {
         let (origin, direction) = aim(state, &game.local.kit.mover);
         let hand = self.muzzle(origin.into(), direction.into())[0] - Vec3::from(origin);
+        self.say(Sound::Throw);
         self.lob(None, bomb, bomb.thrown(origin, direction), hand, now);
         let cast = Cast {
             slot: ULTIMATE,
@@ -491,9 +501,35 @@ impl Combat {
         }
     }
 
+    /// Un son du joueur lui-même.
+    fn say(&mut self, sound: Sound) {
+        self.sounds.push(Play { sound, at: None });
+    }
+
+    fn say_at(&mut self, sound: Sound, at: [f32; 3]) {
+        let at = Some(Vec3::from(at));
+        self.sounds.push(Play { sound, at });
+    }
+
     /// Un tir jugé : confirmation pour le joueur, effets pour les autres.
     pub fn judged(&mut self, shot: &Shot, game: &GameWorld, now: f64) {
         let own = shot.shooter == OFFLINE_SHOOTER || Some(shot.shooter) == game.local.id;
+        match shot.kind {
+            ShotKind::Bullet => {
+                if !own {
+                    self.say_at(Sound::Shot, shot.from);
+                }
+                if shot.hit.is_none() && shot.normal != [0.0; 3] {
+                    self.say_at(Sound::Impact, shot.to);
+                }
+            }
+            ShotKind::Launch if !own => self.say_at(Sound::Launch, shot.from),
+            ShotKind::Throw if !own => self.say_at(Sound::Throw, shot.from),
+            ShotKind::Stick => self.say_at(Sound::Stick, shot.to),
+            ShotKind::Blast => self.say_at(Sound::Blast, shot.to),
+            ShotKind::Burst => self.say_at(Sound::Burst, shot.to),
+            _ => {}
+        }
         if shot.kind == ShotKind::Blast {
             // Une explosion ne se voit que jugée : c'est elle qui blesse.
             let shooter = (!own).then_some(shot.shooter);
@@ -549,6 +585,11 @@ impl Combat {
         if own {
             if let Some(hit) = shot.hit {
                 self.downed += u32::from(hit.killed);
+                self.say(match (hit.killed, hit.head) {
+                    (true, _) => Sound::Downed,
+                    (false, true) => Sound::Headshot,
+                    (false, false) => Sound::Hit,
+                });
                 self.confirmed = Some(Confirmed {
                     at: now,
                     head: hit.head,

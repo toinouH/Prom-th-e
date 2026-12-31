@@ -2226,6 +2226,7 @@ dependencies = [
  "bevy",
  "bevy_render",
  "client-assets",
+ "client-audio",
  "client-game",
  "client-net",
  "client-render",
