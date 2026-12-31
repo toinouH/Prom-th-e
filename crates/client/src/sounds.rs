@@ -6,9 +6,10 @@
 //! rechargement. Tout part vers `client_audio`, avec la place des oreilles.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::prelude::*;
-use client_audio::{Ears, Play, Sound};
+use client_audio::{Ears, Play, Sound, Voice};
 use client_render::ModelCamera;
 
 use crate::combat::Combat;
@@ -69,9 +70,16 @@ fn voice(
     game: Res<Game>,
     mut combat: ResMut<Combat>,
     mut out: MessageWriter<Play>,
+    mut voice: ResMut<Voice>,
     mut own: Local<(Walker, bool, f32, bool)>,
     mut others: Local<HashMap<u32, Walker>>,
 ) {
+    let same = |a: &Option<Arc<_>>, b: &Option<Arc<_>>| {
+        a.as_ref().map(Arc::as_ptr) == b.as_ref().map(Arc::as_ptr)
+    };
+    if !same(&combat.voice, &voice.0) {
+        voice.0.clone_from(&combat.voice);
+    }
     out.write_batch(combat.sounds.drain(..));
     let mut own_sound = |sound| {
         out.write(Play { sound, at: None });

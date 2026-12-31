@@ -12,14 +12,29 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_seedling::context::SampleRate;
+use bevy_seedling::firewheel::dsp::distance_attenuation::DistanceAttenuation;
+use bevy_seedling::platform::cpal::CpalConfig;
 use bevy_seedling::prelude::*;
 
+use client_assets::sounds::{Moment, Take};
+
+use crate::recorded::{self, Decoding};
 use crate::space::{self, Kind, Probe, Space};
-use crate::{Audio, Ears, Play, Profile, Sound, synth};
+use crate::{Audio, Ears, HeroSounds, Play, Profile, Sound, Voice, synth};
+
+/// Sortie : 480 échantillons à 48 kHz, soit 10 ms de retard. Un tir doit
+/// s'entendre quand il se voit.
+pub fn stream() -> AudioStreamConfig<CpalConfig> {
+    let mut config = CpalConfig::default();
+    config.output.desired_sample_rate = Some(48_000);
+    config.output.desired_block_frames = Some(480);
+    AudioStreamConfig(config)
+}
 
 pub struct EnginePlugin;
 
@@ -27,6 +42,8 @@ impl Plugin for EnginePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(AudioGraphTemplate::Minimal)
             .init_resource::<Around>()
+            .init_resource::<Recorded>()
+            .init_resource::<Queue>()
             .add_systems(Startup, build)
             .add_systems(
                 Update,
@@ -34,6 +51,7 @@ impl Plugin for EnginePlugin {
                     make_sounds.run_if(
                         resource_exists::<SampleRate>.and_then(not(resource_exists::<Samples>)),
                     ),
+                    recordings.run_if(resource_exists::<SampleRate>),
                     measure,
                     apply.run_if(resource_changed::<Audio>),
                     play.run_if(resource_exists::<Samples>),
@@ -61,6 +79,48 @@ struct Echo;
 
 #[derive(Resource)]
 struct Samples(HashMap<Sound, Handle<AudioSample>>);
+
+/// Enregistrements du héros, une fois décodés.
+#[derive(Resource, Default)]
+struct Recorded {
+    decoding: Option<(Arc<HeroSounds>, Decoding)>,
+    sounds: Arc<HeroSounds>,
+    /// Chacun avec son plus fort échantillon.
+    samples: HashMap<String, (Handle<AudioSample>, f32)>,
+}
+
+/// Prises qui attendent leur tour, et de quoi tirer au hasard.
+#[derive(Resource)]
+struct Queue {
+    waiting: Vec<(f32, Voiced)>,
+    random: u32,
+    /// Quand est parti le dernier tir du joueur, puis des autres.
+    shots: [f32; 2],
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            waiting: Vec::new(),
+            random: 1,
+            shots: [f32::NEG_INFINITY; 2],
+        }
+    }
+}
+
+/// Un son prêt à partir.
+#[derive(Clone)]
+struct Voiced {
+    sample: Handle<AudioSample>,
+    level: f32,
+    speed: f32,
+    priority: i32,
+    signal: bool,
+    /// Où, et ce que les murs en laissent.
+    at: Option<(Vec3, f32)>,
+    /// Le volume tient déjà compte de la distance.
+    recorded: bool,
+}
 
 /// Le lieu où l'on écoute.
 #[derive(Resource)]
@@ -97,6 +157,28 @@ const FAINTEST: f32 = 0.002;
 const THREAT: i32 = 5;
 /// En deçà, tout y a droit, en mètres.
 const CLOSE: f32 = 12.0;
+/// Deux tirs plus rapprochés, en secondes, sont de la même rafale.
+const BURST: f32 = 0.15;
+/// Niveau à partir duquel un enregistrement est retenu : le jeu en monte
+/// certains très au-dessus de la pleine échelle, et tasse le tout.
+const LOUD: f32 = 0.5;
+const SQUEEZE: f32 = 0.35;
+/// Volume d'ensemble des enregistrements : plusieurs se superposent.
+const RECORDED: f32 = 0.6;
+/// Une couche plus faible ne s'entend pas sous les autres.
+const BURIED: f32 = 0.01;
+/// Part envoyée à la réverbération : les enregistrements ont déjà un peu de la
+/// leur.
+const SENT: f32 = 0.5;
+
+/// Tasse ce qui est trop fort, et laisse le reste.
+fn tame(level: f32) -> f32 {
+    if level <= LOUD {
+        level
+    } else {
+        LOUD * (level / LOUD).powf(SQUEEZE)
+    }
+}
 
 fn build(mut commands: Commands) {
     commands.spawn(SpatialListener3D);
@@ -110,10 +192,10 @@ fn build(mut commands: Commands) {
             },
         ))
         .chain_node((Echo, VolumeNode::from_linear(0.0)));
-    let send = || SendNode::new(Volume::UNITY_GAIN, Room);
+    let send = || SendNode::new(Volume::Linear(SENT), Room);
     commands.spawn((
         SamplerPool(Placed),
-        PoolSize(8..=24),
+        PoolSize(8..=32),
         sample_effects![SpatialBasicNode::default(), send()],
     ));
     // Un filtre par oreille et par son, dix fois plus cher : réservé à ce qui
@@ -123,8 +205,8 @@ fn build(mut commands: Commands) {
         PoolSize(IN_3D..=IN_3D),
         sample_effects![HrtfNode::default(), send()],
     ));
-    commands.spawn((SamplerPool(Own), PoolSize(4..=12), sample_effects![send()]));
-    commands.spawn((SamplerPool(Signals), PoolSize(2..=4)));
+    commands.spawn((SamplerPool(Own), PoolSize(8..=32), sample_effects![send()]));
+    commands.spawn((SamplerPool(Signals), PoolSize(2..=8)));
 }
 
 fn make_sounds(
@@ -188,70 +270,220 @@ fn apply(audio: Res<Audio>, mut main: Single<&mut VolumeNode, With<MainBus>>) {
     main.volume = Volume::Linear(audio.volume.clamp(0.0, 1.0).powi(2));
 }
 
+/// Décode les enregistrements du héros, et les prend quand ils sont prêts.
+fn recordings(
+    voice: Res<Voice>,
+    rate: Res<SampleRate>,
+    mut recorded: ResMut<Recorded>,
+    mut assets: ResMut<Assets<AudioSample>>,
+) {
+    if voice.is_changed() {
+        // Un autre héros : ses sons remplacent les précédents.
+        *recorded = Recorded::default();
+        recorded.decoding = voice.0.clone().map(|sounds| {
+            let decoding = recorded::start(sounds.clone(), rate.get());
+            (sounds, decoding)
+        });
+    }
+    let ready = recorded.decoding.as_ref().and_then(|(sounds, decoding)| {
+        let decoded = decoding.lock().ok()?.try_recv().ok()?;
+        Some((sounds.clone(), decoded))
+    });
+    let Some((sounds, decoded)) = ready else {
+        return;
+    };
+    let wanted = sounds.recordings.len();
+    let samples = decoded.into_iter().map(|(name, recording)| {
+        let peak = recording.peak;
+        let sample = assets.add(AudioSample::new(recording, rate.get()));
+        (name, (sample, peak))
+    });
+    *recorded = Recorded {
+        decoding: None,
+        samples: samples.collect(),
+        sounds,
+    };
+    let count = recorded.samples.len();
+    info!("son : {count} enregistrements du héros sur {wanted}");
+}
+
+/// Ce qu'un ordre fait entendre, et dans combien de temps.
+fn voices(
+    order: &Play,
+    recorded: &Recorded,
+    provisional: &Samples,
+    moment: Moment,
+    random: &mut impl FnMut() -> f32,
+) -> Vec<(f32, Voiced)> {
+    let (level, priority) = order.sound.weight();
+    let base = |sample: &Handle<AudioSample>| Voiced {
+        sample: sample.clone(),
+        level,
+        speed: 1.0,
+        priority,
+        signal: order.sound.is_signal(),
+        at: None,
+        recorded: false,
+    };
+    let heard = order.sound.role();
+    let heard = heard.and_then(|role| recorded.sounds.file.sounds.get(role));
+    let takes = heard.map(|heard| heard.takes(order.at.is_none(), moment, random));
+    let mut found: Vec<_> = takes
+        .iter()
+        .flatten()
+        .filter_map(|take: &Take| {
+            let (sample, peak) = recorded.samples.get(take.file)?;
+            let voiced = Voiced {
+                level: tame(take.gain * peak) * RECORDED,
+                speed: take.speed.clamp(0.25, 4.0),
+                recorded: true,
+                ..base(sample)
+            };
+            (voiced.level > BURIED).then_some((take.delay, voiced))
+        })
+        .collect();
+    // Le jeu se tait parfois exprès : loin, ou au milieu d'une rafale. Le son
+    // calculé ne sert que si le héros n'a pas le sien.
+    let known = heard.is_some() && !recorded.samples.is_empty();
+    let headshot = order.sound == Sound::Headshot;
+    if (!known || headshot)
+        && let Some(sample) = provisional.0.get(&order.sound)
+    {
+        found.push((0.0, base(sample)));
+    }
+    found
+}
+
 fn play(
     mut commands: Commands,
     mut orders: MessageReader<Play>,
-    samples: Res<Samples>,
-    audio: Res<Audio>,
-    ears: Res<Ears>,
+    (samples, recorded): (Res<Samples>, Res<Recorded>),
+    mut queue: ResMut<Queue>,
+    time: Res<Time<Real>>,
+    (audio, ears, around): (Res<Audio>, Res<Ears>, Res<Around>),
     in_3d: Query<(), With<PlacedInHeadphones>>,
 ) {
-    let mut left = IN_3D.saturating_sub(in_3d.iter().count());
+    let queue = &mut *queue;
     if audio.volume <= 0.0 {
         orders.clear();
+        queue.waiting.clear();
         return;
     }
+    let now = time.elapsed_secs();
+    for (left, _) in &mut queue.waiting {
+        *left -= time.delta_secs();
+    }
     for order in orders.read() {
-        let Some(sample) = samples.0.get(&order.sound) else {
-            continue;
+        let mut moment = Moment {
+            distance: order.at.map_or(0.0, |at| ears.position.distance(at)),
+            place: around.shown.place(),
+            again: false,
         };
-        let (level, priority) = order.sound.weight();
-        let player = |level| {
-            (
-                SamplePlayer::new(sample.clone()).with_volume(Volume::Linear(level)),
-                SamplePriority(priority),
-            )
-        };
-        let Some(at) = order.at else {
-            if order.sound.is_signal() {
-                commands.spawn((Signals, player(level)));
-            } else {
-                commands.spawn((Own, player(level)));
-            }
-            continue;
-        };
-        let heard = space::heard(ears.position, at, ears.world.as_deref());
-        let level = level * (0.35 + 0.65 * heard);
-        // Moitié moins fort à dix mètres, puis chaque fois qu'elle double.
-        if level * 5.0 / ears.position.distance(at).max(5.0) < FAINTEST {
-            continue;
+        if order.sound == Sound::Shot {
+            let last = &mut queue.shots[usize::from(order.at.is_some())];
+            moment.again = now - *last < BURST;
+            *last = now;
         }
-        let muffle_cutoff_hz = space::cutoff(heard);
-        let place = Transform::from_translation(at);
-        let matters = priority >= THREAT || ears.position.distance(at) < CLOSE;
-        if audio.profile == Profile::Headphones && matters && left > 0 {
-            left -= 1;
-            let effect = HrtfNode {
-                muffle_cutoff_hz,
-                ..default()
-            };
-            commands.spawn((
-                PlacedInHeadphones,
-                player(level),
-                place,
-                sample_effects![effect],
-            ));
-        } else {
-            let effect = SpatialBasicNode {
-                muffle_cutoff_hz,
-                panning_threshold: if audio.profile == Profile::Speakers {
-                    1.0
+        let at = order
+            .at
+            .map(|at| (at, space::heard(ears.position, at, ears.world.as_deref())));
+        let mut random = || {
+            // Xorshift : assez de hasard pour l'oreille.
+            for shift in [13, -17, 5_i32] {
+                let bits = queue.random;
+                queue.random ^= if shift > 0 {
+                    bits << shift
                 } else {
-                    0.6
-                },
-                ..default()
-            };
-            commands.spawn((Placed, player(level), place, sample_effects![effect]));
+                    bits >> -shift
+                };
+            }
+            (queue.random >> 8) as f32 / (1 << 24) as f32
+        };
+        let voices = voices(order, &recorded, &samples, moment, &mut random);
+        let voices = voices.into_iter();
+        queue
+            .waiting
+            .extend(voices.map(|(delay, voice)| (delay, Voiced { at, ..voice })));
+    }
+    let mut left = IN_3D.saturating_sub(in_3d.iter().count());
+    for (_, voice) in queue.waiting.extract_if(.., |(left, _)| *left <= 0.0) {
+        start(&mut commands, voice, &audio, &ears, &mut left);
+    }
+}
+
+/// Fait partir un son dans le graphe ; `in_3d` : places libres au casque 3D.
+fn start(commands: &mut Commands, voice: Voiced, audio: &Audio, ears: &Ears, in_3d: &mut usize) {
+    let player = |level| {
+        (
+            SamplePlayer::new(voice.sample.clone()).with_volume(Volume::Linear(level)),
+            PlaybackSettings::default().with_speed(f64::from(voice.speed)),
+            SamplePriority(voice.priority),
+        )
+    };
+    let Some((at, heard)) = voice.at else {
+        if voice.signal {
+            commands.spawn((Signals, player(voice.level)));
+        } else {
+            commands.spawn((Own, player(voice.level)));
         }
+        return;
+    };
+    let distance = ears.position.distance(at);
+    let level = voice.level * (0.35 + 0.65 * heard);
+    // Moitié moins fort à dix mètres, puis chaque fois qu'elle double ; un
+    // enregistrement suit la courbe du jeu, déjà comptée.
+    let distance_attenuation = DistanceAttenuation {
+        distance_gain_factor: if voice.recorded { 0.0 } else { 1.0 },
+        ..default()
+    };
+    let faded = if voice.recorded {
+        level
+    } else {
+        level * 5.0 / distance.max(5.0)
+    };
+    if faded < FAINTEST {
+        return;
+    }
+    let muffle_cutoff_hz = space::cutoff(heard);
+    let place = Transform::from_translation(at);
+    let matters = voice.priority >= THREAT || distance < CLOSE;
+    if audio.profile == Profile::Headphones && matters && *in_3d > 0 {
+        *in_3d -= 1;
+        let effect = HrtfNode {
+            muffle_cutoff_hz,
+            distance_attenuation,
+            ..default()
+        };
+        commands.spawn((
+            PlacedInHeadphones,
+            player(level),
+            place,
+            sample_effects![effect],
+        ));
+    } else {
+        let effect = SpatialBasicNode {
+            muffle_cutoff_hz,
+            distance_attenuation,
+            panning_threshold: if audio.profile == Profile::Speakers {
+                1.0
+            } else {
+                0.6
+            },
+            ..default()
+        };
+        commands.spawn((Placed, player(level), place, sample_effects![effect]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_too_loud_is_tamed() {
+        assert_eq!(tame(0.2), 0.2);
+        // +22 dB, comme l'explosion d'une bombe.
+        assert!((1.0..2.0).contains(&tame(13.0)));
+        assert!(tame(13.0) > tame(2.0) && tame(2.0) > tame(LOUD));
     }
 }

@@ -20,7 +20,9 @@ pub mod owmdl;
 pub mod ramp;
 mod reader;
 pub mod recognize;
+pub mod sounds;
 pub mod to_gltf;
 pub mod volumes;
+pub mod wwise;
 
 pub use reader::ReadError;

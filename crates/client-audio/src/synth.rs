@@ -141,7 +141,7 @@ fn layers(sound: Sound) -> Vec<Layer> {
             bright: 6000.0,
             ..LAYER
         }],
-        Sound::Rewind => vec![Layer {
+        Sound::Rewind | Sound::Return => vec![Layer {
             decay: 1.2,
             attack: 0.25,
             tone: [1400.0, 250.0],

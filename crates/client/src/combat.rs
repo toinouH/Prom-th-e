@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::text::FontSize;
 use client_assets::model::{MeshPart, ModelMesh, Vertex};
 use client_assets::rig::{self, ARM, HEAD, LEG, PELVIS, Rig, SEGMENTS, TORSO};
-use client_audio::{Play, Sound};
+use client_audio::{HeroSounds, Play, Sound};
 use client_game::{GameWorld, LocalPlayer, Prediction, RemoteEntity};
 use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, WeaponState};
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
@@ -266,6 +266,8 @@ struct Fired {
 pub struct Combat {
     /// Sons à jouer, vidés à chaque image (`sounds.rs`).
     pub sounds: Vec<Play>,
+    /// Enregistrements du héros joué, s'il en a.
+    pub voice: Option<Arc<HeroSounds>>,
     trails: Vec<Trail>,
     marks: Vec<Mark>,
     rockets: Vec<Flying>,
@@ -664,11 +666,15 @@ impl Combat {
         let reload = self.reload(player, now);
         let shot = self.shot(None, now);
         self.dress(None, hero.and_then(|hero| hero.effects.as_ref()));
+        self.voice = hero.and_then(|hero| hero.sounds.clone());
         self.shots.retain(|_, shot| now - shot.at[0] < SETTLED);
         self.trails.retain(|t| now - t.at < TRACER);
         self.marks.retain(|m| now - m.at < MARK);
         let feet = Vec3::from(player.predicted.position);
         let over = self.lasting.take_if(|_| !player.abilities.rewinding());
+        if over.is_some() {
+            self.say(Sound::Return);
+        }
         let style = self.styles.get(&None);
         let fx = style.and_then(|style| style.abilities.as_ref());
         if let (Some(slot), Some(fx)) = (over, fx) {
@@ -1057,6 +1063,7 @@ pub fn robot() -> HeroModel {
         skeleton: None,
     });
     HeroModel {
+        sounds: None,
         mesh: Arc::new(mesh),
         materials: None,
         weapon: None,

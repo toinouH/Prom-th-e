@@ -6,6 +6,7 @@
 //! Les seuils et les dosages, eux, sont choisis ici, à régler à l'oreille.
 
 use bevy::math::Vec3;
+use client_assets::sounds::Place;
 use promethee_sim::collision::{CollisionMesh, flags};
 
 /// Portée des rayons, en mètres : au-delà, plus rien ne renvoie le son.
@@ -50,6 +51,18 @@ impl Space {
             open if open > 0.6 => Kind::Open,
             open if open > 0.15 => Kind::HalfOpen,
             _ => Kind::Confined,
+        }
+    }
+
+    /// Lieu du jeu qui ressemble le plus, pour la queue des tirs.
+    pub fn place(self) -> Place {
+        match (self.kind(), self.size) {
+            (Kind::Open, _) => Place::Outdoor,
+            (Kind::HalfOpen, _) => Place::Urban,
+            (Kind::Confined, size) if size < 2.5 => Place::Tight,
+            (Kind::Confined, size) if size < 7.0 => Place::Indoor,
+            (Kind::Confined, size) if size < 15.0 => Place::Large,
+            _ => Place::Giant,
         }
     }
 

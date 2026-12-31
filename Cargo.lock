@@ -2258,8 +2258,10 @@ dependencies = [
  "audioadapter-buffers",
  "bevy",
  "bevy_seedling",
+ "client-assets",
  "promethee-sim",
  "serde",
+ "symphonium",
 ]
 
 [[package]]

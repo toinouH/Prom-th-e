@@ -11,12 +11,16 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod engine;
+#[cfg(not(target_arch = "wasm32"))]
+mod recorded;
 pub mod space;
 pub mod synth;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use client_assets::sounds::SoundFile;
 use promethee_sim::collision::CollisionMesh;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +40,8 @@ pub enum Sound {
     Land,
     Dash,
     Rewind,
+    /// Fin du retour en arrière.
+    Return,
     Throw,
     /// Bombe collée, qui bipe jusqu'à l'explosion.
     Stick,
@@ -44,7 +50,7 @@ pub enum Sound {
 }
 
 impl Sound {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Shot,
         Self::Launch,
         Self::Impact,
@@ -56,11 +62,32 @@ impl Sound {
         Self::Land,
         Self::Dash,
         Self::Rewind,
+        Self::Return,
         Self::Throw,
         Self::Stick,
         Self::Blast,
         Self::Burst,
     ];
+
+    /// Son nom dans le paquet d'un héros (`sounds.json`) ; `None` : le jeu n'en
+    /// a pas que l'on sache reconnaître.
+    fn role(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Shot => "shot",
+            Self::Impact => "impact",
+            Self::Hit | Self::Headshot => "hit",
+            Self::Reload => "reload",
+            Self::Step => "step",
+            Self::Land => "land",
+            Self::Dash => "dash",
+            Self::Rewind => "rewind",
+            Self::Return => "return",
+            Self::Throw => "throw",
+            Self::Stick => "stick",
+            Self::Blast => "blast",
+            Self::Launch | Self::Downed | Self::Burst => return None,
+        })
+    }
 
     /// Un signal pour le joueur, pas un bruit du monde : ni place, ni écho.
     fn is_signal(self) -> bool {
@@ -79,7 +106,7 @@ impl Sound {
             Self::Reload => (0.3, 3),
             Self::Step => (0.25, 2),
             Self::Land => (0.4, 3),
-            Self::Rewind => (0.5, 7),
+            Self::Rewind | Self::Return => (0.5, 7),
             // Ce qui peut tuer passe devant.
             Self::Stick | Self::Blast | Self::Burst => (1.0, 10),
         }
@@ -93,6 +120,18 @@ pub struct Play {
     /// `None` : fait par le joueur lui-même, il l'entend au centre.
     pub at: Option<Vec3>,
 }
+
+/// Sons du héros joué, lus dans son paquet.
+#[derive(Clone, Debug, Default)]
+pub struct HeroSounds {
+    pub file: SoundFile,
+    /// Ogg Vorbis, par nom.
+    pub recordings: HashMap<String, Arc<[u8]>>,
+}
+
+/// Le héros que l'on entend ; sans lui, des sons calculés.
+#[derive(Resource, Clone, Default)]
+pub struct Voice(pub Option<Arc<HeroSounds>>);
 
 /// Où l'on écoute.
 #[derive(Resource, Clone, Default)]
@@ -139,9 +178,11 @@ impl Plugin for AudioPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Play>()
             .init_resource::<Ears>()
+            .init_resource::<Voice>()
             .init_resource::<Audio>();
         #[cfg(not(target_arch = "wasm32"))]
-        app.add_plugins((engine::EnginePlugin, bevy_seedling::SeedlingPlugins));
+        app.insert_resource(engine::stream())
+            .add_plugins((engine::EnginePlugin, bevy_seedling::SeedlingPlugins));
     }
 }
 
@@ -154,6 +195,7 @@ impl Plugin for SilentAudioPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Play>()
             .init_resource::<Ears>()
+            .init_resource::<Voice>()
             .init_resource::<Audio>()
             .add_plugins((engine::EnginePlugin, bevy_seedling::SeedlingCorePlugin));
     }

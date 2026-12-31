@@ -40,7 +40,7 @@ const HEIGHT: f32 = 1.0;
 
 /// Nœud du retour en arrière : ses effets sont ceux qu'appellent son début et
 /// sa fin. Nœud du bond : il porte les siens.
-const REWIND: &str = "STU_41B3FC2B";
+pub(crate) const REWIND: &str = "STU_41B3FC2B";
 const BLINK: &str = "STUStatescriptStateBlinkEffect";
 
 /// Quand joue un effet.
@@ -52,17 +52,17 @@ enum When {
 }
 
 #[derive(Debug, Deserialize)]
-struct Block {
-    tag: String,
+pub(crate) struct Block {
+    pub(crate) tag: String,
     #[serde(default)]
     data: String,
     #[serde(default)]
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Effect {
-    blocks: Vec<Block>,
+pub(crate) struct Effect {
+    pub(crate) blocks: Vec<Block>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,10 +78,10 @@ struct Texture {
 }
 
 /// Données d'un bloc.
-struct Bytes(Vec<u8>);
+pub(crate) struct Bytes(pub(crate) Vec<u8>);
 
 impl Bytes {
-    fn of(block: &Block) -> Self {
+    pub(crate) fn of(block: &Block) -> Self {
         let digit = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
         let (pairs, _) = block.data.as_bytes().as_chunks::<2>();
         Self(
@@ -92,22 +92,22 @@ impl Bytes {
         )
     }
 
-    fn u16(&self, index: usize) -> Option<u16> {
+    pub(crate) fn u16(&self, index: usize) -> Option<u16> {
         let bytes = self.0.get(index * 2..index * 2 + 2)?;
         Some(u16::from_le_bytes(bytes.try_into().ok()?))
     }
 
-    fn u32(&self, at: usize) -> Option<u32> {
+    pub(crate) fn u32(&self, at: usize) -> Option<u32> {
         let bytes = self.0.get(at..at + 4)?;
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     }
 
-    fn u64(&self, at: usize) -> Option<u64> {
+    pub(crate) fn u64(&self, at: usize) -> Option<u64> {
         let bytes = self.0.get(at..at + 8)?;
         Some(u64::from_le_bytes(bytes.try_into().ok()?))
     }
 
-    fn f32(&self, at: usize) -> Option<f32> {
+    pub(crate) fn f32(&self, at: usize) -> Option<f32> {
         self.u32(at).map(f32::from_bits).filter(|v| v.is_finite())
     }
 }
@@ -487,7 +487,7 @@ impl Dump<'_> {
 }
 
 /// Numéro d'une fiche du jeu, écrit comme `stu-dump`, sans son type.
-fn number(guid: u64) -> String {
+pub(crate) fn number(guid: u64) -> String {
     format!("{:012X}", guid & 0xFFFF_FFFF_FFFF)
 }
 
@@ -775,7 +775,7 @@ fn triggers(graph: &Value) -> Vec<(When, String)> {
 }
 
 /// Effet qu'un nœud cite dans un de ses champs.
-fn effect(value: &Value, known: &HashMap<u64, &Value>) -> Option<String> {
+pub(crate) fn effect(value: &Value, known: &HashMap<u64, &Value>) -> Option<String> {
     // Le champ tient l'effet lui-même, ou un réglage qui le tient.
     let effect = &follow(value, known)["m_effect"];
     let effect = effect
@@ -785,12 +785,12 @@ fn effect(value: &Value, known: &HashMap<u64, &Value>) -> Option<String> {
     Some(id.to_owned())
 }
 
-fn follow<'a>(value: &'a Value, known: &HashMap<u64, &'a Value>) -> &'a Value {
+pub(crate) fn follow<'a>(value: &'a Value, known: &HashMap<u64, &'a Value>) -> &'a Value {
     let to = value["$ref"].as_u64().and_then(|id| known.get(&id));
     to.copied().unwrap_or(value)
 }
 
-fn index<'a>(value: &'a Value, known: &mut HashMap<u64, &'a Value>) {
+pub(crate) fn index<'a>(value: &'a Value, known: &mut HashMap<u64, &'a Value>) {
     match value {
         Value::Array(items) => items.iter().for_each(|item| index(item, known)),
         Value::Object(fields) => {
@@ -824,7 +824,7 @@ pub fn read(folder: &Path, graphs: &[(Button, PathBuf)]) -> Result<Found, String
             Button::SecondaryFire => continue,
         };
         let fx = found.file.abilities.entry(name.to_owned()).or_default();
-        for (when, effect) in deep(path)? {
+        for (when, effect) in deep(path, triggers)? {
             let (place, label) = match when {
                 When::Start => (&mut fx.start, "start"),
                 When::Trail => (&mut fx.trail, "trail"),
@@ -861,14 +861,14 @@ fn counted(mut lines: Vec<String>) -> Vec<String> {
 
 /// Un graphe s'emboîte sur des milliers de niveaux : il est lu et relâché dans
 /// un fil qui a une grande pile.
-fn deep(path: &Path) -> Result<Vec<(When, String)>, String> {
+pub(crate) fn deep<T: Send + 'static>(path: &Path, work: fn(&Value) -> T) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{} : {e}", path.display()))?;
     let work = move || {
         let text = text.trim_start_matches('\u{feff}');
         let mut reader = serde_json::Deserializer::from_str(text);
         reader.disable_recursion_limit();
         let graph = Value::deserialize(&mut reader).map_err(|e| e.to_string())?;
-        Ok::<_, String>(triggers(&graph))
+        Ok::<_, String>(work(&graph))
     };
     let thread = std::thread::Builder::new().stack_size(1 << 30);
     let thread = thread.spawn(work).map_err(|e| e.to_string())?;

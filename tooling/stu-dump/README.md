@@ -11,8 +11,10 @@
 # Compiler (SDK .NET 10) avec le DataTool installé
 dotnet build tooling/stu-dump -c Release -p:DataToolDir=<dossier de DataTool.dll> -o target/stu-dump
 # Lire (runtime .NET 10) ; le nom du héros est dans la langue du jeu
-dotnet target/stu-dump/stu-dump.dll <dossier de DataTool.dll> "C:\Program Files (x86)\Overwatch" Tracer <sortie>
+dotnet target/stu-dump/stu-dump.dll <dossier de DataTool.dll> "C:\Program Files (x86)\Overwatch" Tracer <sortie> [apparence]
 ```
+
+Une apparence remplace des effets, des sons et des modèles : son nom, dans la langue du jeu, ou `0x0B28000000000050` pour le mode « Overwatch Classic ».
 
 Essayé avec DataTool 2.26.0.0-1155 et le jeu 2.26.0.1.
 
@@ -27,6 +29,15 @@ Les effets visuels que citent les graphes suivent aussi, avec ce qu'il faut pour
 - `<id>.00D.json` : l'effet, en blocs emboîtés (`tag`, données en hexadécimal, `blocks`) ; `promethee-import` en lit les rubans et les particules (`src/fx.rs`) ;
 - `<id>.008.json` : un matériau, ses textures et leur rôle ;
 - `<id>.004.dds` : une texture.
+
+Et ce qu'il faut pour les entendre, lu par `src/sounds.rs` et `src/wwise.rs` :
+
+- `<id>.006.json` et `<id>.08F.json` : une animation (durée, effet) et son effet ; `<id>.04A.json` : l'effet d'un contact (`.049`) ;
+- `<id>.02C.json` : un son, ses enregistrements et sa banque ;
+- `<id>.043.bnk` : la banque Wwise, telle quelle ;
+- `<id>.03F.ogg` : un enregistrement, converti par DataTool.
+
+Dans `index.tsv`, une fiche « absente » est citée par une autre mais n'est pas dans la liste des fichiers du jeu ; une fiche « chiffrée » ou « refusée » est protégée, et l'outil s'arrête là.
 
 L'outil suit les graphes cités par le héros, ses entités et leurs sous-graphes, les statistiques (`.130`) où sont les valeurs chiffrées, et les tables d'animations de ses entités (`.021` et leurs arbres `.020`). Il ne suit pas les entités que créent les graphes : elles mèneraient aux autres héros et aux modes de jeu.
 

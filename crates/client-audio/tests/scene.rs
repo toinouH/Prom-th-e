@@ -16,7 +16,8 @@ use bevy_seedling::firewheel::node::StreamStatus;
 use bevy_seedling::firewheel::processor::FirewheelProcessor;
 use bevy_seedling::platform::initialize_stream;
 use bevy_seedling::prelude::SeedlingStartupSystems;
-use client_audio::{Audio, Ears, Play, Profile, SilentAudioPlugin, Sound};
+use client_assets::sounds::{Heard, Node, Play as Plan, SoundFile};
+use client_audio::{Audio, Ears, HeroSounds, Play, Profile, SilentAudioPlugin, Sound, Voice};
 use promethee_sim::collision::CollisionMesh;
 
 const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
@@ -249,4 +250,68 @@ fn cost() {
             println!("{profile:?}, {name} : son {engine:.2} %, jeu {game:.2} % d'un cœur");
         }
     }
+}
+
+/// Une note tenue une demi-seconde, en WAV : reconnue à son contenu.
+fn note(hertz: f32, level: f32) -> Arc<[u8]> {
+    let samples = (0..24_000).map(|i| (i as f32 * hertz * std::f32::consts::TAU / 48_000.0).sin());
+    let data: Vec<u8> = samples
+        .flat_map(|s| ((s * level * 32_767.0) as i16).to_le_bytes())
+        .collect();
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + data.len() as u32).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    file.extend(48_000_u32.to_le_bytes());
+    file.extend(96_000_u32.to_le_bytes());
+    file.extend(b"\x02\0\x10\0data");
+    file.extend((data.len() as u32).to_le_bytes());
+    file.extend(data);
+    file.into()
+}
+
+#[test]
+fn a_hero_is_heard_with_its_own_recordings() {
+    let file = |name: &str| Node::new(Plan::File(name.to_owned()));
+    // Muet au-delà de dix mètres, et une octave plus haut pour soi.
+    let mut far = file("low.ogg");
+    far.distance = Some(vec![[0.0, 1.0], [10.0, 0.0]]);
+    let mut own = file("low.ogg");
+    own.pitch = [1200.0, 0.0];
+    let dash = Heard {
+        own: vec![own],
+        others: vec![far],
+    };
+    let hero = HeroSounds {
+        file: SoundFile {
+            format: 1,
+            sounds: [("dash".to_owned(), dash)].into(),
+        },
+        recordings: [("low.ogg".to_owned(), note(200.0, 0.5))].into(),
+    };
+    let rig = || {
+        let mut rig = Rig::new(Profile::Studio, None);
+        let voice = Voice(Some(Arc::new(hero.clone())));
+        rig.app.insert_resource(voice);
+        // Le décodage se fait à part.
+        rig.app.update();
+        std::thread::sleep(Duration::from_millis(500));
+        rig.run(5);
+        rig.heard.clear();
+        rig
+    };
+    let crossings = |heard: &[f32]| {
+        let left: Vec<f32> = heard.iter().step_by(2).copied().collect();
+        left.windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0 && w[1] - w[0] > 1e-3)
+            .count()
+    };
+    let heard = crossings(rig().listen(Sound::Dash, None));
+    assert!(
+        (80..=130).contains(&heard),
+        "400 Hz pendant 0,25 s : {heard}"
+    );
+    let near = sides(rig().listen(Sound::Dash, Some(Vec3::new(0.0, 1.5, -2.0))));
+    assert!(near[0] > 1.0, "{near:?}");
+    let away = sides(rig().listen(Sound::Dash, Some(Vec3::new(0.0, 1.5, -12.0))));
+    assert!(away[0] < 1e-6, "{away:?}");
 }

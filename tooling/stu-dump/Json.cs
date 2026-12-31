@@ -23,11 +23,14 @@ internal sealed class Json
     private readonly Utf8JsonWriter _out;
     private readonly Dictionary<object, int> _seen = new(ReferenceEqualityComparer.Instance);
 
-    /// Fiches citées.
+    private readonly IReadOnlyDictionary<ulong, ulong> _replaced;
+
+    /// Fiches citées, telles que l'apparence choisie les remplace.
     public List<ulong> Assets { get; } = [];
 
-    public Json()
+    public Json(IReadOnlyDictionary<ulong, ulong> replaced)
     {
+        _replaced = replaced;
         var options = new JsonWriterOptions
         {
             Indented = true,
@@ -78,6 +81,7 @@ internal sealed class Json
             _out.WriteNullValue();
             return;
         }
+        asset = _replaced.GetValueOrDefault(asset, asset);
         Assets.Add(asset);
         var name = teResourceGUID.AsString(asset);
         // Texte affiché par le jeu : le lire évite d'avoir à le chercher.

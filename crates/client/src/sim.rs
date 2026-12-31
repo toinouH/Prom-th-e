@@ -13,7 +13,7 @@
 //! - La scène affichée ([`ModelScene`]) réunit le héros de la visionneuse et
 //!   les entités, avec le modèle de leur héros (skin de base).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use bevy::math::{Mat4, Quat, Vec3};
@@ -21,7 +21,9 @@ use bevy::prelude::*;
 use client_assets::fx;
 use client_assets::library::{Category, InstalledPackage};
 use client_assets::model::{self, ModelMesh};
+use client_assets::sounds;
 use client_assets::texture::TextureData;
+use client_audio::HeroSounds;
 use client_game::{Change, GameWorld, shown_crouch, shown_position};
 use client_net::game::{EntityId, EntityState, GameEvent, LEGACY_TICK};
 use client_render::{
@@ -464,6 +466,7 @@ pub struct HeroModel {
     /// Bras à la première personne.
     pub arms: Option<Arc<Gear>>,
     pub effects: Option<Arc<Effects>>,
+    pub sounds: Option<Arc<HeroSounds>>,
 }
 
 /// Matériau ordinaire, avec sa texture de couleur.
@@ -540,8 +543,34 @@ impl HeroModel {
             let image = |name: &str| image(&format!("{}/{name}", fx::FOLDER));
             AbilityFx::new(file.abilities, image)
         });
+        let voice = listed(sounds::FILE).then(|| {
+            let text = read(sounds::FILE);
+            let text = text.and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()));
+            let file = text.and_then(|text| sounds::SoundFile::from_json(&text));
+            known(&package.name, sounds::FILE, file)
+        });
+        let voice = voice.flatten().map(|file| {
+            let names: BTreeSet<_> = file
+                .sounds
+                .values()
+                .flat_map(sounds::Heard::files)
+                .collect();
+            let recordings = names.into_iter().filter_map(|name| {
+                let path = format!("{}/{name}", sounds::FOLDER);
+                listed(&path).then_some(())?;
+                Some((
+                    name.to_owned(),
+                    known(&package.name, &path, read(&path))?.into(),
+                ))
+            });
+            Arc::new(HeroSounds {
+                recordings: recordings.collect(),
+                file: file.clone(),
+            })
+        });
         let kit = heroes::kit(&package.name);
         Ok(Self {
+            sounds: voice,
             pair: kit.weapon.rounds > 1,
             pace: kit.mover.run_forward,
             weapon: gear(model::WEAPON_FILE, screens.collect()),
@@ -556,6 +585,7 @@ impl HeroModel {
         Ok(Self {
             mesh: Arc::new(mesh),
             materials: materials(textures),
+            sounds: None,
             weapon: None,
             pair: false,
             pace: MOVE_SPEED,
@@ -568,6 +598,7 @@ impl HeroModel {
     #[cfg(test)]
     pub fn untextured(mesh: ModelMesh) -> Self {
         Self {
+            sounds: None,
             mesh: Arc::new(mesh),
             materials: None,
             weapon: None,

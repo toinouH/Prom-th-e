@@ -14,6 +14,7 @@ pub mod library;
 pub mod model;
 pub mod rig;
 pub mod skeleton;
+pub mod sounds;
 pub mod texture;
 
 use std::collections::HashSet;
@@ -77,7 +78,7 @@ pub enum AssetKind {
     Scene,
     Collision,
     Navigation,
-    /// Clip audio Ogg Opus.
+    /// Enregistrement Ogg Vorbis.
     Audio,
     /// Table d'événements sonores.
     AudioEvents,

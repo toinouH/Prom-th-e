@@ -26,7 +26,9 @@ use std::process::ExitCode;
 use promethee_import::animations::{LEFT_POINT, Table, WEAPON_POINT};
 use promethee_import::moves::Moves;
 use promethee_import::recognize::{self, Roles, Subject};
-use promethee_import::{abilities, effects, fx, motion, owanimclip, owmap, owmdl, ramp, to_gltf};
+use promethee_import::{
+    abilities, effects, fx, motion, owanimclip, owmap, owmdl, ramp, sounds, to_gltf,
+};
 use promethee_pack::{PackageKind, pack_glb};
 
 const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\n  promethee-import --abilities <dossier de stu-dump>\noptions :\n  --logic <dossier>       export de stu-dump du héros : ses capacités vont dans le paquet\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
@@ -727,10 +729,10 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     let logic = LOGIC.get().map(|folder| {
         let logic = abilities::read(folder)?;
         let fx = fx::read(folder, &logic.graphs)?;
-        Ok::<_, String>((logic.file, Moves::read(folder, logic.aliases)?, fx))
+        Ok::<_, String>((logic.file, Moves::read(folder, logic.aliases)?, fx, folder))
     });
     let logic = logic.transpose()?;
-    if let Some((_, moves, _)) = &logic {
+    if let Some((_, moves, ..)) = &logic {
         moves.add(&input, &mut roles.body);
         for (path, roles) in [
             (&gear.arms, &mut roles.arms),
@@ -751,7 +753,7 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
     } = &output
     {
         match &logic {
-            Some((file, _, fx)) => {
+            Some((file, _, fx, folder)) => {
                 for line in abilities::report(file) {
                     println!("  {line}");
                 }
@@ -761,6 +763,25 @@ fn run(output: Output, input: PathBuf) -> Result<(), String> {
                 println!("  {} couche(s) d'effets de capacité", fx.images.len());
                 for problem in &fx.problems {
                     println!("  {problem}");
+                }
+                let voice = sounds::read(folder, &roles)?;
+                let names: Vec<_> = voice.file.sounds.keys().map(String::as_str).collect();
+                let count = voice.recordings.len();
+                println!("  sons : {} ({count} enregistrements)", names.join(", "));
+                for problem in &voice.problems {
+                    println!("  {problem}");
+                }
+                if count > 0 {
+                    let json = voice.file.to_json()?;
+                    let name = client_assets::sounds::FILE.to_owned();
+                    let events = client_assets::AssetKind::AudioEvents;
+                    extra.push((name, events, json.into_bytes()));
+                    for (file, path) in &voice.recordings {
+                        let bytes =
+                            std::fs::read(path).map_err(|e| format!("{} : {e}", path.display()))?;
+                        let file = format!("{}/{file}", client_assets::sounds::FOLDER);
+                        extra.push((file, client_assets::AssetKind::Audio, bytes));
+                    }
                 }
                 if !fx.images.is_empty() {
                     let json = fx.file.to_json()?;

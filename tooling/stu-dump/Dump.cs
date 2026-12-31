@@ -2,7 +2,9 @@
 //! Parcours des fiches, d'un héros à ses graphes.
 
 using DataTool;
+using DataTool.DataModels;
 using DataTool.Helper;
+using DataTool.SaveLogic.Unlock;
 using TACTLib.Client;
 using TACTLib.Client.HandlerArgs;
 using TACTLib.Core.Product.Tank;
@@ -24,10 +26,12 @@ internal static class Dump
     private const ushort AnimTree = 0x020;
     private const ushort AnimTreeSet = 0x021;
     private const ushort HeroSheet = 0x075;
+    // Effets d'un projectile selon ce qu'il touche.
+    private const ushort Contact = 0x049;
     private const ushort Loadout = 0x09E;
     private const ushort Stat = 0x130;
 
-    public static int Hero(string game, string wanted, string output)
+    public static int Hero(string game, string wanted, string output, string? skin)
     {
         var build = Open(game);
 
@@ -48,8 +52,31 @@ internal static class Dump
             return 1;
         }
 
+        // Une apparence remplace des fiches par d'autres : effets, sons, modèles.
+        IReadOnlyDictionary<ulong, ulong> replaced = new Dictionary<ulong, ulong>();
+        if (skin?.StartsWith("0x") == true && ulong.TryParse(skin[2..], System.Globalization.NumberStyles.HexNumber, null, out var guid))
+        {
+            // Un mode de jeu en remplace aussi, et n'a pas de nom.
+            replaced = SkinTheme.GetReplacements(guid);
+            Console.WriteLine($"{skin} : {replaced.Count} fiches remplacées.");
+        }
+        else if (skin != null)
+        {
+            var skins = new ProgressionUnlocks(STUHelper.GetInstance<STUHero>(found)!).GetUnlocksOfType(UnlockType.Skin).ToArray();
+            var chosen = skins.FirstOrDefault(s => string.Equals(s.Name, skin, StringComparison.OrdinalIgnoreCase));
+            if (chosen == null)
+            {
+                Console.Error.WriteLine($"Apparence inconnue : {skin}. Connues : {string.Join(", ", skins.Select(s => s.Name))}.");
+                return 1;
+            }
+            replaced = SkinTheme.GetReplacements(chosen.SkinThemeGUID);
+            Console.WriteLine($"{skin} : {replaced.Count} fiches remplacées.");
+        }
+
         Directory.CreateDirectory(output);
         var index = new List<string>();
+        var loadouts = new HashSet<ulong>();
+        var own = new HashSet<ulong>();
         var done = new HashSet<ulong>();
         var pending = new Queue<ulong>([found]);
         while (pending.TryDequeue(out var key))
@@ -57,7 +84,9 @@ internal static class Dump
             if (key == 0 || !done.Add(key))
                 continue;
             var kind = teResourceGUID.Type(key);
-            if (kind is Effects.Effect or Effects.Material or Effects.Texture)
+            if (kind is Effects.Effect or Effects.Material or Effects.Texture
+                or Effects.AnimationEffect or Effects.Touch or Effects.Animation or Effects.Bank
+                or Effects.Recording or Effects.Streamed)
             {
                 IReadOnlyList<ulong>? cited = null;
                 try
@@ -70,7 +99,7 @@ internal static class Dump
                 {
                     Console.Error.WriteLine($"{teResourceGUID.AsString(key)} : {error.Message}");
                 }
-                index.Add($"{teResourceGUID.AsString(key)}\t{(cited == null ? "illisible" : "")}");
+                index.Add($"{teResourceGUID.AsString(key)}\t{(cited == null ? Refusal(key) : "")}");
                 foreach (var next in cited ?? [])
                     pending.Enqueue(next);
                 continue;
@@ -80,26 +109,33 @@ internal static class Dump
                 var sheet = ModelSheet(key);
                 if (sheet != null)
                 {
-                    var written = new Json();
+                    var written = new Json(replaced);
                     written.Write(sheet);
                     File.WriteAllText(Path.Combine(output, teResourceGUID.AsString(key) + ".json"), written.ToString());
                 }
-                index.Add($"{teResourceGUID.AsString(key)}\t{(sheet == null ? "illisible" : "STUModel")}");
+                index.Add($"{teResourceGUID.AsString(key)}\t{(sheet == null ? Refusal(key) : "STUModel")}");
                 continue;
             }
             using var data = STUHelper.OpenSTUSafe(key);
             if (data?.Instances is not [{ } main, ..])
             {
-                index.Add($"{teResourceGUID.AsString(key)}\tillisible");
+                index.Add($"{teResourceGUID.AsString(key)}\t{Refusal(key)}");
                 continue;
             }
-            var json = new Json();
+            var json = new Json(replaced);
             json.Write(main);
             var file = teResourceGUID.AsString(key) + ".json";
             File.WriteAllText(Path.Combine(output, file), json.ToString());
             var label = main is STULoadout loadout ? IO.GetCleanString(loadout.m_name) : null;
             index.Add($"{file}\t{main.GetType().Name}\t{label}");
 
+            // Le graphe d'une capacité du héros cite sa fiche ; ce qu'il crée (un
+            // projectile) est bien à lui, et ce que ce projectile crée aussi.
+            if (kind is HeroSheet)
+                loadouts.UnionWith(json.Assets.Where(a => teResourceGUID.Type(a) is Loadout));
+            var ability = own.Contains(key) || kind is Graph && json.Assets.Any(loadouts.Contains);
+            if (ability)
+                own.UnionWith(json.Assets.Where(a => teResourceGUID.Type(a) is Entity || kind is Entity && teResourceGUID.Type(a) is Graph));
             foreach (var next in json.Assets)
             {
                 // Un graphe crée aussi les entités d'autres héros et des modes de
@@ -107,13 +143,17 @@ internal static class Dump
                 var follow = teResourceGUID.Type(next) switch
                 {
                     Graph or Stat => true,
-                    Effects.Effect => kind is Graph,
-                    Entity => kind is HeroSheet or Entity,
+                    Effects.Effect => kind is Graph or Entity,
+                    Contact => kind is Entity || ability,
+                    Effects.Touch => kind is Contact,
+                    Entity => kind is HeroSheet or Entity || ability,
                     Loadout => kind is HeroSheet,
                     Model => kind is Entity,
                     AnimTreeSet => kind is HeroSheet or Entity,
                     AnimTree => kind is AnimTreeSet or AnimTree,
                     AnimAlias => kind is Graph or AnimTreeSet or AnimTree,
+                    Effects.Animation => kind is AnimTreeSet or AnimTree,
+                    Effects.Bank or Effects.Recording or Effects.Streamed => kind is Effects.Sound,
                     _ => false,
                 };
                 if (follow)
@@ -123,6 +163,29 @@ internal static class Dump
         File.WriteAllLines(Path.Combine(output, "index.tsv"), index);
         Console.WriteLine($"{index.Count} fiches écrites dans {output} (jeu {build}).");
         return 0;
+    }
+
+    /// Pourquoi une fiche ne s'ouvre pas. Une fiche protégée le reste : l'outil le
+    /// dit, et s'arrête là.
+    private static string Refusal(ulong key)
+    {
+        // Citée par une autre fiche, mais pas dans la liste des fichiers du jeu.
+        if (!IO.AssetExists(key))
+            return "absente";
+        try
+        {
+            using var stream = Tool.TankHandler.OpenFile(key);
+            // DataTool ne dit pas pourquoi : sans doute un lot protégé.
+            return stream == null ? "refusée" : "illisible";
+        }
+        catch (Exception error)
+        {
+            return error.GetType().Name switch
+            {
+                "BLTEKeyException" => "chiffrée",
+                var other => $"illisible ({other})",
+            };
+        }
     }
 
     /// Fiche que porte un modèle : ses os, ses points d'attache et les formes de

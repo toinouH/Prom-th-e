@@ -12,11 +12,11 @@ namespace StuDump;
 internal static class Program
 {
     private const string Usage =
-        "Usage : stu-dump <dossier de DataTool.dll> <dossier du jeu> <héros, dans la langue du jeu> <dossier de sortie>";
+        "Usage : stu-dump <dossier de DataTool.dll> <dossier du jeu> <héros, dans la langue du jeu> <dossier de sortie> [apparence]";
 
     private static int Main(string[] args)
     {
-        if (args.Length != 4)
+        if (args.Length is not (4 or 5))
         {
             Console.Error.WriteLine(Usage);
             return 2;
@@ -43,9 +43,11 @@ internal static class Program
             var path = Path.Combine(tool, Path.ChangeExtension(name, ".dll"));
             return File.Exists(path) ? NativeLibrary.Load(path) : 0;
         };
+        // DataTool cherche ses propres fichiers à côté du programme.
+        AppDomain.CurrentDomain.SetData("APP_CONTEXT_BASE_DIRECTORY", tool + Path.DirectorySeparatorChar);
         try
         {
-            return Run(game, hero, output);
+            return Run(game, hero, output, args.ElementAtOrDefault(4));
         }
         catch (Exception error)
         {
@@ -55,7 +57,8 @@ internal static class Program
 
     // À part : ses types viennent de DataTool, chargé après les vérifications.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int Run(string game, string hero, string output) => Dump.Hero(game, hero, output);
+    private static int Run(string game, string hero, string output, string? skin) =>
+        Dump.Hero(game, hero, output, skin);
 
     internal static bool Inside(string path, string folder)
     {
