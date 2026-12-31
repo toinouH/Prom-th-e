@@ -4,6 +4,7 @@ exclude = ["third_party/wgpu-hal"]
 members = [
     "crates/client",
     "crates/client-assets",
+    "crates/client-audio",
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
@@ -19,6 +20,7 @@ members = [
 default-members = [
     "crates/client",
     "crates/client-assets",
+    "crates/client-audio",
     "crates/client-net",
     "crates/client-render",
     "crates/client-shaders",
@@ -44,6 +46,8 @@ publish = false
 # seuls donnerait deux copies incompatibles ; ils suivront Bevy 0.21 (wgpu 31).
 # Bevy fournit l'ECS, les assets, l'interface et le debug ; le rendu du jeu est en Slang.
 bevy = { version = "0.20.1", default-features = false }
+# Son : Firewheel et son intégration à Bevy ; HRTF pour l'écoute au casque.
+bevy_seedling = { version = "0.9", default-features = false, features = ["cpal", "ogg", "wav", "hrtf", "effects"] }
 # Décompression BC (secours quand le GPU ne lit pas les textures compressées).
 bcdec_rs = "0.2.1"
 # Ajouté pour le backend OpenGL natif (secours des vieux GPU), que `bevy` n'expose pas.
@@ -71,6 +75,7 @@ toml_edit = "0.25"
 # Distances des ombres de lampes (textures R16 flottantes).
 half = "2.7"
 
+client-audio = { path = "crates/client-audio" }
 client-assets = { path = "crates/client-assets" }
 client-net = { path = "crates/client-net" }
 client-game = { path = "crates/game" }
