@@ -93,7 +93,9 @@ impl Sound {
             Self::Throw => "throw",
             Self::Stick => "stick",
             Self::Burst => "blast",
-            Self::Launch | Self::Downed | Self::Blast => return None,
+            Self::Launch => "launch",
+            Self::Blast => "explosion",
+            Self::Downed => return None,
         })
     }
 

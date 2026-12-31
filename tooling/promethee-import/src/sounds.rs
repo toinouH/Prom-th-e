@@ -5,7 +5,7 @@
 //! le contact d'un projectile cite un effet ; l'effet cite des sons, et dit qui
 //! les entend ; la banque Wwise du son dit ce qu'il joue ([`crate::wwise`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use client_assets::sounds::{FORMAT, Heard, Node, Play, SoundFile};
@@ -20,14 +20,22 @@ use crate::wwise::Bank;
 /// de `fx.rs`.
 const DASH: &str = "STU_A807207A";
 const VOLLEY: &str = "STUStatescriptStateWeaponVolley";
+/// Effet qui dure tant que son nœud est actif : le feu d'une arme.
+const PLAYING: &str = "STU_691BFA55";
 const WAIT: &str = "STUStatescriptStateWait";
 const MESSAGE: &str = "STUStatescriptEntryGameMessage";
 /// Nœuds traversés avant l'effet d'un bond : des conditions.
 const STEPS: usize = 6;
+/// Nœuds remontés depuis une salve jusqu'à l'effet du tir.
+const CLIMB: usize = 5;
 
 /// Ce que touche un projectile : un corps, ou le décor.
 const FLESH: &str = "x8D843DC5";
 const WORLD: &str = "xEC5F3249";
+/// Ce qui montre un projectile, parmi les composants d'une entité.
+const PROJECTILE: &str = "0x2B1A5E8C";
+/// Effet d'un projectile à son départ.
+const LAUNCH: &str = "m_A18274A3";
 /// Contacts d'un pied, à partir du numéro [`FOOT`] de la liste des contacts du
 /// jeu ; l'effet d'une animation les cite par ce numéro.
 const FOOT: usize = 9;
@@ -103,8 +111,14 @@ impl<'a> Graph<'a> {
             let mut fields: Vec<_> = node.as_object().into_iter().flatten().collect();
             fields.sort_by_key(|(plug, _)| *plug == "m_falsePlug");
             for (plug, value) in fields {
-                let ends = follow(value, &known)["m_links"].as_array();
-                for link in ends.into_iter().flatten().map(|link| follow(link, &known)) {
+                // Une prise, ou plusieurs du même nom.
+                let value = follow(value, &known);
+                let plugs = value
+                    .as_array()
+                    .map_or(std::slice::from_ref(value), Vec::as_slice);
+                let plugs = plugs.iter().map(|plug| follow(plug, &known));
+                let ends = plugs.filter_map(|plug| plug["m_links"].as_array());
+                for link in ends.flatten().map(|link| follow(link, &known)) {
                     // Un lien mène à une prise, qui appartient à un nœud.
                     for end in link.as_object().into_iter().flat_map(|link| link.values()) {
                         let node = follow(&follow(end, &known)["m_parentNode"], &known);
@@ -148,6 +162,33 @@ impl<'a> Graph<'a> {
             .map(|link| link.to)
     }
 
+    /// Effet qui dure pendant une salve : il part de la même prise qu'elle, ou
+    /// l'englobe ; le plus proche.
+    fn firing(&self, volley: u64) -> Vec<String> {
+        let playing = |id: u64| match self.kind(id) {
+            PLAYING => self.effects(id),
+            _ => Vec::new(),
+        };
+        let (mut seen, mut level) = (HashSet::from([volley]), vec![volley]);
+        for _ in 0..CLIMB {
+            let above = self.links.iter().filter(|link| level.contains(&link.to));
+            let above: Vec<_> = above.collect();
+            let beside = above
+                .iter()
+                .flat_map(|link| self.after(link.from, Some(&link.plug)));
+            let found: Vec<_> = beside
+                .chain(above.iter().map(|link| link.from))
+                .flat_map(playing)
+                .collect();
+            if !found.is_empty() {
+                return found;
+            }
+            let next = above.iter().map(|link| link.from);
+            level = next.filter(|id| seen.insert(*id)).collect();
+        }
+        Vec::new()
+    }
+
     /// Premiers effets rencontrés en suivant les liens d'un nœud.
     /// Et, en chemin, une attente fixe, en secondes.
     fn first(&self, start: u64) -> (Vec<String>, Option<f32>) {
@@ -189,14 +230,7 @@ fn cues(graph: &Value) -> Told {
                 pause = wait.or(pause);
                 add("dash", effects);
             }
-            // Une salve et son effet partent ensemble, de la même prise.
-            VOLLEY => {
-                for link in graph.links.iter().filter(|link| link.to == *id) {
-                    for beside in graph.after(link.from, Some(&link.plug)) {
-                        add("shot", graph.effects(beside));
-                    }
-                }
-            }
+            VOLLEY => add("shot", graph.firing(*id)),
             fx::REWIND => {
                 for (role, plug) in [("rewind", "m_onBeginPlug"), ("return", "m_onEndPlug")] {
                     for next in graph.after(*id, Some(plug)) {
@@ -233,15 +267,13 @@ fn projectile(graph: &Value) -> Cues {
     found
 }
 
-/// Entités que lance un graphe.
+/// Entités que cite un graphe : ses projectiles en sont, parfois choisis par
+/// une expression.
 fn launched(graph: &Value) -> Vec<String> {
-    let mut known = HashMap::new();
-    fx::index(graph, &mut known);
-    let entities = known.values().filter_map(|value| {
-        let entity = &value["m_projectileEntity"]["m_entityDef"]["m_entityDef"];
-        Some(entity.as_str()?.to_owned())
-    });
-    let entities: HashSet<_> = entities.collect();
+    let mut entities = Vec::new();
+    fields(graph, "m_entityDef", &mut entities);
+    let entities = entities.into_iter().filter_map(Value::as_str);
+    let entities: BTreeSet<_> = entities.map(str::to_owned).collect();
     entities.into_iter().collect()
 }
 
@@ -471,7 +503,8 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
 
     // Capacités et arme, et les projectiles qu'elles lancent.
     let mut effects: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    let (mut thrown, mut contacts) = (HashSet::new(), Vec::new());
+    let (mut thrown, mut contacts) = (BTreeSet::new(), Vec::new());
+    let (mut rockets, mut bullets) = (Vec::new(), Vec::new());
     let mut pause = None;
     for name in names.iter().filter(|name| name.ends_with(".01B")) {
         let path = folder.join(format!("{name}.json"));
@@ -494,19 +527,42 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         let Some(sheet) = dump.json(entity) else {
             continue;
         };
+        let mut visuals = Vec::new();
+        fields(&sheet, PROJECTILE, &mut visuals);
+        if visuals.is_empty() {
+            continue;
+        }
         let (mut graphs, mut sets) = (Vec::new(), Vec::new());
+        let mut sticky = false;
         fields(&sheet, "m_graph", &mut graphs);
         fields(&sheet, "m_contactSet", &mut sets);
         for graph in graphs.into_iter().filter_map(Value::as_str) {
             let path = folder.join(format!("{graph}.json"));
             if path.is_file() {
                 for (role, effect) in fx::deep(&path, projectile)? {
+                    sticky = true;
                     effects.entry(role).or_default().push(effect);
                 }
             }
         }
-        let sets = sets.into_iter().filter_map(Value::as_str);
-        contacts.extend(sets.filter_map(|set| dump.json(set)));
+        let mut sets = sets.into_iter().filter_map(Value::as_str);
+        let set = sets.find_map(|set| dump.json(set));
+        let mut starts = Vec::new();
+        fields(&sheet, LAUNCH, &mut starts);
+        let starts = starts.into_iter().filter_map(Value::as_str);
+        let starts: Vec<_> = starts.filter_map(|e| e.strip_suffix(".00D")).collect();
+        match set {
+            // Une roquette fait du bruit en partant ; une balle, non.
+            Some(set) if !starts.is_empty() => {
+                for effect in starts {
+                    effects.entry("launch").or_default().push(effect.to_owned());
+                }
+                rockets.push(set);
+            }
+            Some(set) if sticky => contacts.push(set),
+            Some(set) => bullets.push(set),
+            None => {}
+        }
     }
     for (role, effects) in effects {
         let versions = effects.iter().map(|effect| {
@@ -531,7 +587,16 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         }
     }
 
-    // Balles, et pieds : ce que touchent les entités du héros.
+    for set in &rockets {
+        let cues = dump.contact(set, WORLD);
+        let heard = dump.heard(&cues);
+        if heard != Heard::default() {
+            sounds.entry("explosion".to_owned()).or_insert(heard);
+        }
+    }
+
+    // Balles, et pieds : ce que touchent les entités du héros. Celles que lance
+    // son arme d'abord.
     let mut feet = None;
     for name in names.iter().filter(|name| name.ends_with(".003")) {
         if thrown.contains(name) {
@@ -544,16 +609,19 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         fields(&sheet, "m_contactSet", &mut sets);
         for set in sets.into_iter().filter_map(Value::as_str) {
             let Some(set) = dump.json(set) else { continue };
-            if dump.contact(&set, FEET[0]).is_empty() {
-                for (role, kind) in [("impact", WORLD), ("hit", FLESH)] {
-                    let cues = dump.contact(&set, kind);
-                    let heard = dump.heard(&cues);
-                    if heard != Heard::default() {
-                        sounds.entry(role.to_owned()).or_insert(heard);
-                    }
-                }
+            if dump.contact(&set, FEET[1]).is_empty() {
+                bullets.push(set);
             } else {
                 feet.get_or_insert(set);
+            }
+        }
+    }
+    for set in &bullets {
+        for (role, kind) in [("impact", WORLD), ("hit", FLESH)] {
+            let cues = dump.contact(set, kind);
+            let heard = dump.heard(&cues);
+            if heard != Heard::default() {
+                sounds.entry(role.to_owned()).or_insert(heard);
             }
         }
     }
@@ -656,10 +724,15 @@ mod tests {
             effect(4, "B"),
             { "$id": 5, "$type": "Button", "m_downPlug": plug(&[6, 7]), "m_upPlug": plug(&[8]) },
             { "$id": 6, "$type": VOLLEY },
-            effect(7, "C"),
+            { "$id": 7, "$type": PLAYING, "m_effect": { "m_effect": "C.00D" } },
             effect(8, "D"),
             effect(9, "E"),
             { "$id": 10, "$type": fx::REWIND, "m_onEndPlug": plug(&[4]) },
+            // Une autre arme : l'effet englobe la salve, un peu plus haut.
+            { "$id": 13, "$type": PLAYING, "m_subgraphPlug": plug(&[14]),
+              "m_effect": { "m_effect": "F.00D" } },
+            { "$id": 14, "$type": "State", "m_transitionPlug": plug(&[15]) },
+            { "$id": 15, "$type": VOLLEY },
         ] });
         let found = |role: &'static str, effect: &str| (role, effect.to_owned());
         let expected = Told {
@@ -668,6 +741,7 @@ mod tests {
                 found("dash", "0"),
                 found("return", "B"),
                 found("shot", "C"),
+                found("shot", "F"),
             ],
             pause: Some(2.0),
         };
