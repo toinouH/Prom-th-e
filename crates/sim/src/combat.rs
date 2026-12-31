@@ -66,12 +66,15 @@ pub const TRAINING_RIFLE: Weapon = Weapon {
 impl Weapon {
     /// Dégâts à `distance`, arrondis à l'entier.
     pub fn damage_at(&self, distance: f32, head: bool) -> u16 {
-        let [near, far] = self.falloff;
-        let lost = ((distance - near) / (far - near)).clamp(0.0, 1.0);
-        let part = 1.0 + (self.far - 1.0) * lost;
+        let part = faded(distance, self.falloff, self.far);
         let damage = self.damage * part * if head { self.head } else { 1.0 };
         damage.round() as u16
     }
+}
+
+/// Part des dégâts qui reste à `distance` : tout avant `falloff`, `far` après.
+pub fn faded(distance: f32, [near, end]: [f32; 2], far: f32) -> f32 {
+    1.0 + (far - 1.0) * ((distance - near) / (end - near)).clamp(0.0, 1.0)
 }
 
 /// Arme en main : munitions, délai avant la balle suivante, fin du
@@ -179,6 +182,11 @@ pub fn aim(state: &PlayerState, mover: &Mover) -> ([f32; 3], [f32; 3]) {
     )
 }
 
+/// Milieu du corps d'une cible dont les pieds sont en `feet`.
+pub fn middle([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y + (BODY_LOW + BODY_HIGH) * 0.5, z]
+}
+
 /// Direction d'une balle guidée ([`Visor`]) : vers le corps de la cible la plus
 /// proche du centre de la vue, parmi celles que rien ne cache. Aucune : `None`,
 /// la balle suit le regard.
@@ -192,8 +200,8 @@ pub fn guided(
     let edge = (visor.angle * 0.5).to_radians().cos();
     let mut best: Option<(f32, [f32; 3])> = None;
     for (id, feet) in targets {
-        let middle = feet[1] + (BODY_LOW + BODY_HIGH) * 0.5;
-        let to = [feet[0] - origin[0], middle - origin[1], feet[2] - origin[2]];
+        let to = middle(feet);
+        let to = [0, 1, 2].map(|k| to[k] - origin[k]);
         let distance = dot(to, to).sqrt();
         if !(1e-3..=range).contains(&distance) {
             continue;
@@ -363,6 +371,12 @@ pub enum ShotKind {
     Shard,
     /// Cible de plus touchée par la dernière explosion.
     Splash,
+    /// Balle lente qui part de `from` ; `to` : où le décor l'arrêtera.
+    Bolt,
+    /// Fin d'une balle lente, en `to`.
+    Strike,
+    /// Champ de soins posé en `to` ; `normal` : son rayon, puis sa durée.
+    Field,
 }
 
 /// Un tir, tel que le serveur l'a jugé.
@@ -384,7 +398,7 @@ impl Shot {
     /// l'ultime elle-même.
     pub fn charge(&self) -> f32 {
         match self.kind {
-            ShotKind::Stick | ShotKind::Burst | ShotKind::Shard => 0.0,
+            ShotKind::Stick | ShotKind::Burst | ShotKind::Shard | ShotKind::Strike => 0.0,
             _ => self.hit.map_or(0.0, |hit| f32::from(hit.damage)),
         }
     }

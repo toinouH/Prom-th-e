@@ -221,6 +221,19 @@ impl LocalPlayer {
         }
     }
 
+    /// Le replace debout en `state`, comme à l'entrée : hors ligne, c'est nous
+    /// qui jugeons.
+    pub fn respawn(&mut self, state: PlayerState) {
+        let charge = self.abilities.state.charge;
+        self.predicted = state;
+        self.previous = state;
+        self.history.clear();
+        self.weapon = self.weapon.map(|_| WeaponState::full(&self.kit.weapon));
+        self.abilities = Abilities::full(&self.kit);
+        self.abilities.state.charge = charge;
+        self.flying = false;
+    }
+
     /// Applique la commande de `step` à son état. Un serveur sans arme ne
     /// connaît pas non plus les capacités.
     fn advance(&self, step: &mut Step, dt: f32) -> Fired {
@@ -249,6 +262,10 @@ impl LocalPlayer {
         if gear.is_none() || self.weapon.is_none() {
             self.weapon = gear.map(|(weapon, _)| weapon);
             self.abilities.state = gear.map(|(_, state)| state).unwrap_or_default();
+        }
+        // Lui seul compte les points de vie.
+        if let Some((_, abilities)) = gear {
+            self.abilities.state.hurt = abilities.hurt;
         }
         // Le serveur n'a encore rien traité de nous : il nous place au point
         // d'apparition. On s'y met, sans rejouer.

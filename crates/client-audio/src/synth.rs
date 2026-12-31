@@ -157,6 +157,14 @@ fn layers(sound: Sound) -> Vec<Layer> {
             bright: 2500.0,
             ..LAYER
         }],
+        Sound::Field => vec![Layer {
+            decay: 1.5,
+            attack: 0.3,
+            tone: [220.0, 330.0],
+            level: [0.25, 0.05],
+            bright: 1200.0,
+            ..LAYER
+        }],
         Sound::Stick => (0..4)
             .map(|beep| {
                 let part = beep as f32 / 4.0;

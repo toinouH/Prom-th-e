@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use promethee_kits::range::RangeFile;
 use promethee_server::{Config, Event, Server};
 
 const USAGE: &str = "\
@@ -20,7 +21,8 @@ Usage : promethee-server [options]
   --collision <fichier>    géométrie de collision (collision.bin) ; sans carte : sol plat
   --tick-hz <hz>           pas de simulation (défaut 62,5)
   --max-players <n>        joueurs au plus (défaut 16)
-  --bots <n>               robots d'entraînement (défaut 6, au plus 64)
+  --bots <n>               robots d'entraînement (défaut 6, au plus 64), quand la
+                           carte ne dit pas où sont les siens (range.json)
 
 Aucune donnée d'Overwatch n'est livrée : la carte et les capacités des héros
 (resources/heroes/<nom>/abilities.json) viennent de l'export de celui qui héberge.
@@ -80,6 +82,10 @@ fn parse() -> Result<Option<Config>, String> {
             .unwrap_or_else(|| "resources".into())
     });
     config.heroes = Some(base.join("heroes"));
+    if !config.map.is_empty() {
+        let folder = base.join("maps").join(&config.map);
+        config.range = RangeFile::load(&folder).map_err(|e| format!("range.json : {e}"))?;
+    }
     let path = match collision {
         Some(path) => Some(std::path::PathBuf::from(path)),
         None if !config.map.is_empty() => {

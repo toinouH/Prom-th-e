@@ -415,7 +415,14 @@ impl Bank {
     }
 
     /// Ce que joue un événement ; `file` : l'enregistrement d'un numéro.
-    pub fn event(&self, event: u32, file: &impl Fn(u32) -> Option<String>) -> Vec<Node> {
+    ///
+    /// Une boucle sans fin n'y est que si `loops`, et n'est jouée qu'une fois.
+    pub fn event(
+        &self,
+        event: u32,
+        file: &impl Fn(u32) -> Option<String>,
+        loops: bool,
+    ) -> Vec<Node> {
         let Some(Object::Event(actions)) = self.objects.get(&event) else {
             return Vec::new();
         };
@@ -424,7 +431,7 @@ impl Bank {
             _ => None,
         });
         let nodes = starts.filter_map(|target| {
-            let mut node = self.node(target, file, 0)?;
+            let mut node = self.node(target, (file, loops), 0)?;
             // Les étages du dessus : tables de mixage.
             let mut above = self.objects.get(&target)?.common()?;
             for _ in 0..DEEPEST {
@@ -454,17 +461,22 @@ impl Bank {
         }
     }
 
-    fn node(&self, id: u32, file: &impl Fn(u32) -> Option<String>, depth: usize) -> Option<Node> {
+    fn node(
+        &self,
+        id: u32,
+        (file, loops): (&impl Fn(u32) -> Option<String>, bool),
+        depth: usize,
+    ) -> Option<Node> {
         if depth > DEEPEST {
             return None;
         }
         let object = self.objects.get(&id)?;
         let common = object.common()?;
         // Un fond continu ne sait pas s'arrêter ici : mieux vaut s'en passer.
-        if common.endless || common.volume[0] + common.rest < SILENT {
+        if common.endless && !loops || common.volume[0] + common.rest < SILENT {
             return None;
         }
-        let inner = |id: &u32| self.node(*id, file, depth + 1);
+        let inner = |id: &u32| self.node(*id, (file, loops), depth + 1);
         let all = |ids: &[u32]| ids.iter().filter_map(inner).collect::<Vec<_>>();
         let mut again = false;
         let play = match object {
@@ -619,7 +631,7 @@ mod tests {
         objects.push((7, 20, mixer));
         let bank = Bank::read(&bank(objects)).unwrap();
         assert_eq!(bank.unread, 0);
-        let nodes = bank.event(1, &name);
+        let nodes = bank.event(1, &name, false);
         let [node] = &nodes[..] else {
             panic!("{nodes:?}")
         };
@@ -644,7 +656,7 @@ mod tests {
         let volume = volume.expect("un réglage");
         looped.0[volume + 1] = LOOP;
         objects.push((kind, id, looped));
-        let nodes = Bank::read(&bank(objects)).unwrap().event(1, &name);
+        let nodes = Bank::read(&bank(objects)).unwrap().event(1, &name, false);
         let [only] = &nodes[..] else {
             panic!("{nodes:?}")
         };
@@ -665,7 +677,7 @@ mod tests {
         objects.push(Writer::sound(11, 10, 7));
         objects.push(Writer::sound(12, 10, 8));
         let bank = Bank::read(&bank(objects)).unwrap();
-        let nodes = bank.event(1, &name);
+        let nodes = bank.event(1, &name, false);
         let Play::Place(places) = &nodes[0].play else {
             panic!("{nodes:?}")
         };
@@ -680,7 +692,7 @@ mod tests {
         let mut objects = event(&[10]);
         objects.push(Writer::random(10, 10, &[10], 0.0));
         let bank = Bank::read(&bank(objects)).unwrap();
-        assert!(bank.event(1, &name).is_empty());
+        assert!(bank.event(1, &name, false).is_empty());
     }
 
     #[test]

@@ -30,6 +30,17 @@ pub const SLOTS: usize = 2;
 /// Positions gardées pour le retour en arrière.
 const POINTS: usize = 32;
 
+/// Champ de soins : il reste où il est posé, et soigne ceux qui s'y tiennent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Field {
+    /// En mètres.
+    pub radius: f32,
+    /// En secondes.
+    pub duration: f32,
+    /// Points de vie rendus chaque seconde.
+    pub heal: f32,
+}
+
 /// Ce que fait une capacité.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Effect {
@@ -37,8 +48,11 @@ pub enum Effect {
     /// du déplacement (sans déplacement : devant soi). Les murs l'arrêtent.
     Dash { distance: f32 },
     /// Retour là où l'on était il y a `window` secondes, en `duration`
-    /// secondes, par le même chemin. L'arme en ressort pleine.
+    /// secondes, par le même chemin. L'arme en ressort pleine, et les points
+    /// de vie comme ils étaient, si c'était mieux.
     Rewind { window: f32, duration: f32 },
+    /// Posé à ses pieds par celui qui juge ([`crate::arena`]).
+    Field(Field),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,10 +87,13 @@ pub struct AbilityState {
     pub rewind: f32,
     /// Et d'une visée automatique.
     pub visor: f32,
+    /// Points de vie perdus : seul celui qui juge les compte.
+    pub hurt: f32,
 }
 
 impl AbilityState {
-    /// Même état, aux arrondis près.
+    /// Même état, aux arrondis près. Les points de vie n'en sont pas : le
+    /// joueur ne les prédit pas.
     pub fn agrees(&self, other: &Self) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         self.held == other.held
@@ -96,14 +113,16 @@ struct Point {
     position: [f32; 3],
     crouch: f32,
     grounded: bool,
+    hurt: f32,
 }
 
 impl Point {
-    fn of(state: &PlayerState) -> Self {
+    fn of(state: &PlayerState, hurt: f32) -> Self {
         Self {
             position: state.position,
             crouch: state.crouch,
             grounded: state.grounded,
+            hurt,
         }
     }
 }
@@ -118,13 +137,13 @@ struct Trail {
 }
 
 impl Trail {
-    fn push(&mut self, state: &PlayerState) {
+    fn push(&mut self, state: &PlayerState, hurt: f32) {
         self.points.rotate_right(1);
-        self.points[0] = Point::of(state);
+        self.points[0] = Point::of(state, hurt);
         self.len = (self.len + 1).min(POINTS);
     }
 
-    fn record(&mut self, state: &PlayerState, window: f32, dt: f32) {
+    fn record(&mut self, state: &PlayerState, hurt: f32, window: f32, dt: f32) {
         self.since += dt;
         let every = window / (POINTS - 1) as f32;
         if self.len == 0 || self.since >= every {
@@ -133,7 +152,7 @@ impl Trail {
             } else {
                 (self.since - every).min(every)
             };
-            self.push(state);
+            self.push(state, hurt);
         }
     }
 
@@ -149,6 +168,7 @@ impl Trail {
             position: std::array::from_fn(|i| blend(from.position[i], to.position[i])),
             crouch: blend(from.crouch, to.crouch),
             grounded: from.grounded && to.grounded,
+            hurt: blend(from.hurt, to.hurt),
         }
     }
 }
@@ -168,6 +188,15 @@ impl Abilities {
             slot.charges = ability.as_ref().map_or(0, |ability| ability.charges);
         }
         abilities
+    }
+
+    /// Points de vie restants ; 0 : à terre.
+    pub fn health(&self, kit: &Kit) -> f32 {
+        (kit.health - self.state.hurt).clamp(0.0, kit.health)
+    }
+
+    pub fn alive(&self, kit: &Kit) -> bool {
+        self.state.hurt < kit.health
     }
 
     /// Un retour en arrière est en cours : ni déplacement, ni tir.
@@ -252,7 +281,7 @@ impl Abilities {
     fn rewind(&self, kit: &Kit) -> Option<(f32, f32)> {
         kit.abilities.iter().flatten().find_map(|a| match a.effect {
             Effect::Rewind { window, duration } => Some((window, duration)),
-            Effect::Dash { .. } => None,
+            Effect::Dash { .. } | Effect::Field(_) => None,
         })
     }
 }
@@ -268,6 +297,18 @@ pub fn step_hero(
     dt: f32,
     world: Option<&CollisionMesh>,
 ) -> (PlayerState, Fired) {
+    if !abilities.alive(kit) {
+        // À terre : il ne fait que tomber et regarder autour de lui.
+        let still = Command {
+            sequence: command.sequence,
+            yaw: command.yaw,
+            pitch: command.pitch,
+            ..Command::default()
+        };
+        abilities.state.held = command.buttons & (ABILITY_1 | ABILITY_2 | ULTIMATE);
+        let next = step_at(state, &still, dt, world, &kit.mover, 1.0);
+        return (next, Fired::default());
+    }
     abilities.recharge(kit, dt);
     abilities.state.visor = (abilities.state.visor - dt).max(0.0);
     abilities.earn(kit, PASSIVE_CHARGE * dt);
@@ -280,10 +321,10 @@ pub fn step_hero(
             start = dash(state, command, distance, world, &kit.mover)
         }
         Some((_, Effect::Rewind { duration, .. })) => {
-            abilities.trail.push(state);
+            abilities.trail.push(state, abilities.state.hurt);
             abilities.state.rewind = duration.max(dt);
         }
-        None => {}
+        Some((_, Effect::Field(_))) | None => {}
     }
     let rewind = abilities.rewind(kit);
     let (next, mut fired) = match rewind.filter(|_| abilities.rewinding()) {
@@ -305,6 +346,7 @@ pub fn step_hero(
             let hands_off = command.buttons & !(FIRE | RELOAD | ROCKETS);
             weapon.step(kit, hands_off, dt, None);
             if done {
+                abilities.state.hurt = abilities.state.hurt.min(point.hurt);
                 *weapon = WeaponState {
                     rockets: weapon.rockets,
                     ..WeaponState::full(&kit.weapon)
@@ -321,7 +363,8 @@ pub fn step_hero(
         }
     };
     if let Some((window, _)) = rewind.filter(|_| !abilities.rewinding()) {
-        abilities.trail.record(&next, window, dt);
+        let hurt = abilities.state.hurt;
+        abilities.trail.record(&next, hurt, window, dt);
     }
     fired.ability = used.map_or(0, |(button, _)| button);
     fired.ultimate = ultimate;
@@ -404,6 +447,29 @@ mod tests {
             [20.0, 5.0, z],
             [-20.0, 5.0, z],
         ]
+    }
+
+    /// À terre, plus rien ne part ni n'avance ; le retour rend la vie d'avant.
+    #[test]
+    fn health_stops_the_player_and_comes_back_with_a_rewind() {
+        let mut player = Player::new();
+        for _ in 0..200 {
+            player.step(&press(0), None);
+        }
+        player.abilities.state.hurt = 100.0;
+        assert_eq!(player.step(&press(ABILITY_2), None).ability, ABILITY_2);
+        while player.abilities.rewinding() {
+            player.step(&press(0), None);
+        }
+        assert_eq!(player.abilities.state.hurt, 0.0);
+        player.abilities.state.hurt = TRACER.health;
+        let before = player.state;
+        let command = Command {
+            forward: 127,
+            ..press(FIRE | JUMP | ABILITY_1)
+        };
+        assert_eq!(player.step(&command, None), Fired::default());
+        assert_eq!(player.state.position, before.position);
     }
 
     /// La visière vide la charge, dure ce qu'elle dit, ne se recharge pas

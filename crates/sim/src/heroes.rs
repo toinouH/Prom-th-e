@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use crate::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
+use crate::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, Field, SLOTS};
 use crate::bomb::Bomb;
 use crate::combat::{FIRE, ROCKETS, TRAINING_RIFLE, Weapon};
 use crate::mover::Mover;
@@ -78,6 +78,8 @@ impl UltimateEffect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kit {
+    /// Points de vie.
+    pub health: f32,
     pub weapon: Weapon,
     /// Fiche de déplacement.
     pub mover: Mover,
@@ -90,6 +92,7 @@ pub struct Kit {
 
 /// Héros sans particularité : l'arme d'entraînement.
 pub const TRAINING: Kit = Kit {
+    health: 200.0,
     weapon: TRAINING_RIFLE,
     mover: Mover::COMMON,
     sprint: None,
@@ -100,6 +103,7 @@ pub const TRAINING: Kit = Kit {
 
 /// Soldat 76, version de base.
 pub const SOLDIER_76: Kit = Kit {
+    health: 200.0,
     weapon: Weapon {
         name: "Fusil à impulsions",
         rounds: 1,
@@ -123,7 +127,20 @@ pub const SOLDIER_76: Kit = Kit {
         range: 90.0,
         cooldown: 7.0,
     }),
-    abilities: [None, None],
+    abilities: [
+        None,
+        Some(Ability {
+            name: Cow::Borrowed("Champ de soins"),
+            button: ABILITY_2,
+            charges: 1,
+            cooldown: 16.0,
+            effect: Effect::Field(Field {
+                radius: 4.5,
+                duration: 6.0,
+                heal: 30.0,
+            }),
+        }),
+    ],
     ultimate: Some(Ultimate {
         name: Cow::Borrowed("Visière"),
         cost: 2000.0,
@@ -138,6 +155,7 @@ pub const SOLDIER_76: Kit = Kit {
 /// Tracer, version de base : deux pistolets, un bond et un retour en
 /// arrière.
 pub const TRACER: Kit = Kit {
+    health: 150.0,
     weapon: Weapon {
         name: "Pistolets à impulsions",
         rounds: 2,

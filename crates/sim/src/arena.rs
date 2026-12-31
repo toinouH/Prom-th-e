@@ -5,10 +5,10 @@
 
 use std::collections::VecDeque;
 
-use crate::abilities::Abilities;
+use crate::abilities::{Abilities, Field};
 use crate::bomb::{Bomb, Flight};
 use crate::collision::{CollisionMesh, SPAWN_CLEARANCE, flags};
-use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, guided, trace};
+use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, faded, guided, middle, trace};
 use crate::heroes::{Kit, Rockets};
 use crate::mover::Mover;
 use crate::{Command, PlayerState, step_in};
@@ -26,6 +26,69 @@ pub const BOT_HERO: &str = "mannequin";
 pub const FIRST_BOT: u32 = 1;
 /// Robots au plus (leurs identifiants restent sous ceux des joueurs).
 pub const MAX_BOTS: usize = 64;
+
+/// Place d'un robot : ses pieds, et où il regarde.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub position: [f32; 3],
+    pub yaw: f32,
+}
+
+/// Arme d'un robot : des balles qu'on voit venir.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bolts {
+    pub damage: f32,
+    /// En m/s.
+    pub speed: f32,
+    /// Secondes entre deux balles.
+    pub interval: f32,
+    /// En mètres.
+    pub range: f32,
+    pub falloff: [f32; 2],
+    pub far: f32,
+}
+
+/// Un robot armé tire des salves de ce nombre de balles, avec cette pause.
+/// Choix de Prométhée, comme la distance où il voit et un robot armé sur trois.
+const SALVO: u32 = 8;
+const PAUSE: f32 = 2.5;
+const SIGHT: f32 = 30.0;
+const ARMED: usize = 3;
+
+/// Un joueur, pour ce que le reste du monde lui fait. Ses points de vie sont
+/// ceux de [`crate::abilities::AbilityState::hurt`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fighter {
+    pub id: u32,
+    pub feet: [f32; 3],
+    pub health: f32,
+    pub hurt: f32,
+    /// Secondes avant de se relever ; 0 : debout.
+    pub down: f32,
+    /// Il se relève à ce pas : à replacer.
+    pub back: bool,
+}
+
+impl Fighter {
+    fn alive(&self) -> bool {
+        self.hurt < self.health
+    }
+
+    /// Avance l'attente d'un joueur à terre.
+    fn rest(&mut self, dt: f32) {
+        self.back = false;
+        if self.alive() {
+            self.down = 0.0;
+        } else if self.down <= 0.0 {
+            self.down = RESPAWN;
+        } else {
+            self.down -= dt;
+            if self.down <= 0.0 {
+                (self.down, self.hurt, self.back) = (0.0, 0.0, true);
+            }
+        }
+    }
+}
 
 /// Positions gardées par robot, une par tick : de quoi juger un tir selon ce
 /// que voyait le tireur, pas plus (un quart de seconde).
@@ -47,6 +110,10 @@ pub struct Bot {
     /// Sens de la ronde (-1 ou 1) ; 0 : immobile.
     way: i8,
     respawn: f32,
+    armed: bool,
+    /// Balles tirées de la salve, et secondes avant la suivante.
+    salvo: u32,
+    wait: f32,
     history: VecDeque<(u32, [f32; 3])>,
 }
 
@@ -131,12 +198,34 @@ struct Rocket {
     left: f32,
 }
 
+/// Une balle de robot en vol.
+#[derive(Clone, Copy, Debug)]
+struct Bolt {
+    shooter: u32,
+    kind: Bolts,
+    position: [f32; 3],
+    direction: [f32; 3],
+    done: f32,
+}
+
+/// Un champ de soins posé.
+#[derive(Clone, Copy, Debug)]
+struct Laid {
+    kind: Field,
+    center: [f32; 3],
+    left: f32,
+}
+
 /// Les robots, leurs tirs reçus et les roquettes en vol.
 #[derive(Clone, Debug, Default)]
 pub struct Arena {
     pub bots: Vec<Bot>,
     rockets: Vec<Rocket>,
     bombs: Vec<Thrown>,
+    fields: Vec<Laid>,
+    /// Arme des robots armés.
+    arms: Option<Bolts>,
+    bolts: Vec<Bolt>,
     shots: u32,
 }
 
@@ -190,6 +279,9 @@ impl Arena {
                     home,
                     way: i8::from(index % 2 == 1),
                     respawn: 0.0,
+                    armed: false,
+                    salvo: 0,
+                    wait: 0.0,
                     history: VecDeque::new(),
                 });
             }
@@ -197,11 +289,62 @@ impl Arena {
         arena
     }
 
-    /// Avance les robots et les roquettes d'un pas ; `tick` est celui des
-    /// états annoncés. Renvoie les explosions.
-    pub fn step(&mut self, tick: u32, dt: f32, world: Option<&CollisionMesh>) -> Vec<Shot> {
+    /// Les robots d'une carte, à leur place. Un sur [`ARMED`] tire.
+    pub fn placed(places: &[Place], arms: Option<Bolts>, world: Option<&CollisionMesh>) -> Self {
+        let bots = places
+            .iter()
+            .take(MAX_BOTS)
+            .enumerate()
+            .map(|(index, place)| {
+                let [x, y, z] = place.position;
+                // Posé sur le sol de la carte, s'il y en a un juste dessous.
+                let floor = world.and_then(|world| {
+                    let ray = world.raycast([x, y + 1.0, z], [0.0, -1.0, 0.0], 3.0)?;
+                    Some(y + 1.0 - ray.distance)
+                });
+                let home = [x, floor.unwrap_or(y), z];
+                Bot {
+                    id: FIRST_BOT + index as u32,
+                    state: PlayerState {
+                        yaw: place.yaw,
+                        grounded: true,
+                        ..PlayerState::at(home)
+                    },
+                    health: BOT_HEALTH,
+                    home,
+                    way: i8::from(index % 2 == 1),
+                    respawn: 0.0,
+                    armed: index % ARMED == 0,
+                    salvo: 0,
+                    wait: PAUSE,
+                    history: VecDeque::new(),
+                }
+            });
+        Self {
+            bots: bots.collect(),
+            arms,
+            ..Self::default()
+        }
+    }
+
+    /// Avance les robots, les projectiles et les champs d'un pas ; `tick` est
+    /// celui des états annoncés. Renvoie les explosions et les tirs des robots.
+    /// Ce qui arrive aux joueurs est écrit dans `fighters`.
+    pub fn step(
+        &mut self,
+        tick: u32,
+        dt: f32,
+        world: Option<&CollisionMesh>,
+        fighters: &mut [Fighter],
+    ) -> Vec<Shot> {
         self.step_bots(tick, dt, world);
         let mut shots = Vec::new();
+        for fighter in fighters.iter_mut() {
+            fighter.rest(dt);
+        }
+        self.step_fields(dt, fighters);
+        self.step_bolts(dt, world, fighters, &mut shots);
+        self.shoot(dt, world, fighters, &mut shots);
         for mut rocket in std::mem::take(&mut self.rockets) {
             let length = (rocket.kind.speed * dt).min(rocket.left);
             let targets = self.bots.iter().filter(|bot| bot.alive());
@@ -236,6 +379,164 @@ impl Arena {
             self.step_bomb(bomb, dt, world, &mut shots);
         }
         shots
+    }
+
+    /// Pose un champ de soins aux pieds de `state`, sur le sol.
+    pub fn lay(
+        &mut self,
+        shooter: u32,
+        state: &PlayerState,
+        kind: &Field,
+        world: Option<&CollisionMesh>,
+    ) -> Shot {
+        let [x, y, z] = state.position;
+        let from = [x, y + 0.5, z];
+        let floor = match world {
+            Some(world) => world.raycast(from, [0.0, -1.0, 0.0], 50.0),
+            None => None,
+        };
+        let low = floor.map_or(if world.is_some() { y } else { 0.0 }, |hit| {
+            from[1] - hit.distance
+        });
+        let center = [x, low, z];
+        self.fields.push(Laid {
+            kind: *kind,
+            center,
+            left: kind.duration,
+        });
+        Shot {
+            number: self.number(),
+            kind: ShotKind::Field,
+            shooter,
+            from,
+            to: center,
+            normal: [kind.radius, kind.duration, 0.0],
+            hit: None,
+        }
+    }
+
+    fn step_fields(&mut self, dt: f32, fighters: &mut [Fighter]) {
+        self.fields.retain_mut(|field| {
+            let time = field.left.min(dt);
+            field.left -= dt;
+            for fighter in fighters.iter_mut().filter(|fighter| fighter.alive()) {
+                if body_distance(field.center, fighter.feet) <= field.kind.radius {
+                    fighter.hurt = (fighter.hurt - field.kind.heal * time).max(0.0);
+                }
+            }
+            field.left > 0.0
+        });
+    }
+
+    fn step_bolts(
+        &mut self,
+        dt: f32,
+        world: Option<&CollisionMesh>,
+        fighters: &mut [Fighter],
+        shots: &mut Vec<Shot>,
+    ) {
+        for mut bolt in std::mem::take(&mut self.bolts) {
+            let from = bolt.position;
+            let length = (bolt.kind.speed * dt).min(bolt.kind.range - bolt.done);
+            let targets = fighters.iter().filter(|fighter| fighter.alive());
+            let targets = targets.map(|fighter| (fighter.id, fighter.feet));
+            let impact = trace(from, bolt.direction, length, world, targets);
+            bolt.done += impact.distance;
+            bolt.position = impact.point;
+            let hit = impact.target.and_then(|(id, _)| {
+                let fighter = fighters.iter_mut().find(|fighter| fighter.id == id)?;
+                let part = faded(bolt.done, bolt.kind.falloff, bolt.kind.far);
+                let left = fighter.health - fighter.hurt;
+                let damage = (bolt.kind.damage * part).min(left);
+                fighter.hurt += damage;
+                Some(Hit {
+                    target: id,
+                    damage: damage.round() as u16,
+                    head: false,
+                    killed: !fighter.alive(),
+                })
+            });
+            if hit.is_some() || impact.normal != [0.0; 3] {
+                shots.push(Shot {
+                    number: self.number(),
+                    kind: ShotKind::Strike,
+                    shooter: bolt.shooter,
+                    from,
+                    to: impact.point,
+                    normal: if hit.is_some() {
+                        [0.0; 3]
+                    } else {
+                        impact.normal
+                    },
+                    hit,
+                });
+            } else if bolt.done < bolt.kind.range {
+                self.bolts.push(bolt);
+            }
+        }
+    }
+
+    /// Les robots armés tirent sur le joueur le plus proche qu'ils voient.
+    fn shoot(
+        &mut self,
+        dt: f32,
+        world: Option<&CollisionMesh>,
+        fighters: &[Fighter],
+        shots: &mut Vec<Shot>,
+    ) {
+        let Some(arms) = self.arms else { return };
+        let mut fired = Vec::new();
+        for bot in self.bots.iter_mut().filter(|bot| bot.armed && bot.alive()) {
+            bot.wait -= dt;
+            if bot.wait > 0.0 {
+                continue;
+            }
+            let [x, y, z] = bot.state.position;
+            let from = [x, y + EYES * 0.75, z];
+            let seen = fighters.iter().filter(|fighter| fighter.alive());
+            let seen = seen.filter_map(|fighter| {
+                let to = middle(fighter.feet);
+                let path = [0, 1, 2].map(|k| to[k] - from[k]);
+                let distance = path.iter().map(|k| k * k).sum::<f32>().sqrt();
+                if !(0.1..=SIGHT).contains(&distance) {
+                    return None;
+                }
+                let direction = path.map(|k| k / distance);
+                let target = [(fighter.id, fighter.feet)];
+                let clear = trace(from, direction, SIGHT, world, target).target;
+                clear.map(|_| (distance, direction))
+            });
+            let Some((_, direction)) = seen.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+                (bot.salvo, bot.wait) = (0, 0.25);
+                continue;
+            };
+            bot.state.yaw = direction[0].atan2(direction[2]);
+            bot.salvo += 1;
+            bot.wait += arms.interval;
+            if bot.salvo >= SALVO {
+                (bot.salvo, bot.wait) = (0, PAUSE);
+            }
+            fired.push(Bolt {
+                shooter: bot.id,
+                kind: arms,
+                position: from,
+                direction,
+                done: 0.0,
+            });
+        }
+        for bolt in fired {
+            let end = trace(bolt.position, bolt.direction, arms.range, world, []);
+            shots.push(Shot {
+                number: self.number(),
+                kind: ShotKind::Bolt,
+                shooter: bolt.shooter,
+                from: bolt.position,
+                to: end.point,
+                normal: end.normal,
+                hit: None,
+            });
+            self.bolts.push(bolt);
+        }
     }
 
     /// Lance une bombe dans l'axe de la vue de `state`.
@@ -541,6 +842,7 @@ fn sheltered(from: [f32; 3], feet: [f32; 3], world: Option<&CollisionMesh>) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abilities::Effect;
     use crate::heroes::{SOLDIER_76, TRACER, TRAINING};
 
     const DT: f32 = 0.016;
@@ -567,6 +869,85 @@ mod tests {
         let first = &arena.bots[0].state;
         assert!(first.position[0].abs() < 1e-3 && first.position[2] > 5.0);
         assert!((first.yaw.abs() - std::f32::consts::PI).abs() < 1e-3);
+    }
+
+    const BOLTS: Bolts = Bolts {
+        damage: 20.0,
+        speed: 40.0,
+        interval: 0.1,
+        range: 80.0,
+        falloff: [20.0, 40.0],
+        far: 0.5,
+    };
+
+    fn fighter(feet: [f32; 3]) -> Fighter {
+        Fighter {
+            id: 1000,
+            feet,
+            health: 150.0,
+            hurt: 0.0,
+            down: 0.0,
+            back: false,
+        }
+    }
+
+    /// Le robot armé tire sur le joueur qu'il voit, le met à terre, puis le
+    /// joueur se relève ; un mur l'abrite.
+    #[test]
+    fn an_armed_robot_shoots_who_it_sees() {
+        let place = Place {
+            position: [0.0, 0.0, 10.0],
+            yaw: 0.0,
+        };
+        let mut arena = Arena::placed(&[place], Some(BOLTS), None);
+        let mut player = [fighter([0.0; 3])];
+        let (mut worst, mut back, mut bolts) = (0.0f32, false, 0);
+        for tick in 1..1200 {
+            let shots = arena.step(tick, DT, None, &mut player);
+            let kind = |kind| shots.iter().filter(move |shot| shot.kind == kind).count();
+            bolts += kind(ShotKind::Bolt);
+            worst = worst.max(player[0].hurt);
+            back |= player[0].back;
+        }
+        assert!(bolts as u32 >= SALVO && worst >= 150.0 && back);
+
+        let wall = [
+            [-9.0, 0.0, 5.0],
+            [9.0, 0.0, 5.0],
+            [9.0, 9.0, 5.0],
+            [-9.0, 9.0, 5.0],
+        ];
+        let wall = CollisionMesh::new(wall.to_vec(), vec![[0, 1, 2], [0, 2, 3]]);
+        let mut arena = Arena::placed(&[place], Some(BOLTS), Some(&wall));
+        let mut player = [fighter([0.0; 3])];
+        for tick in 1..600 {
+            assert!(arena.step(tick, DT, Some(&wall), &mut player).is_empty());
+        }
+        assert_eq!(player[0].hurt, 0.0);
+    }
+
+    /// Le champ rend sa vie à qui s'y tient, le temps qu'il dure.
+    #[test]
+    fn a_field_heals_who_stands_in_it() {
+        let Some(Effect::Field(kind)) = SOLDIER_76.abilities[1].as_ref().map(|a| a.effect) else {
+            panic!("pas de champ");
+        };
+        let mut arena = Arena::default();
+        let placed = arena.lay(1000, &PlayerState::at([0.0; 3]), &kind, None);
+        assert_eq!((placed.kind, placed.to), (ShotKind::Field, [0.0; 3]));
+        let far = [kind.radius + 1.0, 0.0, 0.0];
+        let mut players = [fighter([1.0, 0.0, 0.0]), fighter(far)];
+        players[0].health = 1000.0;
+        for player in &mut players {
+            player.hurt = 149.0;
+        }
+        players[0].hurt = 900.0;
+        for tick in 1..1000 {
+            arena.step(tick, DT, None, &mut players);
+        }
+        let healed = 900.0 - players[0].hurt;
+        assert!((healed - kind.heal * kind.duration).abs() < 0.1, "{healed}");
+        assert_eq!(players[1].hurt, 149.0);
     }
 
     /// La visière guide la balle vers une cible du cône, pas au-delà, et pas
@@ -615,7 +996,7 @@ mod tests {
         assert!(shots.windows(2).all(|w| w[1].number == w[0].number + 1));
         let steps = (0..1000)
             .take_while(|tick| {
-                arena.step(*tick, DT, None);
+                arena.step(*tick, DT, None, &mut []);
                 !arena.bots[0].alive()
             })
             .count();
@@ -629,7 +1010,7 @@ mod tests {
         let launch = arena.launch(1000, shooter, &rockets, &Mover::COMMON, world);
         assert_eq!((launch.kind, launch.hit), (ShotKind::Launch, None));
         for tick in 0..200 {
-            let shots = arena.step(tick, DT, world);
+            let shots = arena.step(tick, DT, world, &mut []);
             if !shots.is_empty() {
                 assert!(arena.rockets.is_empty());
                 return shots;
@@ -678,7 +1059,7 @@ mod tests {
         let start = arena.bots[1].state;
         let mut farthest = 0.0f32;
         for tick in 0..2000 {
-            arena.step(tick, DT, None);
+            arena.step(tick, DT, None, &mut []);
             farthest = farthest.max(arena.bots[1].state.distance(&start));
         }
         assert!((1.5..=PATROL).contains(&farthest), "{farthest}");
@@ -692,7 +1073,7 @@ mod tests {
         arena.bots.remove(0);
         let mut places = Vec::new();
         for tick in 1..=60 {
-            arena.step(tick, DT, None);
+            arena.step(tick, DT, None, &mut []);
             places.push(arena.bots[0].state.position);
         }
         let judge = |back: usize| {
@@ -729,7 +1110,7 @@ mod tests {
         let shooter = aiming_at(target);
         let mut shots = vec![arena.throw(1000, &shooter, &bomb, &Mover::COMMON)];
         for tick in 1..400 {
-            shots.extend(arena.step(tick, DT, None));
+            shots.extend(arena.step(tick, DT, None, &mut []));
         }
         shots
     }

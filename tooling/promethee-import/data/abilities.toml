@@ -41,6 +41,12 @@ effect = "visor"
 
 # Corrections : fiches dont le graphe n'a aucun nœud qui les distingue.
 [[loadout]]
+# Champ biotique de Soldat 76 : son graphe lance un projectile comme les autres,
+# et c'est l'entité posée qui soigne.
+id = "000000000090"
+effect = "field"
+
+[[loadout]]
 # Course de Soldat 76 : seulement une vitesse en plus.
 id = "00000000008F"
 effect = "sprint"

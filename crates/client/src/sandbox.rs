@@ -94,6 +94,10 @@ pub struct CommandOutbox(pub Vec<Command>);
 pub struct MapWorld {
     pub mesh: std::sync::Arc<promethee_sim::collision::CollisionMesh>,
     pub spawn: [f32; 3],
+    /// Vers où l'on regarde en arrivant.
+    pub yaw: f32,
+    /// Robots de la carte, si elle dit où ils sont.
+    pub range: Option<std::sync::Arc<promethee_kits::range::RangeFile>>,
     /// Empreinte de `mesh` ([`promethee_sim::collision::CollisionMesh::checksum`]).
     pub checksum: u64,
     /// Décalage vertical de la carte face à un serveur à sol plat.
@@ -197,13 +201,11 @@ fn enter_world(
     world: Option<Res<MapWorld>>,
     offline: Option<ResMut<Offline>>,
     mut game: ResMut<Game>,
+    mut input: ResMut<Input>,
 ) {
     let player = &mut game.local;
     if let Some(mut offline) = offline {
-        let (mesh, spawn) = world.as_ref().map_or((None, [0.0; 3]), |world| {
-            (Some(world.mesh.as_ref()), world.spawn)
-        });
-        player.weapon = Some(offline.enter(&player.kit, mesh, spawn));
+        player.weapon = Some(offline.enter(&player.kit, world.as_deref()));
         player.abilities = Abilities::full(&player.kit);
     }
     let Some(world) = world else {
@@ -215,7 +217,11 @@ fn enter_world(
         player.online = true;
         return;
     }
-    let start = PlayerState::at(world.spawn);
+    let start = PlayerState {
+        yaw: world.yaw,
+        ..PlayerState::at(world.spawn)
+    };
+    input.yaw = world.yaw;
     player.predicted = start;
     player.previous = start;
     player.world = Some(world.mesh.clone());
@@ -404,8 +410,14 @@ fn predict(
     if let Some(mut offline) = offline {
         let world = game.local.world.as_deref();
         let abilities = game.local.abilities;
-        let dealt = offline.step((&kit, &abilities, &state, &done), dt, world, &mut inbox.0);
-        game.local.abilities.earn(&kit, dealt);
+        let step = offline.step((&kit, &abilities, &state, &done), dt, world, &mut inbox.0);
+        game.local.abilities.earn(&kit, step.earned);
+        game.local.abilities.state.hurt = step.hurt;
+        if step.back {
+            let home = offline.home;
+            input.yaw = home.yaw;
+            game.local.respawn(home);
+        }
     }
     outbox.0.push(done.command);
 }

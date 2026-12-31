@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Écrit en JSON la fiche d'un héros, ses capacités, ses entités et les graphes
-//! qui en portent la logique. Lit l'installation du joueur avec son DataTool ;
+//! qui en portent la logique ; ou les entités posées sur une carte. Lit l'installation du joueur avec son DataTool ;
 //! ne contient ni lecture de l'archive du jeu, ni déchiffrement, ni clé.
 
 using System.Runtime.CompilerServices;
@@ -12,7 +12,9 @@ namespace StuDump;
 internal static class Program
 {
     private const string Usage =
-        "Usage : stu-dump <dossier de DataTool.dll> <dossier du jeu> <héros, dans la langue du jeu> <dossier de sortie> [apparence]";
+        "Usage : stu-dump <dossier de DataTool.dll> <dossier du jeu> <héros, dans la langue du jeu, ou son identifiant 0x…> <dossier de sortie> [apparence]\n" +
+        "        stu-dump <dossier de DataTool.dll> <dossier du jeu> carte:<nom ou numéro> <dossier de sortie>\n" +
+        "        stu-dump <dossier de DataTool.dll> <dossier du jeu> famille:<numéro, 0C5 pour les modes de jeu> <dossier de sortie>";
 
     private static int Main(string[] args)
     {
@@ -58,7 +60,12 @@ internal static class Program
     // À part : ses types viennent de DataTool, chargé après les vérifications.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Run(string game, string hero, string output, string? skin) =>
-        Dump.Hero(game, hero, output, skin);
+        hero.Split(':', 2) switch
+        {
+            ["carte", var map] => Placed.Map(game, map, output),
+            ["famille", var kind] => Dump.Family(game, kind, output),
+            _ => Dump.Hero(game, hero, output, skin),
+        };
 
     internal static bool Inside(string path, string folder)
     {

@@ -333,6 +333,8 @@ struct Dump<'a> {
     banks: HashMap<String, Option<Bank>>,
     recordings: BTreeMap<String, PathBuf>,
     problems: Vec<String>,
+    /// Garder les boucles sans fin : ce qui dure s'entend tant qu'il dure.
+    loops: bool,
 }
 
 impl Dump<'_> {
@@ -395,7 +397,7 @@ impl Dump<'_> {
             path.is_file()
                 .then(|| format!("{}.ogg", short.trim_start_matches('0').to_lowercase()))
         };
-        let nodes = bank.event(event, &recording);
+        let nodes = bank.event(event, &recording, self.loops);
         for name in files.values() {
             if let Some((short, _)) = name.split_once('.') {
                 let short = format!("{}.ogg", short.trim_start_matches('0').to_lowercase());
@@ -506,6 +508,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         banks: HashMap::new(),
         recordings: BTreeMap::new(),
         problems: Vec::new(),
+        loops: false,
     };
     let mut sounds: BTreeMap<String, Heard> = BTreeMap::new();
 
@@ -515,14 +518,18 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
     let (mut rockets, mut bullets) = (Vec::new(), Vec::new());
     let mut pause = None;
     let visors = crate::abilities::visors();
+    let laid = crate::abilities::fields();
     for name in names.iter().filter(|name| name.ends_with(".01B")) {
         let path = folder.join(format!("{name}.json"));
         // Une seule des fiches du jeu cite la capacité : celle du graphe.
         let text = std::fs::read_to_string(&path).map_err(|e| failed(e.to_string()))?;
         // Le geste d'une visière est muet ; l'effet qui la montre ne l'est pas.
-        if visors.iter().any(|sheet| text.contains(sheet)) {
-            let found = fx::deep(&path, |graph| Graph::new(graph).nested())?;
-            effects.entry("throw").or_default().extend(found);
+        // De même pour un champ de soins : c'est son entité qui s'entend.
+        for (role, sheets) in [("throw", &visors), ("field", &laid)] {
+            if sheets.iter().any(|sheet| text.contains(sheet)) {
+                let found = fx::deep(&path, |graph| Graph::new(graph).nested())?;
+                effects.entry(role).or_default().extend(found);
+            }
         }
         if ![DASH, VOLLEY, fx::REWIND]
             .iter()
@@ -579,6 +586,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         }
     }
     for (role, effects) in effects {
+        dump.loops = role == "field";
         let versions = effects.iter().map(|effect| {
             let (cues, _) = dump.effect(&format!("{effect}.00D"));
             dump.heard(&cues)
@@ -592,6 +600,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
             sounds.insert(role.to_owned(), heard);
         }
     }
+    dump.loops = false;
     // Une bombe qui se colle s'entend toucher, en plus de ce qu'elle fait.
     if let Some(stick) = sounds.get_mut("stick") {
         for set in &contacts {

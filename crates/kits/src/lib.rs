@@ -10,12 +10,14 @@
 //! Le client et le serveur doivent lire les mêmes valeurs : sinon le serveur,
 //! qui fait autorité, corrige la prédiction du client.
 
+pub mod range;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, SLOTS};
+use promethee_sim::abilities::{ABILITY_1, ABILITY_2, Ability, Effect, Field, SLOTS};
 use promethee_sim::bomb::Bomb;
 use promethee_sim::heroes::{self, Kit, Rockets, Ultimate, UltimateEffect, Visor};
 use promethee_sim::mover::Mover;
@@ -38,9 +40,26 @@ pub struct AbilityFile {
     /// manquent restent ceux de Prométhée.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mover: BTreeMap<String, f32>,
+    /// Points de vie. Absents : ceux de Prométhée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<f32>,
+    /// Arme. Absente : celle de Prométhée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<WeaponEntry>,
     /// Capacités vues mais pas traduites, et pourquoi.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<Ignored>,
+}
+
+/// Ce que la fiche d'une arme dit d'elle ; le reste vient de Prométhée.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponEntry {
+    /// Durée du rechargement, en secondes.
+    pub reload: f32,
+    pub magazine: u8,
+    /// Les dégâts baissent entre ces deux distances, en mètres.
+    pub falloff: [f32; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +139,12 @@ pub enum EffectEntry {
         window: f32,
         duration: f32,
     },
+    /// Champ de soins posé à ses pieds : points de vie par seconde.
+    Field {
+        radius: f32,
+        duration: f32,
+        heal: f32,
+    },
     /// Course : part de vitesse en plus (0,5 : moitié plus vite).
     Sprint {
         bonus: f32,
@@ -182,6 +207,20 @@ impl AbilityFile {
             within("déplacement", what, *value, *low, *high)?;
             *field = *value;
         }
+        if let Some(health) = self.health {
+            within("points de vie", "total", health, 1.0, 5000.0)?;
+            kit.health = health;
+        }
+        if let Some(entry) = &self.weapon {
+            let [near, far] = entry.falloff;
+            within("arme", "rechargement", entry.reload, 0.0, 10.0)?;
+            within("arme", "chargeur", f32::from(entry.magazine), 1.0, 250.0)?;
+            within("arme", "début de l'atténuation", near, 0.0, 500.0)?;
+            within("arme", "fin de l'atténuation", far, near + 0.1, 1000.0)?;
+            kit.weapon.reload = entry.reload;
+            kit.weapon.magazine = entry.magazine;
+            kit.weapon.falloff = entry.falloff;
+        }
         if let Some(entry) = &self.ultimate {
             kit.ultimate = Some(entry.apply(base)?);
         }
@@ -197,6 +236,15 @@ impl AbilityFile {
             let effect = match entry.effect {
                 EffectEntry::Dash { distance } => Effect::Dash { distance },
                 EffectEntry::Rewind { window, duration } => Effect::Rewind { window, duration },
+                EffectEntry::Field {
+                    radius,
+                    duration,
+                    heal,
+                } => Effect::Field(Field {
+                    radius,
+                    duration,
+                    heal,
+                }),
                 EffectEntry::Sprint { bonus } if button == Button::Ability1 => {
                     kit.sprint = Some(1.0 + bonus);
                     continue;
@@ -328,6 +376,15 @@ impl AbilityEntry {
                 within("durée remontée", window, 0.1, 30.0)?;
                 within("durée", duration, 0.01, 10.0)
             }
+            EffectEntry::Field {
+                radius,
+                duration,
+                heal,
+            } => {
+                within("rayon", radius, 0.1, 50.0)?;
+                within("durée", duration, 0.1, 60.0)?;
+                within("soins par seconde", heal, 0.0, 1000.0)
+            }
             EffectEntry::Sprint { bonus } => within("vitesse en plus", bonus, 0.0, 5.0),
             EffectEntry::Projectile {
                 speed,
@@ -376,6 +433,8 @@ mod tests {
             { "name": "Repli", "button": "ability2", "cooldown": 9.0,
               "effect": { "type": "rewind", "window": 2.0, "duration": 0.5 } }
         ],
+        "health": 120.0,
+        "weapon": { "reload": 2.0, "magazine": 12, "falloff": [5.0, 9.0] },
         "ultimate": { "name": "Paquet", "cost": 900.0,
             "effect": { "type": "bomb", "speed": 12.0, "radii": [1.5, 5.0], "fuse": 2.0,
                         "stick": 3.0, "blast": 200.0 } },
@@ -388,6 +447,8 @@ mod tests {
             format: FORMAT,
             abilities: Vec::new(),
             ultimate: None,
+            health: None,
+            weapon: None,
             mover: [(name.to_owned(), value)].into(),
             ignored: Vec::new(),
         };
@@ -411,13 +472,14 @@ mod tests {
         );
         let base = heroes::kit("tracer");
         let kit = file.apply(base).unwrap();
-        assert_eq!(kit.weapon, base.weapon);
+        assert_eq!(kit.weapon.damage, base.weapon.damage);
         let [Some(dash), Some(rewind)] = &kit.abilities else {
             panic!("{:?}", kit.abilities);
         };
         assert_eq!((dash.charges, dash.button), (2, ABILITY_1));
         assert_eq!(dash.effect, Effect::Dash { distance: 5.0 });
         assert_eq!((rewind.charges, rewind.cooldown), (1, 9.0));
+        assert_eq!((kit.health, kit.weapon.magazine), (120.0, 12));
         let ultimate = kit.ultimate.unwrap();
         assert_eq!((&*ultimate.name, ultimate.cost), ("Paquet", 900.0));
         let bomb = ultimate.effect.bomb().unwrap();

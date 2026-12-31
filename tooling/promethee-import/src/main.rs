@@ -31,7 +31,7 @@ use promethee_import::{
 };
 use promethee_pack::{PackageKind, pack_glb};
 
-const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\n  promethee-import --abilities <dossier de stu-dump>\noptions :\n  --logic <dossier>       export de stu-dump du héros : ses capacités vont dans le paquet\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
+const USAGE: &str = "usage :\n  promethee-import --kind hero --name <nom> --out <dossier resources> <modèle.owmdl>\n  promethee-import --kind map --name <nom> --out <dossier resources> <carte.owmap>\n  promethee-import --glb <sortie.glb> <modèle.owmdl | carte.owmap>\n  promethee-import --clips <dossier> [modèle.owmdl]\n  promethee-import --abilities <dossier de stu-dump>\n  promethee-import --range <carte dans resources/maps/> <dossier de stu-dump de la carte> [celui d'un robot]\noptions :\n  --logic <dossier>       export de stu-dump du héros : ses capacités vont dans le paquet\n  --roles <fichier.toml>  table des rôles de couleur par shader (défaut : celle livrée, data/base-color-roles.toml)";
 
 /// Table des rôles de couleur (`--roles`, sinon celle livrée).
 static ROLES: std::sync::OnceLock<promethee_import::owmat::ColorRoles> = std::sync::OnceLock::new();
@@ -991,6 +991,30 @@ fn write_output(
     Ok(())
 }
 
+/// Écrit les robots et le départ d'une carte déjà installée dans `folder`.
+fn write_range(
+    folder: &std::path::Path,
+    map: &std::path::Path,
+    robot: Option<&std::path::Path>,
+) -> Result<(), String> {
+    if !folder.join(COLLISION_FILE).is_file() {
+        return Err(format!(
+            "{} n'est pas une carte installée",
+            folder.display()
+        ));
+    }
+    let range = promethee_import::range::read(map, robot)?;
+    println!(
+        "{} robot(s), départ : {:?}, arme : {:?}",
+        range.robots.len(),
+        range.start,
+        range.arms
+    );
+    let path = folder.join(promethee_kits::range::FILE);
+    let text = range.to_json().map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{} : {e}", path.display()))
+}
+
 fn main() -> ExitCode {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if let [flag, folder, model @ ..] = args.as_slice()
@@ -1015,6 +1039,18 @@ fn main() -> ExitCode {
                 }
                 ExitCode::SUCCESS
             }
+            Err(message) => {
+                eprintln!("promethee-import : {message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [flag, folder, map, robot @ ..] = args.as_slice()
+        && flag.as_os_str() == "--range"
+        && robot.len() <= 1
+    {
+        return match write_range(folder, map, robot.first().map(PathBuf::as_path)) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("promethee-import : {message}");
                 ExitCode::FAILURE

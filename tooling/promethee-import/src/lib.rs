@@ -18,6 +18,7 @@ pub mod owmap;
 pub mod owmat;
 pub mod owmdl;
 pub mod ramp;
+pub mod range;
 mod reader;
 pub mod recognize;
 pub mod sounds;

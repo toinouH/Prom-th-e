@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Protocole natif de Prométhée, version 6 (v1 : armes, tirs, points de
 //! vie ; v2 : capacités des héros, roquettes ; v5 : capacité ultime ;
-//! v6 : visée automatique).
+//! v6 : visée automatique, points de vie du
+//! joueur, robots armés, champs de soins).
 //!
 //! Chaque message est un datagramme UDP autonome : l'en-tête `PRM`, la
 //! version du protocole, le type du message, puis ses champs en petit-boutiste.
@@ -217,6 +218,7 @@ impl Writer {
         self.f32(state.charge);
         self.f32(state.rewind);
         self.f32(state.visor);
+        self.f32(state.hurt);
     }
     fn vector(&mut self, value: [f32; 3]) {
         for v in value {
@@ -234,6 +236,9 @@ impl Writer {
             ShotKind::Stick => 5,
             ShotKind::Burst => 6,
             ShotKind::Shard => 7,
+            ShotKind::Bolt => 8,
+            ShotKind::Strike => 9,
+            ShotKind::Field => 10,
         });
         self.u32(shot.shooter);
         self.vector(shot.from);
@@ -320,6 +325,7 @@ impl Reader<'_> {
         state.charge = self.f32()?;
         state.rewind = self.f32()?;
         state.visor = self.f32()?;
+        state.hurt = self.f32()?;
         Ok(state)
     }
     fn vector(&mut self) -> Result<[f32; 3], DecodeError> {
@@ -337,6 +343,9 @@ impl Reader<'_> {
                 5 => ShotKind::Stick,
                 6 => ShotKind::Burst,
                 7 => ShotKind::Shard,
+                8 => ShotKind::Bolt,
+                9 => ShotKind::Strike,
+                10 => ShotKind::Field,
                 _ => return Err(DecodeError::Malformed("type de tir")),
             },
             shooter: self.u32()?,
@@ -567,7 +576,7 @@ impl ServerMessage {
 }
 
 /// Octets des capacités dans un `Snapshot`.
-const ABILITIES_SIZE: usize = SLOTS * 5 + 2 + 4 + 4 + 4;
+const ABILITIES_SIZE: usize = SLOTS * 5 + 2 + 4 * 4;
 /// Octets d'un tir dans un `Snapshot`.
 const SHOT_SIZE: usize = 4 + 1 + 4 + 36 + 7;
 
@@ -674,6 +683,7 @@ mod tests {
                     held: 16,
                     rewind: 0.25,
                     visor: 1.75,
+                    hurt: 12.5,
                     charge: 321.5,
                 },
                 shots: vec![

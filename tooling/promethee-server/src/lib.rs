@@ -18,12 +18,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use promethee_kits::range::RangeFile;
 use promethee_proto::udp::receive_within;
 use promethee_proto::{
     ClientMessage, EntityId, EntitySnapshot, MAX_DATAGRAM, MAX_SHOTS, ServerMessage,
 };
-use promethee_sim::abilities::{Abilities, step_hero};
-use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
+use promethee_sim::abilities::{Abilities, Effect, step_hero};
+use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO, Fighter};
 use promethee_sim::collision::{CollisionMesh, SPAWN_CLEARANCE};
 use promethee_sim::combat::{Shot, WeaponState};
 use promethee_sim::heroes::Kit;
@@ -55,8 +56,10 @@ pub struct Config {
     /// (`abilities.json`) y sont lues. `None` : les valeurs de Prométhée.
     pub heroes: Option<PathBuf>,
     pub max_players: usize,
-    /// Robots d'entraînement.
+    /// Robots d'entraînement, quand la carte ne dit pas où sont les siens.
     pub bots: usize,
+    /// Robots et point de départ de la carte (`range.json`).
+    pub range: Option<RangeFile>,
 }
 
 impl Default for Config {
@@ -70,6 +73,7 @@ impl Default for Config {
             heroes: None,
             max_players: 16,
             bots: 0,
+            range: None,
         }
     }
 }
@@ -92,6 +96,16 @@ impl Config {
     /// décalé, sur le sol de la carte (sinon sur celui de l'origine).
     fn spawn_point(&self, n: u32) -> PlayerState {
         let offset = (n % 8) as f32 - 3.5;
+        if let Some(start) = self.range.as_ref().and_then(|range| range.start) {
+            // En rang, face aux robots.
+            let (sin, cos) = start.yaw.sin_cos();
+            let [x, y, z] = start.position;
+            let side = offset * 0.4;
+            return PlayerState {
+                yaw: start.yaw,
+                ..PlayerState::at([x + cos * side, y + 0.1, z - sin * side])
+            };
+        }
         match self.floor(offset, -5.0) {
             Some(y) => PlayerState::at([offset, y, -5.0]),
             None => PlayerState::at([0.0, self.floor(0.0, 0.0).unwrap_or(0.0), 0.0]),
@@ -129,6 +143,9 @@ struct Player {
     state: PlayerState,
     weapon: WeaponState,
     abilities: Abilities,
+    /// Où il se relève, et dans combien de secondes s'il est à terre.
+    home: PlayerState,
+    down: f32,
     /// Dernière commande appliquée (0 : aucune).
     last_command: u32,
     /// Commandes reçues, pas encore appliquées, dans l'ordre.
@@ -199,7 +216,11 @@ struct Game {
 impl Game {
     fn new(config: Config, socket: UdpSocket, events: Sender<Event>) -> Self {
         let spawn = config.spawn_point(0).position;
-        let arena = Arena::new(config.bots, config.collision.as_deref(), spawn);
+        let world = config.collision.as_deref();
+        let arena = match &config.range {
+            Some(range) => range.arena(world),
+            None => Arena::new(config.bots, world, spawn),
+        };
         Self {
             arena,
             shots: Vec::new(),
@@ -355,6 +376,8 @@ impl Game {
                 name: name.clone(),
                 hero: hero.clone(),
                 state,
+                home: state,
+                down: 0.0,
                 weapon: WeaponState::full(&kit.weapon),
                 abilities: Abilities::full(&kit),
                 kit,
@@ -424,6 +447,12 @@ impl Game {
                     );
                     self.shots.push((self.tick, shot));
                 }
+                let laid = player.kit.abilities.iter().flatten();
+                let mut laid = laid.filter(|ability| ability.button == fired.ability);
+                if let Some(Effect::Field(field)) = laid.next().map(|ability| ability.effect) {
+                    let shot = self.arena.lay(player.id, &player.state, &field, world);
+                    self.shots.push((self.tick, shot));
+                }
                 let ultimate = player.kit.ultimate.as_ref().filter(|_| fired.ultimate);
                 if let Some(bomb) = ultimate.and_then(|ultimate| ultimate.effect.bomb()) {
                     let mover = &player.kit.mover;
@@ -434,8 +463,31 @@ impl Game {
         }
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
-        let blasts = self.arena.step(tick, dt, world.as_deref());
+        let mut fighters: Vec<Fighter> = self
+            .players
+            .values()
+            .map(|player| Fighter {
+                id: player.id,
+                feet: player.state.position,
+                health: player.kit.health,
+                hurt: player.abilities.state.hurt,
+                down: player.down,
+                back: false,
+            })
+            .collect();
+        let blasts = self.arena.step(tick, dt, world.as_deref(), &mut fighters);
         for player in self.players.values_mut() {
+            if let Some(fighter) = fighters.iter().find(|fighter| fighter.id == player.id) {
+                player.abilities.state.hurt = fighter.hurt;
+                player.down = fighter.down;
+                if fighter.back {
+                    let charge = player.abilities.state.charge;
+                    player.state = player.home;
+                    player.weapon = WeaponState::full(&player.kit.weapon);
+                    player.abilities = Abilities::full(&player.kit);
+                    player.abilities.state.charge = charge;
+                }
+            }
             let own = blasts.iter().filter(|shot| shot.shooter == player.id);
             let dealt: f32 = own.map(Shot::charge).sum();
             player.abilities.earn(&player.kit, dealt);

@@ -20,7 +20,7 @@ use client_net::game::{Appearance, EntityState, GameEvent, Shot, ShotKind, Weapo
 use client_render::{ModelCamera, ModelInstance, PartMaterial, Shown};
 use promethee_sim::PlayerState;
 use promethee_sim::abilities::{Abilities, Ability, Effect};
-use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO};
+use promethee_sim::arena::{Arena, BOT_HEALTH, BOT_HERO, Fighter};
 use promethee_sim::bomb::{Bomb, Flight};
 use promethee_sim::collision::CollisionMesh;
 use promethee_sim::combat::{aim, guided, trace};
@@ -31,6 +31,7 @@ use crate::effects::Effects;
 use crate::fx::Playback;
 use crate::gear::{self, Hands, Status};
 use crate::menu::Fonts;
+use crate::sandbox::MapWorld;
 use crate::sim::{Game, HeroModel, SimulationSet};
 
 /// Durée d'affichage d'une balle, d'un éclat et d'une marque, en secondes.
@@ -59,6 +60,8 @@ const MARK: f64 = 12.0;
 const MAX_MARKS: usize = 48;
 /// Durée de la confirmation d'une touche, en secondes.
 const CONFIRM: f64 = 0.18;
+/// Durée du rouge aux bords de l'écran, en secondes.
+const WOUND: f64 = 0.5;
 /// Chute d'une cible, puis disparition, en secondes.
 const FALL: f64 = 0.35;
 const GONE: f64 = 1.2;
@@ -69,6 +72,8 @@ const ROCKET_SPEED: f32 = match SOLDIER_76.rockets {
     Some(rockets) => rockets.speed,
     None => 45.0,
 };
+/// Vitesse affichée des balles des robots, en m/s : celle de leur arme.
+const BOLT_SPEED: f32 = 35.0;
 /// Place de l'ultime parmi les capacités ([`Cast`]).
 const ULTIMATE: usize = 2;
 /// Bombe des autres joueurs : la même qu'ici, faute de connaître leurs réglages.
@@ -87,6 +92,10 @@ const MUZZLE: Vec3 = Vec3::new(0.15, -0.14, 0.72);
 pub struct Offline {
     /// Robots demandés, placés à l'entrée dans la carte.
     pub bots: usize,
+    /// Où le joueur se relève.
+    pub home: PlayerState,
+    /// Secondes avant qu'il se relève ; 0 : debout.
+    pub down: f32,
     arena: Arena,
     tick: u32,
     announced: Vec<u16>,
@@ -96,33 +105,43 @@ impl Offline {
     pub fn new(bots: usize) -> Self {
         Self {
             bots,
+            home: PlayerState::at([0.0; 3]),
+            down: 0.0,
             arena: Arena::default(),
             tick: 0,
             announced: Vec::new(),
         }
     }
 
-    /// Place les robots autour du joueur ; renvoie son arme.
-    pub fn enter(
-        &mut self,
-        kit: &Kit,
-        world: Option<&CollisionMesh>,
-        spawn: [f32; 3],
-    ) -> WeaponState {
-        self.arena = Arena::new(self.bots, world, spawn);
+    /// Place les robots, là où la carte le dit ou autour du joueur ; renvoie
+    /// l'arme de celui-ci.
+    pub fn enter(&mut self, kit: &Kit, world: Option<&MapWorld>) -> WeaponState {
+        let mesh = world.map(|world| world.mesh.as_ref());
+        let (spawn, yaw) = world.map_or(([0.0; 3], 0.0), |world| (world.spawn, world.yaw));
+        self.home = PlayerState {
+            yaw,
+            ..PlayerState::at(spawn)
+        };
+        // Zéro robot demandé : aucun, même si la carte a les siens.
+        let range = world.and_then(|world| world.range.as_ref());
+        self.arena = match range.filter(|_| self.bots > 0) {
+            Some(range) => range.arena(mesh),
+            None => Arena::new(self.bots, mesh, spawn),
+        };
         info!("robots d'entraînement : {}", self.arena.bots.len());
         WeaponState::full(&kit.weapon)
     }
 
     /// Un pas : tir éventuel du joueur, puis robots. Les nouvelles prennent
-    /// le même chemin que celles d'un serveur. Renvoie la charge ultime gagnée.
+    /// le même chemin que celles d'un serveur. Renvoie ce que le joueur y gagne
+    /// ou y perd.
     pub fn step(
         &mut self,
         (kit, abilities, state, done): (&Kit, &Abilities, &PlayerState, &Prediction),
         dt: f32,
         world: Option<&CollisionMesh>,
         events: &mut Vec<GameEvent>,
-    ) -> f32 {
+    ) -> Judged {
         let mut earned = 0.0;
         if done.fired.bullet {
             let seen = done.command.seen;
@@ -139,9 +158,26 @@ impl Offline {
             self.arena
                 .launch(OFFLINE_SHOOTER, state, rockets, &kit.mover, world);
         }
+        let laid = kit.abilities.iter().flatten();
+        let mut laid = laid.filter(|ability| ability.button == done.fired.ability);
+        if let Some(Effect::Field(field)) = laid.next().map(|ability| ability.effect) {
+            let shot = self.arena.lay(OFFLINE_SHOOTER, state, &field, world);
+            events.push(GameEvent::Shot(shot));
+        }
         self.tick += 1;
-        let blasts = self.arena.step(self.tick, dt, world);
-        earned += blasts.iter().map(Shot::charge).sum::<f32>();
+        let mut fighter = [Fighter {
+            id: OFFLINE_SHOOTER,
+            feet: state.position,
+            health: kit.health,
+            hurt: abilities.state.hurt,
+            down: self.down,
+            back: false,
+        }];
+        let blasts = self.arena.step(self.tick, dt, world, &mut fighter);
+        let [fighter] = fighter;
+        self.down = fighter.down;
+        let own = blasts.iter().filter(|shot| shot.shooter == OFFLINE_SHOOTER);
+        earned += own.map(Shot::charge).sum::<f32>();
         events.extend(blasts.into_iter().map(GameEvent::Shot));
         let first = self.announced.is_empty();
         self.announced.resize(self.arena.bots.len(), 0);
@@ -173,8 +209,23 @@ impl Offline {
                 });
             }
         }
-        earned
+        Judged {
+            earned,
+            hurt: fighter.hurt,
+            back: fighter.back,
+        }
     }
+}
+
+/// Ce qu'un pas hors ligne fait au joueur.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Judged {
+    /// Charge ultime gagnée.
+    pub earned: f32,
+    /// Points de vie perdus, au total.
+    pub hurt: f32,
+    /// Il se relève : à replacer en [`Offline::home`].
+    pub back: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -198,12 +249,22 @@ struct Mark {
 /// Une roquette affichée, jusqu'à son explosion.
 #[derive(Clone, Copy, Debug)]
 struct Flying {
+    /// Une balle de robot, pas une roquette.
+    bolt: bool,
     /// `None` : celle du joueur.
     shooter: Option<u32>,
     from: Vec3,
     to: Vec3,
     speed: f32,
     at: f64,
+}
+
+/// Un champ de soins affiché.
+#[derive(Clone, Copy, Debug)]
+struct Glow {
+    center: Vec3,
+    radius: f32,
+    until: f64,
 }
 
 /// Une bombe affichée, de son lancer à son explosion.
@@ -277,6 +338,9 @@ pub struct Combat {
     lasting: Option<usize>,
     bombs: Vec<Lobbed>,
     blasts: Vec<Blast>,
+    fields: Vec<Glow>,
+    /// Dernière fois que le joueur a été touché.
+    struck: f64,
     confirmed: Option<Confirmed>,
     /// Derniers tirs de chacun (`None` : le joueur).
     shots: HashMap<Option<u32>, Fired>,
@@ -328,12 +392,14 @@ impl Combat {
         let (length, reach) = match effect {
             Some(Effect::Rewind { duration, .. }) => (Some(duration), 1.0),
             Some(Effect::Dash { distance }) => (None, from.distance(to) / distance.max(0.01)),
-            None => (None, 1.0),
+            Some(Effect::Field(_)) | None => (None, 1.0),
         };
-        self.say(match effect {
-            Some(Effect::Rewind { .. }) => Sound::Rewind,
-            _ => Sound::Dash,
-        });
+        match effect {
+            Some(Effect::Rewind { .. }) => self.say(Sound::Rewind),
+            // Il s'entend là où il est posé.
+            Some(Effect::Field(_)) => {}
+            _ => self.say(Sound::Dash),
+        }
         let cast = Cast {
             slot,
             age: 0.0,
@@ -447,6 +513,7 @@ impl Combat {
         self.say(Sound::Launch);
         self.note(None, true, now);
         self.rockets.push(Flying {
+            bolt: false,
             shooter: None,
             from: self.muzzle(origin.into(), direction.into())[0],
             to: end.point.into(),
@@ -537,16 +604,42 @@ impl Combat {
                 }
             }
             ShotKind::Launch if !own => self.say_at(Sound::Launch, shot.from, own),
+            ShotKind::Bolt => self.say_at(Sound::Shot, shot.from, own),
+            ShotKind::Strike => self.say_at(Sound::Impact, shot.to, own),
+            ShotKind::Field => {
+                let [radius, length, _] = shot.normal;
+                self.say_at(Sound::Field, shot.to, false);
+                self.fields.push(Glow {
+                    center: shot.to.into(),
+                    radius,
+                    until: now + f64::from(length),
+                });
+            }
             ShotKind::Throw if !own => self.say_at(Sound::Throw, shot.from, own),
             ShotKind::Stick => self.say_at(Sound::Stick, shot.to, own),
             ShotKind::Blast => self.say_at(Sound::Blast, shot.to, own),
             ShotKind::Burst => self.say_at(Sound::Burst, shot.to, own),
             _ => {}
         }
+        let me = game.local.id.unwrap_or(OFFLINE_SHOOTER);
+        if shot.kind == ShotKind::Strike {
+            // La balle affichée la plus proche de son but s'arrête là.
+            let near = |bolt: &Flying| bolt.bolt && bolt.shooter == Some(shot.shooter);
+            if let Some(index) = self.rockets.iter().position(near) {
+                self.rockets.remove(index);
+            }
+            if shot.hit.is_some_and(|hit| hit.target == me) {
+                self.struck = now;
+            }
+        }
         if shot.kind == ShotKind::Blast {
             // Une explosion ne se voit que jugée : c'est elle qui blesse.
             let shooter = (!own).then_some(shot.shooter);
-            if let Some(index) = self.rockets.iter().position(|r| r.shooter == shooter) {
+            if let Some(index) = self
+                .rockets
+                .iter()
+                .position(|r| !r.bolt && r.shooter == shooter)
+            {
                 self.rockets.remove(index);
             }
             self.blasts.push(Blast {
@@ -629,12 +722,22 @@ impl Combat {
                 }
             }
             ShotKind::Launch => self.rockets.push(Flying {
+                bolt: false,
                 shooter: Some(shot.shooter),
                 from: from[0],
                 to,
                 speed: ROCKET_SPEED,
                 at: now,
             }),
+            ShotKind::Bolt => self.rockets.push(Flying {
+                bolt: true,
+                shooter: Some(shot.shooter),
+                from: shot.from.into(),
+                to,
+                speed: BOLT_SPEED,
+                at: now,
+            }),
+            ShotKind::Strike => self.mark(to, shot.normal.into(), 1.0, now),
             _ => {}
         }
     }
@@ -752,6 +855,12 @@ impl Combat {
             };
             let turn = Quat::from_rotation_arc(Vec3::Z, direction);
             let place = rocket.from + direction * done;
+            if rocket.bolt {
+                let size = Vec3::new(0.05, 0.05, 0.5);
+                let at = Mat4::from_scale_rotation_translation(size, turn, place);
+                out.push(models.light.at(at));
+                continue;
+            }
             let at = Mat4::from_rotation_translation(turn, place);
             let style = self.styles.get(&rocket.shooter);
             let real = style.and_then(|style| style.rocket.as_ref());
@@ -769,6 +878,16 @@ impl Combat {
                     place - direction * back.min(done),
                 )));
             }
+        }
+        self.fields.retain(|field| now < field.until);
+        for field in &self.fields {
+            // Il s'éteint en une demi-seconde.
+            let left = ((field.until - now) * 2.0).clamp(0.0, 1.0) as f32;
+            let steps = models.field.len();
+            let step = (((1.0 - left) * steps as f32) as usize).min(steps - 1);
+            let size = Vec3::new(field.radius, 1.0, field.radius);
+            let at = Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, field.center);
+            out.push(models.field[step].at(at));
         }
         for bomb in &self.bombs {
             let place = bomb.shown(now);
@@ -953,6 +1072,8 @@ struct Models {
     bomb: Model,
     /// De même, pour une bombe.
     burst: Vec<Model>,
+    /// Bord d'un champ de soins d'un mètre de rayon.
+    field: Vec<Model>,
 }
 
 impl Models {
@@ -1019,6 +1140,12 @@ impl Models {
             rocket: model(rocket.finish(), false, false),
             blast: fading([1.0, 0.5, 0.18]),
             burst: fading([0.25, 0.6, 1.0]),
+            field: {
+                let edge = Arc::new(rim([1.0, 0.75, 0.2]));
+                [0.5f32, 0.35, 0.2, 0.1]
+                    .map(|left| tinted(edge.clone(), [left; 3], false, true))
+                    .into()
+            },
             bomb: model(bomb.finish(), false, false),
             mark: model(disc(0.045, [0.015; 3]), true, false),
             light: model(light.finish(), false, true),
@@ -1166,6 +1293,36 @@ fn ball(color: [f32; 3]) -> ModelMesh {
     finish(mesh)
 }
 
+/// Muret circulaire d'un mètre de rayon, qui s'efface vers le haut, et son sol
+/// à peine teinté. Se voit des deux côtés.
+fn rim(color: [f32; 3]) -> ModelMesh {
+    const SIDES: u32 = 48;
+    const HIGH: f32 = 0.35;
+    let mut mesh = ModelMesh::default();
+    let dim = |part: f32| color.map(|c| c * part);
+    for side in 0..=SIDES {
+        let (sin, cos) = (side as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
+        let out = Vec3::new(sin, 0.0, cos);
+        for (y, part) in [(0.0, 1.0), (HIGH, 0.0)] {
+            mesh.vertices
+                .push(vertex(out + Vec3::Y * y, out, dim(part), 1.0));
+        }
+        mesh.vertices
+            .push(vertex(out + Vec3::Y * 0.02, Vec3::Y, dim(0.12), 1.0));
+    }
+    let center = mesh.vertices.len() as u32;
+    let middle = vertex(Vec3::Y * 0.02, Vec3::Y, dim(0.12), 1.0);
+    mesh.vertices.push(middle);
+    for side in 0..SIDES {
+        let (a, b) = (side * 3, side * 3 + 3);
+        let wall = [a, b, a + 1, a + 1, b, b + 1];
+        mesh.indices.extend(wall);
+        mesh.indices.extend(wall.iter().rev());
+        mesh.indices.extend([center, a + 2, b + 2]);
+    }
+    finish(mesh)
+}
+
 /// Disque à plat (face vers +Y), opaque au centre et fondu au bord.
 fn disc(radius: f32, color: [f32; 3]) -> ModelMesh {
     const SIDES: u32 = 10;
@@ -1207,6 +1364,7 @@ impl Plugin for HudPlugin {
             Update,
             (
                 show_ammo,
+                show_health,
                 show_abilities,
                 show_confirmation,
                 show_bars.after(SimulationSet::Camera),
@@ -1236,6 +1394,17 @@ struct AmmoText;
 
 #[derive(Component)]
 struct StatusText;
+
+/// Vie du joueur : le nombre, et la barre.
+#[derive(Component)]
+struct HealthText;
+
+#[derive(Component)]
+struct HealthFill;
+
+/// Bords de l'écran, rouges quand on est touché.
+#[derive(Component)]
+struct Wound;
 
 /// Case d'une capacité, en bas de l'écran.
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -1332,6 +1501,47 @@ fn spawn_hud(mut commands: Commands, fonts: Res<Fonts>) {
                     BackgroundColor(WHITE),
                 ));
             }
+            hud.spawn((
+                Wound,
+                Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    border: UiRect::all(px(14)),
+                    ..default()
+                },
+                BorderColor::all(Color::NONE),
+            ));
+            hud.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: px(56),
+                bottom: px(44),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(6),
+                ..default()
+            })
+            .with_children(|corner| {
+                corner.spawn((HealthText, text(40.0, true)));
+                corner.spawn((
+                    Node {
+                        width: px(260),
+                        height: px(14),
+                        padding: UiRect::all(px(2)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+                    children![(
+                        HealthFill,
+                        Node {
+                            width: percent(100),
+                            height: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(WHITE),
+                    )],
+                ));
+            });
             hud.spawn(Node {
                 position_type: PositionType::Absolute,
                 right: px(56),
@@ -1437,6 +1647,46 @@ fn show_ammo(
             kit.weapon.name.to_owned()
         };
         text.set_if_neq(Text(shown));
+    }
+}
+
+/// Vie restante, et rouge aux bords de l'écran quand un tir touche.
+fn show_health(
+    game: Res<Game>,
+    (combat, time): (Res<Combat>, Res<Time<Real>>),
+    mut texts: Query<&mut Text, With<HealthText>>,
+    mut fills: Query<(&mut Node, &mut BackgroundColor), With<HealthFill>>,
+    mut edges: Query<&mut BorderColor, With<Wound>>,
+) {
+    let (kit, abilities) = (&game.local.kit, &game.local.abilities);
+    let health = abilities.health(kit);
+    for mut text in &mut texts {
+        text.set_if_neq(Text(if abilities.alive(kit) {
+            format!("{} / {}", health.ceil(), kit.health)
+        } else {
+            "À terre…".to_owned()
+        }));
+    }
+    let part = health / kit.health;
+    for (mut node, mut color) in &mut fills {
+        let width = percent(100.0 * part);
+        if node.width != width {
+            node.width = width;
+        }
+        color.set_if_neq(BackgroundColor(if part < 0.35 {
+            KILL_COLOR
+        } else {
+            WHITE
+        }));
+    }
+    let since = (time.elapsed_secs_f64() - combat.struck) / WOUND;
+    let strength = if abilities.alive(kit) {
+        0.6 * (1.0 - since.clamp(0.0, 1.0)) as f32
+    } else {
+        0.7
+    };
+    for mut edge in &mut edges {
+        edge.set_if_neq(BorderColor::all(Color::srgba(0.8, 0.05, 0.02, strength)));
     }
 }
 
@@ -1640,7 +1890,7 @@ mod tests {
         let mut offline = Offline::new(3);
         let mut game = GameWorld::default();
         let mut combat = Combat::default();
-        game.local.weapon = Some(offline.enter(&game.local.kit, None, [0.0; 3]));
+        game.local.weapon = Some(offline.enter(&game.local.kit, None));
         let dt = 0.016;
         let mut events = Vec::new();
         for step in 0..150 {
@@ -1686,7 +1936,7 @@ mod tests {
         let mut offline = Offline::new(1);
         let mut game = GameWorld::default();
         game.local.kit = Arc::new(SOLDIER_76);
-        game.local.weapon = Some(offline.enter(&game.local.kit, None, [0.0; 3]));
+        game.local.weapon = Some(offline.enter(&game.local.kit, None));
         let mut combat = Combat::default();
         let (dt, mut events, mut seen) = (0.016, Vec::new(), 0);
         for step in 0..60 {
@@ -1728,7 +1978,7 @@ mod tests {
         let mut offline = Offline::new(1);
         let mut game = GameWorld::default();
         game.local.kit = Arc::new(heroes::TRACER);
-        game.local.weapon = Some(offline.enter(&game.local.kit, None, [0.0; 3]));
+        game.local.weapon = Some(offline.enter(&game.local.kit, None));
         game.local.abilities.earn(&heroes::TRACER, 1e6);
         let mut combat = Combat::default();
         let (dt, mut events, mut stuck, mut burst) = (0.016, Vec::new(), 0, false);
@@ -1754,7 +2004,7 @@ mod tests {
                 combat.thrown(&state, bomb, &game, now);
             }
             let step = (&*game.local.kit, &game.local.abilities, &state, &done);
-            assert_eq!(offline.step(step, dt, None, &mut events), 0.0);
+            assert_eq!(offline.step(step, dt, None, &mut events).earned, 0.0);
         }
         assert!((55..70).contains(&stuck), "{stuck} pas collée");
         assert!(burst && combat.bombs.is_empty() && combat.downed == 1);

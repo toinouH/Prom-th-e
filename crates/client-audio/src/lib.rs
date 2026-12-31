@@ -52,10 +52,12 @@ pub enum Sound {
     /// Explosion d'une roquette.
     Blast,
     Burst,
+    /// Champ de soins, tant qu'il dure.
+    Field,
 }
 
 impl Sound {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Shot,
         Self::Launch,
         Self::Impact,
@@ -75,6 +77,7 @@ impl Sound {
         Self::Stick,
         Self::Blast,
         Self::Burst,
+        Self::Field,
     ];
 
     /// Son nom dans le paquet d'un héros (`sounds.json`) ; `None` : le jeu n'en
@@ -96,6 +99,7 @@ impl Sound {
             Self::Throw => "throw",
             Self::Stick => "stick",
             Self::Burst => "blast",
+            Self::Field => "field",
             Self::Launch => "launch",
             Self::Blast => "explosion",
             Self::Downed => return None,
@@ -115,7 +119,7 @@ impl Sound {
             Self::Hit | Self::Headshot | Self::Downed => Family::Hits,
             Self::Step | Self::Sprint | Self::Sneak | Self::Jump | Self::Land => Family::Moves,
             Self::Dash | Self::Rewind | Self::Return => Family::Abilities,
-            Self::Throw | Self::Stick | Self::Burst => Family::Abilities,
+            Self::Throw | Self::Stick | Self::Burst | Self::Field => Family::Abilities,
         }
     }
 
@@ -134,6 +138,7 @@ impl Sound {
             Self::Jump => (0.12, 2),
             Self::Land => (0.2, 3),
             Self::Rewind | Self::Return => (0.5, 7),
+            Self::Field => (0.3, 7),
             // Ce qui peut tuer passe devant.
             Self::Stick | Self::Blast | Self::Burst => (1.0, 10),
         }

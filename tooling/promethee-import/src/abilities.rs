@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use promethee_kits::{
     AbilityEntry, AbilityFile, Button, EffectEntry, FORMAT, Ignored, UltimateEffectEntry,
-    UltimateEntry,
+    UltimateEntry, WeaponEntry,
 };
 use promethee_sim::mover::Mover;
 use serde::Deserialize;
@@ -27,6 +27,7 @@ enum Kind {
     Rewind,
     Projectile,
     Sprint,
+    Field,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +43,22 @@ struct Table {
     loadouts: Vec<Correction>,
     /// Réglage de [`Mover`], et son champ dans la fiche du jeu.
     mover: BTreeMap<String, String>,
+}
+
+/// Ce que la file à six contre six change (`data/6v6.toml`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SixVsSix {
+    health: Vec<Change>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    /// Statistique (`.130`), et ce que la fiche du jeu en dit.
+    statistic: String,
+    sheet: f32,
+    value: f32,
 }
 
 /// Fiche de déplacement d'un personnage.
@@ -93,6 +110,7 @@ enum Unit {
     Count,
     Metres,
     MetresPerSecond,
+    PerSecond,
     Seconds,
     Degrees,
     Percent,
@@ -150,6 +168,7 @@ fn unit(format: &str, after: &str) -> Option<Unit> {
         "m" if more.is_empty() || more.starts_with('(') => Unit::Metres,
         // « m par seconde », « m per second »…
         "m" | "m/s" => Unit::MetresPerSecond,
+        "par" | "per" if more.starts_with("sec") => Unit::PerSecond,
         "s" => Unit::Seconds,
         "°" => Unit::Degrees,
         _ if word.starts_with("degr") || word.starts_with("deg.") => Unit::Degrees,
@@ -332,6 +351,11 @@ fn effect(kind: Kind, shown: &[Shown]) -> Result<EffectEntry, String> {
             },
             other => return Err(format!("deux durées attendues, trouvé {other:?}")),
         },
+        Kind::Field => EffectEntry::Field {
+            radius: only(Unit::Metres, "rayon")?,
+            duration: only(Unit::Seconds, "durée")?,
+            heal: only(Unit::PerSecond, "soins")?,
+        },
         Kind::Sprint => {
             // Une pénalité est négative.
             let bonus = shown
@@ -371,6 +395,13 @@ pub fn visors() -> Vec<String> {
     sheets.map(|id| format!("{id}.09E")).collect()
 }
 
+/// Fiches des champs de soins.
+pub fn fields() -> Vec<String> {
+    let known = Table::builtin().loadouts.into_iter();
+    let fields = known.filter(|known| known.effect == Kind::Field);
+    fields.map(|known| format!("{}.09E", known.id)).collect()
+}
+
 /// Lit l'export `folder` et traduit ce qui est reconnu.
 pub fn read(folder: &Path) -> Result<Logic, String> {
     let table = Table::builtin();
@@ -379,6 +410,8 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
         format: FORMAT,
         abilities: Vec::new(),
         ultimate: None,
+        health: None,
+        weapon: None,
         mover: mover(folder, &table.mover)?,
         ignored: Vec::new(),
     };
@@ -387,7 +420,25 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
         let ultimate = match loadout["m_category"].as_str() {
             Some("Ability") => false,
             Some("UltimateAbility") => true,
-            // Armes, statistiques, rôles.
+            Some("HeroStats") => {
+                let health = dump.value(&loadout["m_6994A2CF"]);
+                file.health = health.or(file.health);
+                if let (Some(sheet), Some(id)) = (health, loadout["m_6994A2CF"].as_str()) {
+                    match six_vs_six(id, sheet) {
+                        Ok(value) => file.health = Some(value),
+                        Err(reason) => file.ignored.push(Ignored {
+                            name: "Points de vie à six contre six".to_owned(),
+                            reason,
+                        }),
+                    }
+                }
+                continue;
+            }
+            Some("Weapon") => {
+                file.weapon = file.weapon.or(weapon(&dump, loadout));
+                continue;
+            }
+            // Rôles.
             _ => continue,
         };
         let name = text(&loadout["m_name"]).unwrap_or(id).to_owned();
@@ -406,7 +457,9 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
                 // La course a déjà ses animations, le projectile aussi.
                 let own = matches!(
                     effect,
-                    EffectEntry::Dash { .. } | EffectEntry::Rewind { .. }
+                    EffectEntry::Dash { .. }
+                        | EffectEntry::Rewind { .. }
+                        | EffectEntry::Field { .. }
                 );
                 if let Some(played) = dump.aliases.get(id).filter(|_| own) {
                     let role = if button == Button::Ability1 {
@@ -433,6 +486,42 @@ pub fn read(folder: &Path) -> Result<Logic, String> {
         file,
         aliases,
         graphs,
+    })
+}
+
+/// Points de vie à six contre six, d'après ceux de la fiche.
+fn six_vs_six(statistic: &str, sheet: f32) -> Result<f32, String> {
+    let table: SixVsSix = toml::from_str(include_str!("../data/6v6.toml")).expect("table livrée");
+    let own = statistic.split('.').next();
+    let change = table.health.iter().find(|c| Some(&*c.statistic) == own);
+    match change {
+        Some(change) if change.sheet == sheet => Ok(change.value),
+        Some(change) => Err(format!(
+            "la fiche dit {sheet}, la table attendait {} : data/6v6.toml est à revoir",
+            change.sheet
+        )),
+        None => Ok(sheet),
+    }
+}
+
+/// Ce que dit la fiche d'une arme ; rien s'il en manque.
+fn weapon(dump: &Dump, loadout: &Value) -> Option<WeaponEntry> {
+    let magazine = dump.value(&loadout["m_5D621D4D"])?;
+    // Rayon du projectile à part : l'atténuation est le seul intervalle.
+    let shown = dump.shown(loadout);
+    let [near, far] = of(&shown, Unit::Metres)
+        .into_iter()
+        .filter(|metres| *metres >= 1.0)
+        .collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    Some(WeaponEntry {
+        reload: dump.value(&loadout["m_8D4E0678"])?,
+        magazine: (1.0..=250.0)
+            .contains(&magazine)
+            .then_some(magazine as u8)?,
+        falloff: [near.min(far), near.max(far)],
     })
 }
 
@@ -591,6 +680,8 @@ pub fn report(file: &AbilityFile) -> Vec<String> {
         let (name, cooldown) = (&a.name, a.cooldown);
         format!("{name} : {:?}, {charges}recharge {cooldown} s", a.effect)
     });
+    let health = file.health.map(|health| format!("{health} points de vie"));
+    let weapon = file.weapon.map(|weapon| format!("arme : {weapon:?}"));
     let ultimate = file.ultimate.iter();
     let ultimate = ultimate.map(|u| format!("{} : {:?}, {} points", u.name, u.effect, u.cost));
     let ignored = file.ignored.iter();
@@ -603,6 +694,8 @@ pub fn report(file: &AbilityFile) -> Vec<String> {
     mover
         .into_iter()
         .chain(translated)
+        .chain(health)
+        .chain(weapon)
         .chain(ultimate)
         .chain(ignored)
         .collect()
@@ -660,7 +753,10 @@ mod tests {
             placeholders("|Rfn%2$s:N0; - |Rfn%3$s:N0; (zone)\n+|Rfn%1$s:P0;"),
             [(2, Unit::Count), (3, Unit::Count), (1, Unit::Percent)]
         );
-        assert_eq!(placeholders("|Rfn%1$s:N0; par seconde"), [(1, Unit::Other)]);
+        assert_eq!(
+            placeholders("|Rfn%1$s:N0; par seconde"),
+            [(1, Unit::PerSecond)]
+        );
         assert_eq!(placeholders("|Rfn%x$s:N0; |Rfn%1"), []);
     }
 

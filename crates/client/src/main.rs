@@ -42,6 +42,7 @@ use client_render::{PrometheeRenderPlugin, backend, recovery};
 
 use config::Config;
 use frame_limit::FrameLimitPlugin;
+use promethee_kits::range::RangeFile;
 
 /// Messages de démarrage (configuration, contenu), journalisés une fois le
 /// journal prêt : il n'existe pas encore quand on lit les fichiers.
@@ -638,6 +639,20 @@ fn load_map(
                     } else {
                         format!("déplacements dans la géométrie de la carte, apparition à {spawn:.2} m")
                     });
+                    // Robots et départ de la carte, si l'importeur les a lus.
+                    let range = match RangeFile::load(&package.file("")) {
+                        Ok(range) => range,
+                        Err(error) => {
+                            warn!("range.json ignoré : {error}");
+                            None
+                        }
+                    };
+                    let start = range.as_ref().and_then(|range| range.start);
+                    let start = start.map_or(([0.0, spawn, 0.0], 0.0), |start| {
+                        // Un peu au-dessus : il se pose tout seul.
+                        let [x, y, z] = start.position;
+                        ([x, y + 0.1, z], start.yaw)
+                    });
                     Some((
                         // En ligne, sol plat jusqu'à ce que le serveur annonce sa géométrie.
                         sim::MapScene::new(
@@ -647,7 +662,9 @@ fn load_map(
                         ),
                         Some(sandbox::MapWorld {
                             mesh: world,
-                            spawn: [0.0, spawn, 0.0],
+                            spawn: start.0,
+                            yaw: start.1,
+                            range: range.map(std::sync::Arc::new),
                             checksum,
                             flat_offset,
                             online: connected,

@@ -1,0 +1,20 @@
+# Ce que la file 2-2-2 à six contre six change par rapport aux fiches du jeu.
+#
+# Le jeu installé ne donne en clair que les valeurs du cinq contre cinq : les
+# modes récents sont chiffrés, et l'importeur s'arrête là. Ces chiffres viennent
+# donc des notes de version publiques de Blizzard, sections « 6v6 » du 8
+# décembre 2026 : https://overwatch.blizzard.com/en-us/news/patch-notes/pc
+# À revoir à chaque nouvelle note, comme la valeur `sheet` : si la fiche ne dit
+# plus ce nombre, la correction est ignorée et signalée.
+
+[[health]]
+# Soldat 76
+statistic = "000000000177"
+sheet = 250.0
+value = 200.0
+
+[[health]]
+# Tracer
+statistic = "000000000001"
+sheet = 175.0
+value = 150.0

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Parcours des fiches, d'un héros à ses graphes.
 
+using System.Globalization;
 using DataTool;
 using DataTool.DataModels;
 using DataTool.Helper;
@@ -35,7 +36,10 @@ internal static class Dump
     {
         var build = Open(game);
 
-        ulong found = 0;
+        // Un robot n'a pas toujours un nom à lui.
+        ulong found = Guid(wanted);
+        if (found != 0 && !IO.AssetExists(found))
+            found = 0;
         var names = new List<string>();
         foreach (var key in Tool.TrackedFiles[HeroSheet].Order())
         {
@@ -54,7 +58,7 @@ internal static class Dump
 
         // Une apparence remplace des fiches par d'autres : effets, sons, modèles.
         IReadOnlyDictionary<ulong, ulong> replaced = new Dictionary<ulong, ulong>();
-        if (skin?.StartsWith("0x") == true && ulong.TryParse(skin[2..], System.Globalization.NumberStyles.HexNumber, null, out var guid))
+        if (Guid(skin) is not 0 and var guid)
         {
             // Un mode de jeu en remplace aussi, et n'a pas de nom.
             replaced = SkinTheme.GetReplacements(guid);
@@ -165,6 +169,45 @@ internal static class Dump
         return 0;
     }
 
+    /// Toutes les fiches d'une famille, sans suivre ce qu'elles citent.
+    public static int Family(string game, string wanted, string output)
+    {
+        if (!ushort.TryParse(wanted, NumberStyles.HexNumber, null, out var kind))
+        {
+            Console.Error.WriteLine($"Famille illisible : {wanted}.");
+            return 2;
+        }
+        Open(game);
+        if (!Tool.TrackedFiles.TryGetValue(kind, out var keys))
+        {
+            Console.Error.WriteLine($"Aucune fiche de la famille {wanted}.");
+            return 1;
+        }
+        Directory.CreateDirectory(output);
+        var written = 0;
+        var refused = new List<string>();
+        foreach (var key in keys.Order())
+        {
+            using var data = STUHelper.OpenSTUSafe(key);
+            if (data?.Instances is not [{ } main, ..])
+            {
+                refused.Add($"{teResourceGUID.AsString(key)}\t{Refusal(key)}");
+                continue;
+            }
+            var json = new Json(new Dictionary<ulong, ulong>());
+            json.Write(main);
+            File.WriteAllText(Path.Combine(output, teResourceGUID.AsString(key) + ".json"), json.ToString());
+            written++;
+        }
+        File.WriteAllLines(Path.Combine(output, "index.tsv"), refused);
+        Console.WriteLine($"{written} fiches écrites dans {output}, {refused.Count} illisibles (index.tsv).");
+        return 0;
+    }
+
+    /// Identifiant écrit `0x…` ; 0 : c'est un nom.
+    private static ulong Guid(string? text) =>
+        text?.StartsWith("0x") == true && ulong.TryParse(text[2..], NumberStyles.HexNumber, null, out var guid) ? guid : 0;
+
     /// Pourquoi une fiche ne s'ouvre pas. Une fiche protégée le reste : l'outil le
     /// dit, et s'arrête là.
     private static string Refusal(ulong key)
@@ -208,7 +251,7 @@ internal static class Dump
     /// Ouvre l'installation, en lecture, comme `DataTool.Program.InitStorage`.
     /// Mais sans son fichier de clés, qu'il télécharge à chaque fois : une fiche
     /// protégée reste illisible.
-    private static string? Open(string game)
+    internal static string? Open(string game)
     {
         Tool.Flags = new ToolFlags { OverwatchDirectory = game };
         LoadHelper.PreLoad();
