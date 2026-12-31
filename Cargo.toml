@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["third_party/wgpu-hal"]
 members = [
     "crates/client",
     "crates/client-assets",
@@ -79,6 +80,10 @@ promethee-proto = { path = "crates/proto" }
 client-render = { path = "crates/client-render" }
 client-shaders = { path = "crates/client-shaders" }
 promethee-pack = { path = "tooling/promethee-pack" }
+
+[patch.crates-io]
+# OpenGL sous Windows : garde le contexte pris pendant toute une image.
+wgpu-hal = { path = "third_party/wgpu-hal" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

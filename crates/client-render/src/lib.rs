@@ -23,7 +23,7 @@ use bevy::core_pipeline::Core2d;
 use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderGraph};
-use bevy::render::{Render, RenderApp, RenderStartup};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
 use client_shaders::{MODEL, SHADOW, TRIANGLE, UPSCALE};
 
@@ -84,8 +84,53 @@ impl Plugin for PrometheeRenderPlugin {
         triangle::build(app, shaders.handles[TRIANGLE.name].clone());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(RenderStartup, render_on_one_thread);
+            #[cfg(windows)]
+            render_app.add_systems(
+                Render,
+                (
+                    gl_context::keep.before(RenderSystems::ExtractCommands),
+                    gl_context::release.after(RenderSystems::PostCleanup),
+                ),
+            );
         }
         app.insert_resource(shaders);
+    }
+}
+
+/// OpenGL sous Windows : le contexte reste pris pendant toute une image, au
+/// lieu d'être rendu et repris à chaque appel (voir third_party/wgpu-hal).
+#[cfg(windows)]
+mod gl_context {
+    use bevy::prelude::*;
+    use bevy::render::renderer::RenderAdapter;
+    use wgpu::hal::gles;
+
+    pub fn keep(adapter: Res<RenderAdapter>) {
+        if adapter.get_info().backend == wgpu::Backend::Gl {
+            gles::keep_current(true);
+        }
+    }
+
+    pub fn release(mut started: Local<Option<std::time::Instant>>, mut frames: Local<u32>) {
+        gles::keep_current(false);
+        *frames += 1;
+        let start = started.get_or_insert_with(|| {
+            let old = std::env::var_os("PROMETHEE_CONTEXTE").is_some();
+            gles::allow_keep_current(!old);
+            std::time::Instant::now()
+        });
+        if start.elapsed().as_secs() >= 1 {
+            let (locks, switches, time) = gles::context_stats();
+            let n = f64::from(*frames);
+            info!(
+                "contexte GL, par image : {:.1} prises, {:.1} bascules, {:.3} ms",
+                locks as f64 / n,
+                switches as f64 / n,
+                time.as_secs_f64() * 1000.0 / n
+            );
+            *started = Some(std::time::Instant::now());
+            *frames = 0;
+        }
     }
 }
 
