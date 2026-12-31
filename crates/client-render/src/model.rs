@@ -1717,6 +1717,9 @@ fn group(
     }
 }
 
+/// Pas, en mètres, du point d'où se compte l'ordre des lots.
+const ORDER_STEP: f32 = 2.0;
+
 /// Téléverse les maillages nouveaux, libère ceux qui ne servent plus, range
 /// les instances par lot et écrit celles que la caméra peut voir.
 ///
@@ -1869,13 +1872,24 @@ fn upload_scene(
     let visible =
         |entry: &Entry| entry.shown != Shown::Shadow && frustum.sees(entry.center, entry.radius);
 
-    // Lots opaques et superposés : carte et mobiles, par (passe, tableau,
-    // maillage, partie) pour changer de tableau aussi rarement que possible.
-    let mut keys: Vec<(GroupKey, u8)> = fixed
-        .batches
-        .keys()
-        .map(|k| (*k, 0))
-        .chain(mobile.batches.keys().map(|k| (*k, 1)))
+    // Lots opaques : du plus proche au plus lointain. Un pixel caché par un mur
+    // n'est alors ni éclairé ni texturé ; dans une salle, c'est l'essentiel de
+    // l'image. Lots superposés : par (tableau, maillage, partie), leur ordre
+    // d'avant. La distance se compte d'un point qui n'avance que tous les
+    // `ORDER_STEP` mètres : le tampon n'est pas réécrit à chaque pas.
+    let from = (camera.eye / ORDER_STEP).round() * ORDER_STEP;
+    let away = |entry: &Entry| (entry.center.distance(from) - entry.radius).max(0.0);
+    let sources = fixed.batches.iter().map(|batch| (batch, 0));
+    let sources = sources.chain(mobile.batches.iter().map(|batch| (batch, 1)));
+    let mut keys: Vec<(bool, u32, GroupKey, u8)> = sources
+        .map(|((key, entries), source)| {
+            let opaque = key.0 == 0;
+            let nearest = entries.iter().filter(|entry| visible(entry)).map(away);
+            // En centimètres : un ordre total, et stable.
+            let nearest = nearest.fold(f32::INFINITY, f32::min) * 100.0;
+            let rank = if opaque { nearest as u32 } else { 0 };
+            (!opaque, rank, *key, source)
+        })
         .collect();
     keys.sort_unstable();
     let mut batches = Vec::with_capacity(keys.len());
@@ -1904,14 +1918,20 @@ fn upload_scene(
                 });
             }
         };
-    for (key, source) in keys {
+    let mut seen: Vec<&Entry> = Vec::new();
+    for (overlay, _, key, source) in keys {
         let entries = if source == 0 {
             &fixed.batches[&key]
         } else {
             &mobile.batches[&key]
         };
         count += entries.len();
-        push(key, &mut entries.iter().filter(|e| visible(e)), &mut bytes);
+        seen.clear();
+        seen.extend(entries.iter().filter(|entry| visible(entry)));
+        if !overlay {
+            seen.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        }
+        push(key, &mut seen.iter().copied(), &mut bytes);
     }
     // Translucides visibles, de la plus lointaine à la plus proche.
     let mut translucent: Vec<&(GroupKey, Entry)> = fixed
