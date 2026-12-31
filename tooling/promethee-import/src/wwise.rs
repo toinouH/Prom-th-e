@@ -494,7 +494,7 @@ impl Bank {
         };
         let empty = match &play {
             Play::File(_) => false,
-            Play::One(nodes) | Play::All(nodes) => nodes.is_empty(),
+            Play::One(nodes) | Play::All(nodes) | Play::Rank(nodes) => nodes.is_empty(),
             Play::Place(places) => places.is_empty(),
         };
         if empty {

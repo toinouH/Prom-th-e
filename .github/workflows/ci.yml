@@ -51,7 +51,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.9
       - uses: ./.github/actions/setup-slang
       - name: Dépendances système (fenêtre X11 / Wayland)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev libasound2-dev
       - uses: Swatinem/rust-cache@v2
         with:
           key: lint
@@ -92,7 +92,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev \
+          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev libasound2-dev \
             mesa-vulkan-drivers libegl1 libgl1-mesa-dri
       - uses: Swatinem/rust-cache@v2
         with:

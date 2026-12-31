@@ -36,6 +36,10 @@ pub struct SoundFile {
 pub struct Heard {
     pub own: Vec<Node>,
     pub others: Vec<Node>,
+    /// Le jeu compte les fois enchaînées ([`Play::Rank`]), jusqu'à une pause de
+    /// tant de secondes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<f32>,
 }
 
 /// Valeur tirée au hasard entre `0` et `0 + 1`.
@@ -81,6 +85,8 @@ pub enum Play {
     One(Vec<Node>),
     /// Tous ensemble.
     All(Vec<Node>),
+    /// Le premier la première fois, puis le deuxième… ; le dernier ensuite.
+    Rank(Vec<Node>),
     /// Selon le lieu ([`Place`]) ; le premier sert aux lieux absents.
     Place(Vec<(String, Node)>),
 }
@@ -133,6 +139,8 @@ pub struct Moment {
     pub place: Place,
     /// Coup suivant d'une rafale.
     pub again: bool,
+    /// Combien de fois il vient d'être joué.
+    pub rank: usize,
 }
 
 /// Facteur d'une courbe en `x` ; 1 sans point.
@@ -250,6 +258,12 @@ impl Node {
                     node.collect(moment, sum, random, takes);
                 }
             }
+            Play::Rank(nodes) => {
+                let last = nodes.len().saturating_sub(1);
+                if let Some(node) = nodes.get(moment.rank.min(last)) {
+                    node.collect(moment, sum, random, takes);
+                }
+            }
             Play::All(nodes) => {
                 for node in nodes {
                     node.collect(moment, sum, random, takes);
@@ -268,7 +282,7 @@ impl Node {
     fn children(&self) -> Vec<&Self> {
         match &self.play {
             Play::File(_) => Vec::new(),
-            Play::One(nodes) | Play::All(nodes) => nodes.iter().collect(),
+            Play::One(nodes) | Play::All(nodes) | Play::Rank(nodes) => nodes.iter().collect(),
             Play::Place(places) => places.iter().map(|(_, node)| node).collect(),
         }
     }
@@ -325,6 +339,12 @@ impl SoundFile {
             return Err(format!("format {}, {FORMAT} attendu", file.format));
         }
         for (role, heard) in &file.sounds {
+            if heard
+                .pause
+                .is_some_and(|pause| !(0.0..=60.0).contains(&pause))
+            {
+                return Err(format!("{role} : pause refusée"));
+            }
             for node in heard.own.iter().chain(&heard.others) {
                 node.check(0).map_err(|e| format!("{role} : {e}"))?;
             }
@@ -360,7 +380,7 @@ mod tests {
         tail.distance = Some(vec![[10.0, 1.0], [30.0, 0.0]]);
         Heard {
             own: vec![file("first"), Node::new(Play::All(vec![crack, tail]))],
-            others: Vec::new(),
+            ..Heard::default()
         }
     }
 
@@ -378,6 +398,23 @@ mod tests {
         assert_eq!(names(moment), ["a.ogg", "room.ogg"]);
         moment.distance = 40.0;
         assert_eq!(names(moment), ["a.ogg"]);
+    }
+
+    #[test]
+    fn a_chain_changes_and_stays_at_its_last() {
+        let heard = Heard {
+            own: vec![Node::new(Play::Rank(vec![file("a"), file("b")]))],
+            pause: Some(2.0),
+            ..Heard::default()
+        };
+        let name = |rank| {
+            let moment = Moment {
+                rank,
+                ..Moment::default()
+            };
+            heard.takes(true, moment, &mut || 0.0)[0].file
+        };
+        assert_eq!([0, 1, 7].map(name), ["a.ogg", "b.ogg", "b.ogg"]);
     }
 
     #[test]

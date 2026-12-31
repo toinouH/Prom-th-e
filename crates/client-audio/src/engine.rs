@@ -85,25 +85,68 @@ struct Samples(HashMap<Sound, Handle<AudioSample>>);
 struct Recorded {
     decoding: Option<(Arc<HeroSounds>, Decoding)>,
     sounds: Arc<HeroSounds>,
-    /// Chacun avec son plus fort échantillon.
-    samples: HashMap<String, (Handle<AudioSample>, f32)>,
+    samples: HashMap<String, Sample>,
+    /// Force ordinaire de chaque son, tout près, pour soi (vrai) ou un autre.
+    usual: HashMap<(String, bool), f32>,
+}
+
+#[derive(Clone)]
+struct Sample {
+    handle: Handle<AudioSample>,
+    peak: f32,
+    loud: f32,
+}
+
+impl Recorded {
+    /// Mesure la force ordinaire de chaque son, sur quelques tirages.
+    fn weigh(&mut self) {
+        const DRAWS: u32 = 16;
+        let mut random = dice(1);
+        for (role, heard) in &self.sounds.file.sounds {
+            for own in [true, false] {
+                let draws = (0..DRAWS).map(|_| {
+                    let takes = heard.takes(own, Moment::default(), &mut random);
+                    let loud = |take: &Take| {
+                        let sample = self.samples.get(take.file);
+                        (take.gain * sample.map_or(0.0, |sample| sample.loud)).powi(2)
+                    };
+                    takes.iter().map(loud).sum::<f32>()
+                });
+                let usual = (draws.sum::<f32>() / DRAWS as f32).sqrt();
+                self.usual.insert((role.clone(), own), usual);
+            }
+        }
+    }
+}
+
+/// Nombres au hasard de 0 à 1 exclu (xorshift : assez pour l'oreille).
+fn dice(mut state: u32) -> impl FnMut() -> f32 {
+    move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as f32 / (1 << 24) as f32
+    }
 }
 
 /// Prises qui attendent leur tour, et de quoi tirer au hasard.
 #[derive(Resource)]
 struct Queue {
     waiting: Vec<(f32, Voiced)>,
-    random: u32,
+    random: Box<dyn FnMut() -> f32 + Send + Sync>,
     /// Quand est parti le dernier tir du joueur, puis des autres.
     shots: [f32; 2],
+    /// Sons que le jeu enchaîne : quand, et combien de fois de suite.
+    chains: HashMap<(Sound, bool), (f32, usize)>,
 }
 
 impl Default for Queue {
     fn default() -> Self {
         Self {
             waiting: Vec::new(),
-            random: 1,
+            random: Box::new(dice(1)),
             shots: [f32::NEG_INFINITY; 2],
+            chains: HashMap::new(),
         }
     }
 }
@@ -159,25 +202,20 @@ const THREAT: i32 = 5;
 const CLOSE: f32 = 12.0;
 /// Deux tirs plus rapprochés, en secondes, sont de la même rafale.
 const BURST: f32 = 0.15;
-/// Niveau à partir duquel un enregistrement est retenu : le jeu en monte
-/// certains très au-dessus de la pleine échelle, et tasse le tout.
-const LOUD: f32 = 0.5;
-const SQUEEZE: f32 = 0.35;
-/// Volume d'ensemble des enregistrements : plusieurs se superposent.
-const RECORDED: f32 = 0.6;
+/// Force d'un son de poids 1. Le jeu mixe certains sons très au-dessus de la
+/// pleine échelle et compte sur son propre compresseur : on garde ses rapports
+/// entre couches et selon la distance, mais pas ses volumes d'un son à l'autre.
+const FULL: f32 = 0.3;
 /// Une couche plus faible ne s'entend pas sous les autres.
 const BURIED: f32 = 0.01;
 /// Part envoyée à la réverbération : les enregistrements ont déjà un peu de la
 /// leur.
 const SENT: f32 = 0.5;
 
-/// Tasse ce qui est trop fort, et laisse le reste.
-fn tame(level: f32) -> f32 {
-    if level <= LOUD {
-        level
-    } else {
-        LOUD * (level / LOUD).powf(SQUEEZE)
-    }
+/// Volume qui multiplie les échantillons par `factor` : celui du moteur est
+/// une puissance, son carré.
+fn amplitude(factor: f32) -> Volume {
+    Volume::Linear(factor.max(0.0).sqrt())
 }
 
 fn build(mut commands: Commands) {
@@ -266,8 +304,8 @@ fn measure(
 }
 
 fn apply(audio: Res<Audio>, mut main: Single<&mut VolumeNode, With<MainBus>>) {
-    // L'oreille entend en puissances : la moitié du curseur sonne à moitié fort.
-    main.volume = Volume::Linear(audio.volume.clamp(0.0, 1.0).powi(2));
+    // Le moteur élève au carré : la moitié du curseur sonne à moitié fort.
+    main.volume = Volume::Linear(audio.volume.clamp(0.0, 1.0));
 }
 
 /// Décode les enregistrements du héros, et les prend quand ils sont prêts.
@@ -294,15 +332,17 @@ fn recordings(
     };
     let wanted = sounds.recordings.len();
     let samples = decoded.into_iter().map(|(name, recording)| {
-        let peak = recording.peak;
-        let sample = assets.add(AudioSample::new(recording, rate.get()));
-        (name, (sample, peak))
+        let (peak, loud) = (recording.peak, recording.loud);
+        let handle = assets.add(AudioSample::new(recording, rate.get()));
+        (name, Sample { handle, peak, loud })
     });
     *recorded = Recorded {
         decoding: None,
         samples: samples.collect(),
+        usual: HashMap::new(),
         sounds,
     };
+    recorded.weigh();
     let count = recorded.samples.len();
     info!("son : {count} enregistrements du héros sur {wanted}");
 }
@@ -325,19 +365,22 @@ fn voices(
         at: None,
         recorded: false,
     };
-    let heard = order.sound.role();
-    let heard = heard.and_then(|role| recorded.sounds.file.sounds.get(role));
-    let takes = heard.map(|heard| heard.takes(order.at.is_none(), moment, random));
+    let own = order.at.is_none();
+    let role = order.sound.role();
+    let heard = role.and_then(|role| recorded.sounds.file.sounds.get(role));
+    let takes = heard.map(|heard| heard.takes(own, moment, random));
+    let usual = role.and_then(|role| recorded.usual.get(&(role.to_owned(), own)));
+    let scale = level * FULL / usual.copied().unwrap_or(1.0).max(1e-6);
     let mut found: Vec<_> = takes
         .iter()
         .flatten()
         .filter_map(|take: &Take| {
-            let (sample, peak) = recorded.samples.get(take.file)?;
+            let sample = recorded.samples.get(take.file)?;
             let voiced = Voiced {
-                level: tame(take.gain * peak) * RECORDED,
+                level: (take.gain * sample.peak * scale).min(1.0),
                 speed: take.speed.clamp(0.25, 4.0),
                 recorded: true,
-                ..base(sample)
+                ..base(&sample.handle)
             };
             (voiced.level > BURIED).then_some((take.delay, voiced))
         })
@@ -378,28 +421,26 @@ fn play(
             distance: order.at.map_or(0.0, |at| ears.position.distance(at)),
             place: around.shown.place(),
             again: false,
+            rank: 0,
         };
         if order.sound == Sound::Shot {
             let last = &mut queue.shots[usize::from(order.at.is_some())];
             moment.again = now - *last < BURST;
             *last = now;
         }
+        let role = order.sound.role();
+        let heard = role.and_then(|role| recorded.sounds.file.sounds.get(role));
+        if let Some(pause) = heard.and_then(|heard| heard.pause) {
+            let chain = queue.chains.entry((order.sound, order.at.is_none()));
+            let (last, rank) = chain.or_insert((f32::NEG_INFINITY, 0));
+            *rank = if now - *last < pause { *rank + 1 } else { 0 };
+            *last = now;
+            moment.rank = *rank;
+        }
         let at = order
             .at
             .map(|at| (at, space::heard(ears.position, at, ears.world.as_deref())));
-        let mut random = || {
-            // Xorshift : assez de hasard pour l'oreille.
-            for shift in [13, -17, 5_i32] {
-                let bits = queue.random;
-                queue.random ^= if shift > 0 {
-                    bits << shift
-                } else {
-                    bits >> -shift
-                };
-            }
-            (queue.random >> 8) as f32 / (1 << 24) as f32
-        };
-        let voices = voices(order, &recorded, &samples, moment, &mut random);
+        let voices = voices(order, &recorded, &samples, moment, &mut queue.random);
         let voices = voices.into_iter();
         queue
             .waiting
@@ -415,7 +456,11 @@ fn play(
 fn start(commands: &mut Commands, voice: Voiced, audio: &Audio, ears: &Ears, in_3d: &mut usize) {
     let player = |level| {
         (
-            SamplePlayer::new(voice.sample.clone()).with_volume(Volume::Linear(level)),
+            SamplePlayer::new(voice.sample.clone()).with_volume(if voice.recorded {
+                amplitude(level)
+            } else {
+                Volume::Linear(level)
+            }),
             PlaybackSettings::default().with_speed(f64::from(voice.speed)),
             SamplePriority(voice.priority),
         )
@@ -472,18 +517,5 @@ fn start(commands: &mut Commands, voice: Voiced, audio: &Audio, ears: &Ears, in_
             ..default()
         };
         commands.spawn((Placed, player(level), place, sample_effects![effect]));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_what_is_too_loud_is_tamed() {
-        assert_eq!(tame(0.2), 0.2);
-        // +22 dB, comme l'explosion d'une bombe.
-        assert!((1.0..2.0).contains(&tame(13.0)));
-        assert!(tame(13.0) > tame(2.0) && tame(2.0) > tame(LOUD));
     }
 }

@@ -21,10 +21,24 @@ pub struct Recording {
     channels: Vec<Vec<i16>>,
     /// Ce qu'il faut lui rendre : son plus fort échantillon.
     pub peak: f32,
+    /// Force ressentie : celle de ses 50 ms les plus fortes.
+    pub loud: f32,
+}
+
+/// Force d'un son : la plus forte de ses tranches de 50 ms, toutes voies
+/// comprises.
+fn loudness(data: &[Vec<f32>], rate: NonZeroU32) -> f32 {
+    let slice = (rate.get() / 20).max(1) as usize;
+    let loudest = data.iter().map(|channel| {
+        let power = |slice_of: &[f32]| slice_of.iter().map(|s| s * s).sum::<f32>();
+        let powers = channel.chunks(slice).map(power);
+        powers.fold(0.0, f32::max) / slice as f32
+    });
+    (loudest.sum::<f32>() / data.len().max(1) as f32).sqrt()
 }
 
 impl Recording {
-    fn new(data: &[Vec<f32>]) -> Option<Self> {
+    fn new(data: &[Vec<f32>], rate: NonZeroU32) -> Option<Self> {
         let peak = data
             .iter()
             .flatten()
@@ -37,6 +51,7 @@ impl Recording {
         Some(Self {
             channels: data.iter().map(pack).collect(),
             peak,
+            loud: loudness(data, rate),
         })
     }
 }
@@ -72,7 +87,7 @@ fn decode(bytes: &Arc<[u8]>, rate: NonZeroU32, cache: &SymphoniumCache) -> Optio
     let probed = symphonium::probe_from_source(source, None, None).ok()?;
     let config = DecodeConfig::default();
     let audio = symphonium::decode_f32(probed, &config, Some(rate), Some(cache), None).ok()?;
-    Recording::new(&audio.data)
+    Recording::new(&audio.data, rate)
 }
 
 /// Décodage en cours.
@@ -97,9 +112,23 @@ pub fn start(sounds: Arc<HeroSounds>, rate: NonZeroU32) -> Decoding {
 mod tests {
     use super::*;
 
+    const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
+
+    #[test]
+    fn a_click_is_less_loud_than_a_note() {
+        let mut click = vec![0.0; 9600];
+        click[5] = 1.0;
+        let note: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.1).sin()).collect();
+        let [click, note] = [click, note].map(|data| loudness(&[data], RATE));
+        assert!(
+            (note - 0.707).abs() < 0.01 && click < 0.03,
+            "{click} {note}"
+        );
+    }
+
     #[test]
     fn a_recording_keeps_its_shape_and_its_level() {
-        let recording = Recording::new(&[vec![0.0, 0.5, -0.25], vec![0.1; 3]]).unwrap();
+        let recording = Recording::new(&[vec![0.0, 0.5, -0.25], vec![0.1; 3]], RATE).unwrap();
         assert_eq!(recording.peak, 0.5);
         let (mut left, mut right) = ([9.0; 4], [9.0; 4]);
         let filled = recording.fill_buffers(&mut [&mut left, &mut right], 1..4, 1);
@@ -108,6 +137,6 @@ mod tests {
         assert!((left[1] * recording.peak - 0.5).abs() < 1e-4);
         assert!((left[2] * recording.peak + 0.25).abs() < 1e-4);
         assert_eq!(left[3], 9.0);
-        assert!(Recording::new(&[vec![0.0; 4]]).is_none());
+        assert!(Recording::new(&[vec![0.0; 4]], RATE).is_none());
     }
 }

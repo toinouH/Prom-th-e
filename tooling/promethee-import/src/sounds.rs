@@ -65,6 +65,14 @@ pub struct Found {
 /// Ce que le graphe d'une capacité fait entendre : rôle, puis effets (`.00D`).
 type Cues = Vec<(&'static str, String)>;
 
+/// Le jeu compte les bonds enchaînés, et change d'effet à chacun : l'ordre de
+/// ceux de `dash` est le leur, et la pause remet le compte à zéro.
+#[derive(Debug, Default, PartialEq)]
+struct Told {
+    cues: Cues,
+    pause: Option<f32>,
+}
+
 /// Une prise d'un nœud qui mène à un autre : d'où, par quelle prise, et où.
 struct Link {
     from: u64,
@@ -90,7 +98,10 @@ impl<'a> Graph<'a> {
             .collect();
         let mut links = Vec::new();
         for (from, node) in &nodes {
-            for (plug, value) in node.as_object().into_iter().flatten() {
+            // Ce qui est vrai passe avant ce qui est faux.
+            let mut fields: Vec<_> = node.as_object().into_iter().flatten().collect();
+            fields.sort_by_key(|(plug, _)| *plug == "m_falsePlug");
+            for (plug, value) in fields {
                 let ends = follow(value, &known)["m_links"].as_array();
                 for link in ends.into_iter().flatten().map(|link| follow(link, &known)) {
                     // Un lien mène à une prise, qui appartient à un nœud.
@@ -137,15 +148,21 @@ impl<'a> Graph<'a> {
     }
 
     /// Premiers effets rencontrés en suivant les liens d'un nœud.
-    fn first(&self, start: u64) -> Vec<String> {
+    /// Et, en chemin, une attente fixe, en secondes.
+    fn first(&self, start: u64) -> (Vec<String>, Option<f32>) {
         let mut seen = HashSet::from([start]);
         let mut pending: VecDeque<_> = self
             .after(start, Some("m_outPlug"))
             .map(|to| (to, 0))
             .collect();
-        let mut found = Vec::new();
+        let (mut found, mut pause) = (Vec::new(), None);
         while let Some((id, depth)) = pending.pop_front() {
             if !seen.insert(id) || depth > STEPS {
+                continue;
+            }
+            if self.kind(id) == WAIT {
+                let time = follow(&self.known[&id]["m_timeout"], &self.known);
+                pause = time["m_value"].as_f64().map(|time| time as f32).or(pause);
                 continue;
             }
             let effects = self.effects(id);
@@ -154,19 +171,23 @@ impl<'a> Graph<'a> {
             }
             found.extend(effects);
         }
-        found
+        (found, pause)
     }
 }
 
-fn cues(graph: &Value) -> Cues {
+fn cues(graph: &Value) -> Told {
     let graph = Graph::new(graph);
-    let mut found = Cues::new();
+    let (mut found, mut pause) = (Cues::new(), None);
     let mut add = |role, effects: Vec<String>| {
         found.extend(effects.into_iter().map(|effect| (role, effect)));
     };
     for (id, _) in &graph.nodes {
         match graph.kind(*id) {
-            DASH => add("dash", graph.first(*id)),
+            DASH => {
+                let (effects, wait) = graph.first(*id);
+                pause = wait.or(pause);
+                add("dash", effects);
+            }
             // Une salve et son effet partent ensemble, de la même prise.
             VOLLEY => {
                 for link in graph.links.iter().filter(|link| link.to == *id) {
@@ -185,9 +206,11 @@ fn cues(graph: &Value) -> Cues {
             _ => {}
         }
     }
-    found.sort();
-    found.dedup();
-    found
+    // Sans déranger l'ordre dans un même rôle.
+    let mut seen = HashSet::new();
+    found.retain(|cue| seen.insert(cue.clone()));
+    found.sort_by_key(|(role, _)| *role);
+    Told { cues: found, pause }
 }
 
 /// Un projectile qui se colle : ce qu'il fait entendre en attendant, puis quand
@@ -363,7 +386,11 @@ impl Dump<'_> {
         } else {
             others
         };
-        Heard { own, others }
+        Heard {
+            own,
+            others,
+            pause: None,
+        }
     }
 
     /// Effet d'un contact, sur la matière par défaut.
@@ -383,8 +410,8 @@ impl Dump<'_> {
     }
 }
 
-/// Réunit plusieurs versions d'un même son : une seule est jouée.
-fn either(mut versions: Vec<Heard>) -> Heard {
+/// Réunit plusieurs versions d'un même son, d'un nœud qui en choisit une.
+fn joined(mut versions: Vec<Heard>, choice: fn(Vec<Node>) -> Play) -> Heard {
     versions.retain(|heard| *heard != Heard::default());
     if versions.len() < 2 {
         return versions.pop().unwrap_or_default();
@@ -396,12 +423,26 @@ fn either(mut versions: Vec<Heard>) -> Heard {
             .collect();
         match versions.is_empty() {
             true => Vec::new(),
-            false => vec![Node::new(Play::One(versions))],
+            false => vec![Node::new(choice(versions))],
         }
     };
     Heard {
         own: side(|heard| &heard.own),
         others: side(|heard| &heard.others),
+        pause: None,
+    }
+}
+
+/// Une seule, au hasard.
+fn either(versions: Vec<Heard>) -> Heard {
+    joined(versions, Play::One)
+}
+
+/// Chacune son tour.
+fn chained(versions: Vec<Heard>, pause: f32) -> Heard {
+    Heard {
+        pause: Some(pause),
+        ..joined(versions, Play::Rank)
     }
 }
 
@@ -429,6 +470,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
     // Capacités et arme, et les projectiles qu'elles lancent.
     let mut effects: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let (mut thrown, mut contacts) = (HashSet::new(), Vec::new());
+    let mut pause = None;
     for name in names.iter().filter(|name| name.ends_with(".01B")) {
         let path = folder.join(format!("{name}.json"));
         // Une seule des fiches du jeu cite la capacité : celle du graphe.
@@ -439,7 +481,9 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
         {
             continue;
         }
-        for (role, effect) in fx::deep(&path, cues)? {
+        let told = fx::deep(&path, cues)?;
+        pause = told.pause.or(pause);
+        for (role, effect) in told.cues {
             effects.entry(role).or_default().push(effect);
         }
         thrown.extend(fx::deep(&path, launched)?);
@@ -467,7 +511,11 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
             let (cues, _) = dump.effect(&format!("{effect}.00D"));
             dump.heard(&cues)
         });
-        let heard = either(versions.collect());
+        let versions = versions.collect();
+        let heard = match pause {
+            Some(pause) if role == "dash" => chained(versions, pause),
+            _ => either(versions),
+        };
         if heard != Heard::default() {
             sounds.insert(role.to_owned(), heard);
         }
@@ -547,6 +595,7 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
                 arms.own
             },
             others: body.others,
+            pause: None,
         };
         if heard != Heard::default() {
             sounds.insert(role.to_owned(), heard);
@@ -594,7 +643,9 @@ mod tests {
         let graph = json!({ "m_nodes": [
             { "$id": 1, "$type": DASH, "m_outPlug": plug(&[2]), "m_otherPlug": plug(&[9]) },
             // Une condition, puis l'effet ; ce qui le suit n'en est pas.
-            { "$id": 2, "$type": "Condition", "m_truePlug": plug(&[3]) },
+            { "$id": 2, "$type": "Condition", "m_falsePlug": plug(&[11, 12]), "m_truePlug": plug(&[3]) },
+            { "$id": 11, "$type": WAIT, "m_timeout": { "m_value": 2.0 }, "m_onEndPlug": plug(&[9]) },
+            effect(12, "0"),
             { "$id": 3, "$type": "STUStatescriptActionEffect", "m_outPlug": plug(&[4]),
               "m_effect": { "m_effect": "A.00D" } },
             effect(4, "B"),
@@ -606,10 +657,16 @@ mod tests {
             { "$id": 10, "$type": fx::REWIND, "m_onEndPlug": plug(&[4]) },
         ] });
         let found = |role: &'static str, effect: &str| (role, effect.to_owned());
-        assert_eq!(
-            cues(&graph),
-            [found("dash", "A"), found("return", "B"), found("shot", "C")]
-        );
+        let expected = Told {
+            cues: vec![
+                found("dash", "A"),
+                found("dash", "0"),
+                found("return", "B"),
+                found("shot", "C"),
+            ],
+            pause: Some(2.0),
+        };
+        assert_eq!(cues(&graph), expected);
         let bomb = json!({ "m_nodes": [
             { "$id": 1, "$type": WAIT, "m_onBeginPlug": plug(&[2]), "m_onEndPlug": plug(&[4]) },
             effect(2, "A"),
