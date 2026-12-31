@@ -334,7 +334,8 @@ static float3 lightGloss;
 
 float4 lightTexel(int index)
 {
-    return lightData.Load(int3(index % LIGHT_DATA_WIDTH, index / LIGHT_DATA_WIDTH, 0));
+    uint place = uint(index);
+    return lightData.Load(int3(int(place % LIGHT_DATA_WIDTH), int(place / LIGHT_DATA_WIDTH), 0));
 }
 
 // Reflet d'une lumière venue de `toward`, à multiplier par la réflectance et

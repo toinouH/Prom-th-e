@@ -684,6 +684,8 @@ pub struct ShaderModule {
     source: ShaderModuleSource,
     label: Option<String>,
     id: ShaderId,
+    /// Whether out-of-bounds image loads have to be checked.
+    bounds_checks: bool,
 }
 
 impl crate::DynShaderModule for ShaderModule {}
