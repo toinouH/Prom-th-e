@@ -827,6 +827,8 @@ struct ModelKey {
     samples: u32,
     /// Pipeline des couches superposées.
     overlay: bool,
+    /// Profondeur seule, avant les couleurs.
+    depth: bool,
     reflections: Reflections,
 }
 
@@ -835,6 +837,7 @@ struct ModelKey {
 struct ModelView {
     pipeline: CachedRenderPipelineId,
     overlay: CachedRenderPipelineId,
+    before: CachedRenderPipelineId,
     key: ModelKey,
     depth: TextureView,
     /// Taille et échantillons de la cible de Bevy, et réglages appliqués.
@@ -1081,6 +1084,11 @@ fn forget_model_views(mut commands: Commands, views: Query<Entity, With<ModelVie
     }
 }
 
+fn prepass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PROMETHEE_PREPASS").is_some())
+}
+
 impl SpecializedRenderPipeline for ModelPipeline {
     type Key = ModelKey;
 
@@ -1099,12 +1107,13 @@ impl SpecializedRenderPipeline for ModelPipeline {
         RenderPipelineDescriptor {
             label: Some("model".into()),
             // Groupe 2 (occlusion) : même forme que le groupe 1 (couleur).
-            layout: vec![
+            layout: [
                 self.layout.clone(),
                 self.textures_layout.clone(),
                 self.textures_layout.clone(),
                 self.detail_layout.clone(),
-            ],
+            ][..if key.depth { 1 } else { 4 }]
+                .to_vec(),
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some(vertex.name.into()),
@@ -1142,7 +1151,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 ],
                 ..default()
             },
-            fragment: Some(FragmentState {
+            fragment: (!key.depth).then(|| FragmentState {
                 shader: self.shader.clone(),
                 entry_point: Some(fragment.name.into()),
                 targets: vec![Some(ColorTargetState {
@@ -1166,7 +1175,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 depth_write_enabled: Some(!key.overlay),
                 // Profondeur inversée : plus grand = plus proche. Une couche
                 // superposée passe à égalité et est un peu avancée.
-                depth_compare: Some(if key.overlay {
+                depth_compare: Some(if key.overlay || (prepass() && !key.depth) {
                     CompareFunction::GreaterEqual
                 } else {
                     CompareFunction::Greater
@@ -2349,6 +2358,7 @@ fn prepare_model(
         if let Some(view) = current.filter(|v| v.key.format == format && v.full == full) {
             waiting |= !ready(view.pipeline)
                 || !ready(view.overlay)
+                || !ready(view.before)
                 || view.reduced.as_ref().is_some_and(|r| !ready(r.pipeline));
             continue;
         }
@@ -2358,6 +2368,7 @@ fn prepare_model(
             format,
             samples,
             overlay: false,
+            depth: false,
             reflections,
         };
         let id = pipelines.specialize(&pipeline_cache, &pipeline, key);
@@ -2369,6 +2380,8 @@ fn prepare_model(
                 ..key
             },
         );
+        let before =
+            pipelines.specialize(&pipeline_cache, &pipeline, ModelKey { depth: true, ..key });
         // Autre réglage pour la même cible : l'ancien rendu reste à l'écran
         // tant que les shaders du nouveau se compilent, au lieu d'une image
         // sans décor.
@@ -2381,7 +2394,7 @@ fn prepare_model(
                     resolution::upscale_pipeline(&pipeline_cache, shader, format, full.1)
                 })
         });
-        let all_ready = ready(id) && ready(overlay) && upscale.is_none_or(ready);
+        let all_ready = ready(id) && ready(overlay) && ready(before) && upscale.is_none_or(ready);
         waiting |= !all_ready;
         if !all_ready
             && current.is_some_and(|view| {
@@ -2408,6 +2421,7 @@ fn prepare_model(
         commands.entity(entity).insert(ModelView {
             pipeline: id,
             overlay,
+            before,
             key,
             depth,
             full,
@@ -2581,6 +2595,46 @@ fn draw_model(
     // Une seule vue dessine un modèle pour l'instant : un tampon partagé suffit.
     queue.write_buffer(&pipeline.uniform, 0, &params.to_bytes());
 
+    if prepass() {
+        let Some(before) = pipeline_cache.get_render_pipeline(model_view.before) else {
+            return;
+        };
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("model_depth"),
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &model_view.depth,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(0.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..default()
+            });
+        pass.set_pipeline(before);
+        pass.set_bind_group(model::frame::GROUP, bind_group, &[]);
+        let mut bound = None;
+        for batch in pipeline.batches.iter().filter(|batch| !batch.overlay) {
+            let Some(mesh) = pipeline.meshes.get(&batch.mesh) else {
+                continue;
+            };
+            let Some(indices) = mesh.parts.get(batch.part).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            if bound != Some(batch.mesh) {
+                pass.set_vertex_buffer(0, (*mesh.vertices).slice(..));
+                pass.set_index_buffer((*mesh.indices).slice(..), IndexFormat::Uint32);
+                bound = Some(batch.mesh);
+            }
+            let start = u64::from(batch.instances.start) * INSTANCE_SIZE;
+            let end = u64::from(batch.instances.end) * INSTANCE_SIZE;
+            pass.set_vertex_buffer(1, (**instances).slice(start..end));
+            pass.draw_indexed(indices.clone(), 0, 0..batch.instances.len() as u32);
+        }
+    }
+
     let color_attachments = [Some(match reduced {
         Some(reduced) => reduced.attachment(background.map_or(Color::BLACK, |c| c.0)),
         None => target.get_color_attachment(),
@@ -2593,7 +2647,11 @@ fn draw_model(
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: &model_view.depth,
                 depth_ops: Some(Operations {
-                    load: LoadOp::Clear(0.0),
+                    load: if prepass() {
+                        LoadOp::Load
+                    } else {
+                        LoadOp::Clear(0.0)
+                    },
                     store: StoreOp::Discard,
                 }),
                 stencil_ops: None,

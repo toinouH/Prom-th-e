@@ -37,6 +37,7 @@ options :
                    enregistre une image PNG par vue du plan (fichier TOML,
                    voir README), puis quitte
   --fps            écrit les images par seconde dans le journal
+  --size <LxH>     taille de la fenêtre en pixels, par exemple 1920x1080
   --turn <deg/s>   tourne la caméra toute seule, pour mesurer la fluidité
   --play           le héros court, saute et tire tout seul, pour la même raison
   -h, --help       affiche cette aide
@@ -71,6 +72,8 @@ pub struct Options {
     pub captures: Option<String>,
     pub fps: bool,
     pub turn: Option<f32>,
+    /// Taille de la fenêtre, en pixels.
+    pub size: Option<(u32, u32)>,
     /// Le héros joue tout seul.
     pub play: bool,
     pub orbit: bool,
@@ -125,6 +128,15 @@ where
                 let speed = value.parse().ok().filter(|v: &f32| v.is_finite());
                 let speed = speed.ok_or_else(|| CliError::Number("--turn", value.clone()))?;
                 options.turn = Some(speed);
+            }
+            "--size" => {
+                let value = iter.next().ok_or(CliError::MissingValue("--size"))?;
+                let size = value.split_once('x').and_then(|(width, height)| {
+                    let side = |text: &str| text.parse().ok().filter(|side| *side > 0);
+                    Some((side(width)?, side(height)?))
+                });
+                let size = size.ok_or_else(|| CliError::Number("--size", value.clone()))?;
+                options.size = Some(size);
             }
             "--play" => options.play = true,
             "--orbit" => options.orbit = true,

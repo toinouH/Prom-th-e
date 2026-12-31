@@ -78,9 +78,9 @@ fn main() {
         None => None,
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let fixed_size = captures.as_ref().map(captures::Plan::size);
+    let fixed_size = captures.as_ref().map(captures::Plan::size).or(options.size);
     #[cfg(target_arch = "wasm32")]
-    let fixed_size = None;
+    let fixed_size = options.size;
     let (mut config, mut notes) = if cfg!(target_arch = "wasm32") {
         (Config::default(), Vec::new())
     } else {
