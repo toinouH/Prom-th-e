@@ -22,8 +22,10 @@ use std::collections::HashMap;
 use bevy::core_pipeline::Core2d;
 use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
+#[cfg(windows)]
+use bevy::render::RenderSystems;
 use bevy::render::renderer::{RenderAdapter, RenderGraph};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderStartup};
 use bevy::shader::Shader;
 use client_shaders::{MODEL, SHADOW, TRIANGLE, UPSCALE};
 
@@ -111,24 +113,30 @@ mod gl_context {
         }
     }
 
-    pub fn release(mut started: Local<Option<std::time::Instant>>, mut frames: Local<u32>) {
+    /// Fin d'une image ; avec `--fps`, écrit chaque seconde ce que coûtent les
+    /// changements de contexte.
+    pub fn release(
+        log: Res<crate::model::RenderStatsLog>,
+        adapter: Res<RenderAdapter>,
+        mut started: Local<Option<std::time::Instant>>,
+        mut frames: Local<u32>,
+    ) {
         gles::keep_current(false);
+        if !log.0 || adapter.get_info().backend != wgpu::Backend::Gl {
+            return;
+        }
         *frames += 1;
-        let start = started.get_or_insert_with(|| {
-            let old = std::env::var_os("PROMETHEE_CONTEXTE").is_some();
-            gles::allow_keep_current(!old);
-            std::time::Instant::now()
-        });
+        let start = started.get_or_insert_with(std::time::Instant::now);
         if start.elapsed().as_secs() >= 1 {
             let (locks, switches, time) = gles::context_stats();
-            let n = f64::from(*frames);
+            let count = f64::from(*frames);
             info!(
-                "contexte GL, par image : {:.1} prises, {:.1} bascules, {:.3} ms",
-                locks as f64 / n,
-                switches as f64 / n,
-                time.as_secs_f64() * 1000.0 / n
+                "contexte OpenGL, par image : {:.1} prises, {:.1} changements, {:.3} ms",
+                locks as f64 / count,
+                switches as f64 / count,
+                time.as_secs_f64() * 1000.0 / count
             );
-            *started = Some(std::time::Instant::now());
+            *started = None;
             *frames = 0;
         }
     }

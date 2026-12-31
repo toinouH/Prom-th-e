@@ -111,7 +111,7 @@ pub use self::web::{Instance, Surface};
 #[cfg(windows)]
 use self::wgl::AdapterContext;
 #[cfg(windows)]
-pub use self::wgl::{allow_keep_current, context_stats, keep_current, Instance, Surface};
+pub use self::wgl::{context_stats, keep_current, Instance, Surface};
 
 use alloc::{boxed::Box, string::String, string::ToString as _, sync::Arc, vec::Vec};
 use core::{

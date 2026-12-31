@@ -123,9 +123,13 @@ impl AdapterContext {
 /// so its next lock is free. Another thread that wants the context says so
 /// ([`WAITERS`]) and gets it at the next unlock, or when the thread stops
 /// keeping it.
+///
+/// The keeping thread must never wait for a thread that wants the context:
+/// here, only pipeline compilation runs elsewhere, and it holds no wgpu lock
+/// while it waits.
 mod sticky {
     use core::cell::Cell;
-    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use parking_lot::{Condvar, Mutex};
@@ -144,7 +148,6 @@ mod sticky {
     static FREED: Condvar = Condvar::new();
     static WAITERS: AtomicU32 = AtomicU32::new(0);
 
-    pub static ENABLED: AtomicBool = AtomicBool::new(true);
     static SWITCHES: AtomicU64 = AtomicU64::new(0);
     static NANOS: AtomicU64 = AtomicU64::new(0);
     static LOCKS: AtomicU64 = AtomicU64::new(0);
@@ -167,7 +170,7 @@ mod sticky {
     }
 
     pub fn keep_current(keep: bool) {
-        KEEP.set(keep && ENABLED.load(Ordering::Relaxed));
+        KEEP.set(keep);
         if !keep && KEPT.get().0 != 0 {
             release();
         }
@@ -232,11 +235,6 @@ mod sticky {
 }
 
 pub use sticky::{keep_current, stats as context_stats};
-
-/// Prométhée: turns [`keep_current`] on or off, to compare.
-pub fn allow_keep_current(allow: bool) {
-    sticky::ENABLED.store(allow, core::sync::atomic::Ordering::Relaxed);
-}
 
 /// A guard containing a lock to an [`AdapterContext`], while the GL context is kept current.
 pub struct AdapterContextLock<'a> {
