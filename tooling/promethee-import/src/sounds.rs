@@ -189,14 +189,20 @@ impl<'a> Graph<'a> {
         Vec::new()
     }
 
+    /// Effets joués à l'intérieur d'un effet qui dure.
+    fn nested(&self) -> Vec<String> {
+        let nodes = self.nodes.iter().map(|(id, _)| *id);
+        nodes
+            .filter(|id| self.kind(*id) == PLAYING)
+            .flat_map(|id| self.first(id, "m_subgraphPlug").0)
+            .collect()
+    }
+
     /// Premiers effets rencontrés en suivant les liens d'un nœud.
     /// Et, en chemin, une attente fixe, en secondes.
-    fn first(&self, start: u64) -> (Vec<String>, Option<f32>) {
+    fn first(&self, start: u64, plug: &str) -> (Vec<String>, Option<f32>) {
         let mut seen = HashSet::from([start]);
-        let mut pending: VecDeque<_> = self
-            .after(start, Some("m_outPlug"))
-            .map(|to| (to, 0))
-            .collect();
+        let mut pending: VecDeque<_> = self.after(start, Some(plug)).map(|to| (to, 0)).collect();
         let (mut found, mut pause) = (Vec::new(), None);
         while let Some((id, depth)) = pending.pop_front() {
             if !seen.insert(id) || depth > STEPS {
@@ -226,7 +232,7 @@ fn cues(graph: &Value) -> Told {
     for (id, _) in &graph.nodes {
         match graph.kind(*id) {
             DASH => {
-                let (effects, wait) = graph.first(*id);
+                let (effects, wait) = graph.first(*id, "m_outPlug");
                 pause = wait.or(pause);
                 add("dash", effects);
             }
@@ -508,10 +514,16 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
     let (mut thrown, mut contacts) = (BTreeSet::new(), Vec::new());
     let (mut rockets, mut bullets) = (Vec::new(), Vec::new());
     let mut pause = None;
+    let visors = crate::abilities::visors();
     for name in names.iter().filter(|name| name.ends_with(".01B")) {
         let path = folder.join(format!("{name}.json"));
         // Une seule des fiches du jeu cite la capacité : celle du graphe.
         let text = std::fs::read_to_string(&path).map_err(|e| failed(e.to_string()))?;
+        // Le geste d'une visière est muet ; l'effet qui la montre ne l'est pas.
+        if visors.iter().any(|sheet| text.contains(sheet)) {
+            let found = fx::deep(&path, |graph| Graph::new(graph).nested())?;
+            effects.entry("throw").or_default().extend(found);
+        }
         if ![DASH, VOLLEY, fx::REWIND]
             .iter()
             .any(|kind| text.contains(kind))
@@ -757,6 +769,15 @@ mod tests {
             pause: Some(2.0),
         };
         assert_eq!(cues(&graph), expected);
+        let mut lasting = effect(1, "A");
+        lasting["$type"] = json!(PLAYING);
+        lasting["m_subgraphPlug"] = plug(&[2]);
+        let visor = json!({ "m_nodes": [
+            lasting,
+            { "$id": 2, "$type": "Switch", "m_outPlug": plug(&[3]) },
+            { "$id": 3, "$type": PLAYING, "m_effect": { "m_effect": "B.00D" } },
+        ] });
+        assert_eq!(Graph::new(&visor).nested(), ["B"]);
         let bomb = json!({ "m_nodes": [
             { "$id": 1, "$type": WAIT, "m_onBeginPlug": plug(&[2]), "m_onEndPlug": plug(&[4]) },
             effect(2, "A"),

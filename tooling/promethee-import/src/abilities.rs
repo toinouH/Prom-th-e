@@ -363,6 +363,14 @@ fn effect(kind: Kind, shown: &[Shown]) -> Result<EffectEntry, String> {
     })
 }
 
+/// Fiches des visées automatiques.
+pub fn visors() -> Vec<String> {
+    let signs = Table::builtin().ultimates.into_iter();
+    let visors = signs.filter(|sign| matches!(sign.effect, UltimateKind::Visor));
+    let sheets = visors.filter_map(|sign| sign.id);
+    sheets.map(|id| format!("{id}.09E")).collect()
+}
+
 /// Lit l'export `folder` et traduit ce qui est reconnu.
 pub fn read(folder: &Path) -> Result<Logic, String> {
     let table = Table::builtin();
