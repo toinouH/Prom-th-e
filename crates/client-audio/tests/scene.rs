@@ -63,6 +63,7 @@ impl Rig {
             .insert_resource(Audio {
                 volume: 1.0,
                 profile,
+                ..default()
             })
             .insert_resource(Ears {
                 position: Vec3::Y * 1.5,
@@ -121,7 +122,11 @@ impl Rig {
 
     /// Joue un son et écoute une seconde.
     fn listen(&mut self, sound: Sound, at: Option<Vec3>) -> &[f32] {
-        self.app.world_mut().write_message(Play { sound, at });
+        self.app.world_mut().write_message(Play {
+            sound,
+            at,
+            own: at.is_none(),
+        });
         self.run(62);
         &self.heard
     }
@@ -240,7 +245,11 @@ fn cost() {
                 {
                     let turn = (step + index) as f32;
                     let at = Some(Vec3::new(turn.cos() * 6.0, 1.5, turn.sin() * 6.0));
-                    rig.app.world_mut().write_message(Play { sound, at });
+                    rig.app.world_mut().write_message(Play {
+                        sound,
+                        at,
+                        own: at.is_none(),
+                    });
                 }
                 rig.run(1);
             }

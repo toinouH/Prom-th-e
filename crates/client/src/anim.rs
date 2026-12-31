@@ -774,20 +774,18 @@ pub fn blend(full: &Armature, shares: &[(&Clip, f32, f32)]) -> Vec<Local> {
     let mut pose = vec![zero; full.bones.len()];
     for (clip, part, weight) in shares {
         let weight = weight / total;
-        let (from, to, between) = clip.around(*part);
-        for ((sum, from), to) in pose.iter_mut().zip(from).zip(to) {
-            sum.place += from.place.lerp(to.place, between) * weight;
-            sum.scale += from.scale.lerp(to.scale, between) * weight;
-            // Quaternions du même côté, pour que leur somme ait un sens.
-            for (turn, weight) in [(from.turn, 1.0 - between), (to.turn, between)]
-                .map(|(turn, part)| (turn, part * weight))
-            {
-                let side = if sum.turn.dot(turn) < 0.0 {
+        for (frame, share) in clip.around(*part) {
+            let weight = weight * share;
+            for (sum, local) in pose.iter_mut().zip(frame) {
+                sum.place += local.place * weight;
+                sum.scale += local.scale * weight;
+                // Quaternions du même côté, pour que leur somme ait un sens.
+                let side = if sum.turn.dot(local.turn) < 0.0 {
                     -weight
                 } else {
                     weight
                 };
-                sum.turn += turn * side;
+                sum.turn += local.turn * side;
             }
         }
     }

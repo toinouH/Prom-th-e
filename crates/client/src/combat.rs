@@ -505,12 +505,16 @@ impl Combat {
 
     /// Un son du joueur lui-même.
     fn say(&mut self, sound: Sound) {
-        self.sounds.push(Play { sound, at: None });
+        self.sounds.push(Play {
+            sound,
+            at: None,
+            own: true,
+        });
     }
 
-    fn say_at(&mut self, sound: Sound, at: [f32; 3]) {
+    fn say_at(&mut self, sound: Sound, at: [f32; 3], own: bool) {
         let at = Some(Vec3::from(at));
-        self.sounds.push(Play { sound, at });
+        self.sounds.push(Play { sound, at, own });
     }
 
     /// Un tir jugé : confirmation pour le joueur, effets pour les autres.
@@ -519,17 +523,17 @@ impl Combat {
         match shot.kind {
             ShotKind::Bullet => {
                 if !own {
-                    self.say_at(Sound::Shot, shot.from);
+                    self.say_at(Sound::Shot, shot.from, own);
                 }
                 if shot.hit.is_none() && shot.normal != [0.0; 3] {
-                    self.say_at(Sound::Impact, shot.to);
+                    self.say_at(Sound::Impact, shot.to, own);
                 }
             }
-            ShotKind::Launch if !own => self.say_at(Sound::Launch, shot.from),
-            ShotKind::Throw if !own => self.say_at(Sound::Throw, shot.from),
-            ShotKind::Stick => self.say_at(Sound::Stick, shot.to),
-            ShotKind::Blast => self.say_at(Sound::Blast, shot.to),
-            ShotKind::Burst => self.say_at(Sound::Burst, shot.to),
+            ShotKind::Launch if !own => self.say_at(Sound::Launch, shot.from, own),
+            ShotKind::Throw if !own => self.say_at(Sound::Throw, shot.from, own),
+            ShotKind::Stick => self.say_at(Sound::Stick, shot.to, own),
+            ShotKind::Blast => self.say_at(Sound::Blast, shot.to, own),
+            ShotKind::Burst => self.say_at(Sound::Burst, shot.to, own),
             _ => {}
         }
         if shot.kind == ShotKind::Blast {

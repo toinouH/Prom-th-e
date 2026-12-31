@@ -9,7 +9,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, PrimaryWindow};
-use client_audio::{Audio, Profile};
+use client_audio::{Audio, Family, Profile};
 
 use crate::config::{Graphics, LightingSetting, QualitySetting, ReflectionSetting, ShadowSetting};
 
@@ -64,6 +64,8 @@ pub enum Row {
     SunAzimuth,
     SunElevation,
     Volume,
+    /// Volume d'une famille de sons.
+    Family(Family),
     Listening,
 }
 
@@ -116,7 +118,18 @@ impl Row {
             "Éclairage de la carte",
             &[Self::LightScale, Self::SunAzimuth, Self::SunElevation],
         ),
-        ("Son", &[Self::Volume, Self::Listening]),
+        (
+            "Son",
+            &[
+                Self::Volume,
+                Self::Family(Family::Weapons),
+                Self::Family(Family::Abilities),
+                Self::Family(Family::Moves),
+                Self::Family(Family::Impacts),
+                Self::Family(Family::Hits),
+                Self::Listening,
+            ],
+        ),
     ];
 
     pub fn label(self) -> &'static str {
@@ -137,7 +150,12 @@ impl Row {
             Self::LightScale => "Intensité des lampes",
             Self::SunAzimuth => "Direction du soleil",
             Self::SunElevation => "Hauteur du soleil",
-            Self::Volume => "Volume",
+            Self::Volume => "Volume général",
+            Self::Family(Family::Weapons) => "Armes",
+            Self::Family(Family::Abilities) => "Capacités",
+            Self::Family(Family::Moves) => "Pas et sauts",
+            Self::Family(Family::Impacts) => "Impacts",
+            Self::Family(Family::Hits) => "Touches",
             Self::Listening => "Écoute",
         }
     }
@@ -159,7 +177,11 @@ impl Row {
             | Self::SkyAmbient
             | Self::LampShadows
             | Self::Vsync => &ON_OFF,
-            Self::LightScale | Self::SunAzimuth | Self::SunElevation | Self::Volume => &[],
+            Self::LightScale
+            | Self::SunAzimuth
+            | Self::SunElevation
+            | Self::Volume
+            | Self::Family(_) => &[],
         }
     }
 
@@ -208,7 +230,11 @@ impl Row {
             Self::Listening => PROFILES
                 .iter()
                 .position(|profile| *profile == settings.audio.profile),
-            Self::LightScale | Self::SunAzimuth | Self::SunElevation | Self::Volume => None,
+            Self::LightScale
+            | Self::SunAzimuth
+            | Self::SunElevation
+            | Self::Volume
+            | Self::Family(_) => None,
         }
     }
 
@@ -263,7 +289,11 @@ impl Row {
             Self::Vsync => g.vsync = on,
             Self::Backend => g.backend = BACKENDS.0[index].to_owned(),
             Self::Listening => settings.audio.profile = PROFILES[index],
-            Self::LightScale | Self::SunAzimuth | Self::SunElevation | Self::Volume => {}
+            Self::LightScale
+            | Self::SunAzimuth
+            | Self::SunElevation
+            | Self::Volume
+            | Self::Family(_) => {}
         }
         if matches!(
             self,
@@ -294,7 +324,7 @@ impl Row {
             Self::LightScale => range(0.0, 5.0, 0.1),
             Self::SunAzimuth => range(0.0, 360.0, 5.0),
             Self::SunElevation => range(5.0, 90.0, 5.0),
-            Self::Volume => range(0.0, 1.0, 0.05),
+            Self::Volume | Self::Family(_) => range(0.0, 1.0, 0.05),
             _ => None,
         }
     }
@@ -306,6 +336,7 @@ impl Row {
             Self::SunAzimuth => g.sun_azimuth,
             Self::SunElevation => g.sun_elevation,
             Self::Volume => settings.audio.volume,
+            Self::Family(family) => settings.audio.family(family),
             _ => 0.0,
         }
     }
@@ -322,6 +353,7 @@ impl Row {
             Self::SunAzimuth => g.sun_azimuth = value,
             Self::SunElevation => g.sun_elevation = value,
             Self::Volume => settings.audio.volume = value,
+            Self::Family(family) => *settings.audio.family_mut(family) = value,
             _ => {}
         }
     }
@@ -333,7 +365,7 @@ impl Row {
             Self::LightScale => format!("× {:.1}", g.light_scale),
             Self::SunAzimuth => format!("{:.0}°", g.sun_azimuth),
             Self::SunElevation => format!("{:.0}°", g.sun_elevation),
-            Self::Volume => format!("{:.0} %", settings.audio.volume * 100.0),
+            Self::Volume | Self::Family(_) => format!("{:.0} %", self.value(settings) * 100.0),
             _ => match self.selected(settings) {
                 Some(index) => self.options()[index].to_owned(),
                 None => "autre".to_owned(),

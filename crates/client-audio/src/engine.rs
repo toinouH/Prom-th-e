@@ -365,7 +365,7 @@ fn voices(
         at: None,
         recorded: false,
     };
-    let own = order.at.is_none();
+    let own = order.own;
     let role = order.sound.role();
     let heard = role.and_then(|role| recorded.sounds.file.sounds.get(role));
     let takes = heard.map(|heard| heard.takes(own, moment, random));
@@ -424,14 +424,14 @@ fn play(
             rank: 0,
         };
         if order.sound == Sound::Shot {
-            let last = &mut queue.shots[usize::from(order.at.is_some())];
+            let last = &mut queue.shots[usize::from(!order.own)];
             moment.again = now - *last < BURST;
             *last = now;
         }
         let role = order.sound.role();
         let heard = role.and_then(|role| recorded.sounds.file.sounds.get(role));
         if let Some(pause) = heard.and_then(|heard| heard.pause) {
-            let chain = queue.chains.entry((order.sound, order.at.is_none()));
+            let chain = queue.chains.entry((order.sound, order.own));
             let (last, rank) = chain.or_insert((f32::NEG_INFINITY, 0));
             *rank = if now - *last < pause { *rank + 1 } else { 0 };
             *last = now;
@@ -440,11 +440,22 @@ fn play(
         let at = order
             .at
             .map(|at| (at, space::heard(ears.position, at, ears.world.as_deref())));
+        let family = audio.family(order.sound.family()).clamp(0.0, 1.0);
+        if family <= 0.0 {
+            continue;
+        }
         let voices = voices(order, &recorded, &samples, moment, &mut queue.random);
         let voices = voices.into_iter();
-        queue
-            .waiting
-            .extend(voices.map(|(delay, voice)| (delay, Voiced { at, ..voice })));
+        queue.waiting.extend(voices.map(|(delay, voice)| {
+            // Un curseur à moitié sonne à moitié fort, comme le volume.
+            let level = voice.level
+                * if voice.recorded {
+                    family * family
+                } else {
+                    family
+                };
+            (delay, Voiced { at, level, ..voice })
+        }));
     }
     let mut left = IN_3D.saturating_sub(in_3d.iter().count());
     for (_, voice) in queue.waiting.extract_if(.., |(left, _)| *left <= 0.0) {

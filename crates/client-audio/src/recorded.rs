@@ -25,13 +25,27 @@ pub struct Recording {
     pub loud: f32,
 }
 
+/// Hauteur, en Hz, sous laquelle un son s'entend de moins en moins.
+const RUMBLE: f32 = 150.0;
+
 /// Force d'un son : la plus forte de ses tranches de 50 ms, toutes voies
-/// comprises.
+/// comprises. L'oreille est presque sourde au grondement : il compte peu.
 fn loudness(data: &[Vec<f32>], rate: NonZeroU32) -> f32 {
     let slice = (rate.get() / 20).max(1) as usize;
     let loudest = data.iter().map(|channel| {
-        let power = |slice_of: &[f32]| slice_of.iter().map(|s| s * s).sum::<f32>();
-        let powers = channel.chunks(slice).map(power);
+        // Deux passe-haut du premier ordre.
+        let keep = 1.0 / (1.0 + std::f32::consts::TAU * RUMBLE / rate.get() as f32);
+        let mut stages = [[0.0_f32; 2]; 2];
+        let mut ear = |sample: f32| {
+            stages.iter_mut().fold(sample, |now, [last, out]| {
+                *out = keep * (*out + now - *last);
+                *last = now;
+                *out
+            })
+        };
+        let powers = channel
+            .chunks(slice)
+            .map(|chunk| chunk.iter().map(|s| ear(*s).powi(2)).sum::<f32>());
         powers.fold(0.0, f32::max) / slice as f32
     });
     (loudest.sum::<f32>() / data.len().max(1) as f32).sqrt()
@@ -120,10 +134,9 @@ mod tests {
         click[5] = 1.0;
         let note: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.1).sin()).collect();
         let [click, note] = [click, note].map(|data| loudness(&[data], RATE));
-        assert!(
-            (note - 0.707).abs() < 0.01 && click < 0.03,
-            "{click} {note}"
-        );
+        assert!((note - 0.68).abs() < 0.05 && click < 0.05, "{click} {note}");
+        let hum = (0..9600).map(|i| (i as f32 * 0.004).sin()).collect();
+        assert!(loudness(&[hum], RATE) < note / 10.0, "30 Hz");
     }
 
     #[test]

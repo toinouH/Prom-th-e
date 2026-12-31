@@ -28,8 +28,9 @@ const STEPS: usize = 6;
 /// Ce que touche un projectile : un corps, ou le décor.
 const FLESH: &str = "x8D843DC5";
 const WORLD: &str = "xEC5F3249";
-/// Contacts d'un pied, dans l'ordre du jeu ; un effet d'animation les cite par
-/// leur rang.
+/// Contacts d'un pied, à partir du numéro [`FOOT`] de la liste des contacts du
+/// jeu ; l'effet d'une animation les cite par ce numéro.
+const FOOT: usize = 9;
 const FEET: [&str; 10] = [
     "x38992696",
     "x48920FDA",
@@ -281,7 +282,8 @@ fn heard(blocks: &[Block], parent: Option<&Block>, sounds: &mut Vec<Cue>, feet: 
                     });
                 }
             }
-            ("ECFS", _) => feet.extend(Bytes::of(block).u32(0).map(|foot| foot as usize)),
+            // Un pied se pose : son point d'attache, puis le contact.
+            ("EcCS", _) => feet.extend(Bytes::of(block).u32(16).map(|foot| foot as usize)),
             _ => {}
         }
         heard(&block.blocks, Some(block), sounds, feet);
@@ -565,6 +567,8 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
     for (role, clip) in [
         ("reload", "reload"),
         ("step", "run_0"),
+        ("sneak", "crouch_0"),
+        ("jump", "leap"),
         ("land", "land"),
         ("throw", "ultimate"),
     ] {
@@ -581,7 +585,8 @@ pub fn read(folder: &Path, hero: &Hero) -> Result<Found, String> {
                 let (found, steps) = dump.effect(effect);
                 cues.extend(found);
                 if let (Some(set), Some(step)) = (&feet, steps.first()) {
-                    let kind = FEET.get(*step).copied().unwrap_or_default();
+                    let kind = step.checked_sub(FOOT).and_then(|foot| FEET.get(foot));
+                    let kind = kind.copied().unwrap_or_default();
                     cues.extend(dump.contact(set, kind));
                 }
             }
@@ -683,10 +688,12 @@ mod tests {
         component[WAITS..WAITS + 4].copy_from_slice(&0.25_f32.to_le_bytes());
         component[128 - EARS] = 0x0C;
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let mut foot = [0_u8; 32];
+        foot[16] = 0x0A;
         let blocks = json!({ "blocks": [
             { "tag": "ECMP", "data": hex(&component),
               "blocks": [{ "tag": "ECSO", "data": hex(&0x0D40_0000_0000_5D75_u64.to_le_bytes()) }] },
-            { "tag": "ECMP", "blocks": [{ "tag": "ECFS", "data": "08000000" }] },
+            { "tag": "ECMP", "blocks": [{ "tag": "EcCS", "data": hex(&foot) }] },
         ] });
         let effect = Effect::deserialize(blocks).unwrap();
         let (mut sounds, mut feet) = (Vec::new(), Vec::new());
@@ -696,7 +703,7 @@ mod tests {
             ears: 0x0C,
             delay: 0.25,
         };
-        assert_eq!((sounds, feet), (vec![expected], vec![8]));
+        assert_eq!((sounds, feet), (vec![expected], vec![0x0A]));
         assert_eq!(expected.ears & FOR_ME, 0);
         assert_ne!(expected.ears & FOR_OTHERS, 0);
     }

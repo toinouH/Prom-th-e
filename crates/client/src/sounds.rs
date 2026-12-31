@@ -15,8 +15,11 @@ use client_render::ModelCamera;
 use crate::combat::Combat;
 use crate::sim::Game;
 
-/// Distance entre deux pas, en mètres.
-const STRIDE: f32 = 2.1;
+/// Temps entre deux pas à la course, en secondes, et accroupi : celui des
+/// animations de Tracer.
+const STEP: f32 = 0.267;
+/// Vitesse d'un saut à son départ, en m/s : descendre une marche n'en est pas un.
+const LEAP: f32 = 2.0;
 /// Vitesse de chute à partir de laquelle on s'entend retomber, en m/s.
 const HARD_LANDING: f32 = 3.5;
 /// Au-delà, en une image, ce n'est plus de la marche : bond ou téléportation.
@@ -40,17 +43,17 @@ struct Walker {
 
 impl Walker {
     /// Avance jusqu'à `place` ; vrai si un pas s'entend.
-    fn advance(&mut self, place: Vec3, grounded: bool) -> bool {
+    fn advance(&mut self, place: Vec3, grounded: bool, stride: f32) -> bool {
         let moved = (place - self.place).with_y(0.0).length();
         self.place = place;
         if !grounded || moved > JUMP {
             return false;
         }
         self.path += moved;
-        if self.path < STRIDE {
+        if self.path < stride {
             return false;
         }
-        self.path %= STRIDE;
+        self.path %= stride;
         true
     }
 }
@@ -82,12 +85,28 @@ fn voice(
     }
     out.write_batch(combat.sounds.drain(..));
     let mut own_sound = |sound| {
-        out.write(Play { sound, at: None });
+        out.write(Play {
+            sound,
+            at: None,
+            own: true,
+        });
     };
     let state = &game.local.predicted;
     let (walker, was_grounded, fall, was_reloading) = &mut *own;
-    if walker.advance(state.position.into(), state.grounded) && state.crouch < 0.5 {
-        own_sound(Sound::Step);
+    let mover = &game.local.kit.mover;
+    let foot = |crouch: f32| {
+        if crouch < 0.5 {
+            (Sound::Step, mover.run_forward * STEP)
+        } else {
+            (Sound::Sneak, mover.crouch_forward * STEP)
+        }
+    };
+    let (step, stride) = foot(state.crouch);
+    if walker.advance(state.position.into(), state.grounded, stride) {
+        own_sound(step);
+    }
+    if !state.grounded && *was_grounded && state.velocity[1] > LEAP {
+        own_sound(Sound::Jump);
     }
     if state.grounded && !*was_grounded && *fall < -HARD_LANDING {
         own_sound(Sound::Land);
@@ -110,10 +129,12 @@ fn voice(
         // Le réseau ne dit pas s'ils touchent le sol : montée et descente nettes
         // sont un saut.
         let level = (place.y - walker.place.y).abs() < 0.05;
-        if walker.advance(place, level) && state.crouch < 0.5 {
+        let (sound, stride) = foot(state.crouch);
+        if walker.advance(place, level, stride) {
             out.write(Play {
-                sound: Sound::Step,
+                sound,
                 at: Some(place),
+                own: false,
             });
         }
     }
@@ -129,11 +150,11 @@ mod tests {
         let mut steps = 0;
         for index in 1..=600 {
             let place = Vec3::X * index as f32 * 0.025;
-            steps += u32::from(walker.advance(place, true));
+            steps += u32::from(walker.advance(place, true, 2.1));
         }
         assert_eq!(steps, 7, "15 m");
         // Ni en l'air, ni pendant un bond de capacité.
-        assert!(!walker.advance(Vec3::X * 15.9, false));
-        assert!(!walker.advance(Vec3::X * 25.0, true));
+        assert!(!walker.advance(Vec3::X * 15.9, false, 2.1));
+        assert!(!walker.advance(Vec3::X * 25.0, true, 2.1));
     }
 }

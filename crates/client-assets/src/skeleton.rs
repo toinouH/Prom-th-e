@@ -52,13 +52,49 @@ impl Clip {
         (self.frames.len().max(2) - 1) as f32 / SAMPLE_RATE
     }
 
-    /// Images autour de l'avancée `part` (0 à 1), et le mélange entre elles.
-    pub fn around(&self, part: f32) -> (&[Local], &[Local], f32) {
+    /// Images autour de l'avancée `part` (0 à 1), et le poids de chacune.
+    ///
+    /// Une courbe (Catmull-Rom) les relie : avec des droites, les membres
+    /// changeraient de vitesse d'un coup, trente fois par seconde.
+    pub fn around(&self, part: f32) -> impl Iterator<Item = (&[Local], f32)> {
         let last = self.frames.len() - 1;
         let at = part.clamp(0.0, 1.0) * last as f32;
-        let from = (at as usize).min(last);
-        let to = (from + 1).min(last);
-        (&self.frames[from], &self.frames[to], at - from as f32)
+        let from = (at as usize).min(last.saturating_sub(1));
+        let t = at - from as f32;
+        // Une boucle finit comme elle commence : son avant et son après sont à
+        // l'autre bout.
+        let round = last > 1 && self.loops();
+        let before = match from {
+            0 if round => last - 1,
+            _ => from.saturating_sub(1),
+        };
+        let after = match from + 2 {
+            next if next <= last => next,
+            _ if round => 1,
+            _ => last,
+        };
+        let (t2, t3) = (t * t, t * t * t);
+        let weights = [
+            // Les deux voisines d'abord : les autres peuvent peser moins que
+            // rien.
+            (from, 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0)),
+            ((from + 1).min(last), 0.5 * (-3.0 * t3 + 4.0 * t2 + t)),
+            (before, 0.5 * (-t3 + 2.0 * t2 - t)),
+            (after, 0.5 * (t3 - t2)),
+        ];
+        let weights = weights.into_iter().filter(|(_, weight)| *weight != 0.0);
+        weights.map(|(frame, weight)| (self.frames[frame].as_slice(), weight))
+    }
+
+    /// La dernière image est la première.
+    fn loops(&self) -> bool {
+        let (Some(first), Some(last)) = (self.frames.first(), self.frames.last()) else {
+            return false;
+        };
+        first
+            .iter()
+            .zip(last)
+            .all(|(a, b)| a.place.abs_diff_eq(b.place, 1e-3) && a.turn.dot(b.turn).abs() > 0.9999)
     }
 }
 
@@ -331,10 +367,45 @@ mod tests {
         let skeleton = person([("run_0".to_owned(), tracks)].into());
         let clip = &skeleton.clips["run_0"];
         assert_eq!(clip.frames.len(), 4);
-        let (from, to, part) = clip.around(0.5);
-        let height = from[1].place.lerp(to[1].place, part).y;
-        assert!((height - 1.5).abs() < 1e-5, "{height}");
-        assert_eq!(from[0].place, Vec3::Y * 0.3, "sans piste : au repos");
+        let place = |bone: usize, part: f32| {
+            let around = clip.around(part);
+            around
+                .map(|(frame, weight)| frame[bone].place * weight)
+                .sum::<Vec3>()
+        };
+        assert!((place(1, 0.5).y - 1.5).abs() < 1e-5);
+        let rest = place(0, 0.5);
+        assert!(
+            rest.abs_diff_eq(Vec3::Y * 0.3, 1e-6),
+            "sans piste : au repos"
+        );
+    }
+
+    #[test]
+    fn a_loop_turns_without_a_jolt() {
+        let circle = |i: usize| {
+            let (y, x) = (i as f32 / 8.0 * std::f32::consts::TAU).sin_cos();
+            vec![Local {
+                place: Vec3::new(x, y, 0.0),
+                turn: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            }]
+        };
+        let clip = Clip {
+            frames: (0..=8).map(|i| circle(i % 8)).collect(),
+        };
+        let at = |step: usize| {
+            let part = (step % 800) as f32 / 800.0;
+            let around = clip.around(part);
+            around
+                .map(|(frame, weight)| frame[0].place * weight)
+                .sum::<Vec3>()
+        };
+        for step in 0..1600 {
+            let [a, b, c] = [step, step + 1, step + 2].map(at);
+            let jolt = ((c - b) - (b - a)).length() / (b - a).length();
+            assert!(jolt < 0.05, "{step} : {jolt}");
+        }
     }
 
     #[test]

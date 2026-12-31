@@ -37,20 +37,24 @@ pub enum Sound {
     Downed,
     Reload,
     Step,
+    /// Pas accroupi.
+    Sneak,
+    Jump,
     Land,
     Dash,
     Rewind,
     /// Fin du retour en arrière.
     Return,
     Throw,
-    /// Bombe collée, qui bipe jusqu'à l'explosion.
+    /// Bombe collée, qui bipe jusqu'à l'explosion ([`Self::Burst`]).
     Stick,
+    /// Explosion d'une roquette.
     Blast,
     Burst,
 }
 
 impl Sound {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Shot,
         Self::Launch,
         Self::Impact,
@@ -59,6 +63,8 @@ impl Sound {
         Self::Downed,
         Self::Reload,
         Self::Step,
+        Self::Sneak,
+        Self::Jump,
         Self::Land,
         Self::Dash,
         Self::Rewind,
@@ -78,20 +84,34 @@ impl Sound {
             Self::Hit | Self::Headshot => "hit",
             Self::Reload => "reload",
             Self::Step => "step",
+            Self::Sneak => "sneak",
+            Self::Jump => "jump",
             Self::Land => "land",
             Self::Dash => "dash",
             Self::Rewind => "rewind",
             Self::Return => "return",
             Self::Throw => "throw",
             Self::Stick => "stick",
-            Self::Blast => "blast",
-            Self::Launch | Self::Downed | Self::Burst => return None,
+            Self::Burst => "blast",
+            Self::Launch | Self::Downed | Self::Blast => return None,
         })
     }
 
     /// Un signal pour le joueur, pas un bruit du monde : ni place, ni écho.
     fn is_signal(self) -> bool {
         matches!(self, Self::Hit | Self::Headshot | Self::Downed)
+    }
+
+    /// Le curseur qui le règle.
+    fn family(self) -> Family {
+        match self {
+            Self::Shot | Self::Launch | Self::Reload => Family::Weapons,
+            Self::Impact | Self::Blast => Family::Impacts,
+            Self::Hit | Self::Headshot | Self::Downed => Family::Hits,
+            Self::Step | Self::Sneak | Self::Jump | Self::Land => Family::Moves,
+            Self::Dash | Self::Rewind | Self::Return => Family::Abilities,
+            Self::Throw | Self::Stick | Self::Burst => Family::Abilities,
+        }
     }
 
     /// Volume à un mètre, de 0 à 1, et combien il compte quand trop de sons se
@@ -104,8 +124,10 @@ impl Sound {
             Self::Hit | Self::Headshot => (0.4, 9),
             Self::Downed => (0.5, 10),
             Self::Reload => (0.3, 3),
-            Self::Step => (0.25, 2),
-            Self::Land => (0.4, 3),
+            Self::Step => (0.12, 2),
+            Self::Sneak => (0.04, 1),
+            Self::Jump => (0.12, 2),
+            Self::Land => (0.2, 3),
             Self::Rewind | Self::Return => (0.5, 7),
             // Ce qui peut tuer passe devant.
             Self::Stick | Self::Blast | Self::Burst => (1.0, 10),
@@ -117,8 +139,11 @@ impl Sound {
 #[derive(Message, Clone, Copy, Debug)]
 pub struct Play {
     pub sound: Sound,
-    /// `None` : fait par le joueur lui-même, il l'entend au centre.
+    /// `None` : le joueur l'entend au centre.
     pub at: Option<Vec3>,
+    /// Fait par le joueur lui-même : le jeu a souvent un son pour lui, et un
+    /// autre pour ceux qui l'entendent venir.
+    pub own: bool,
 }
 
 /// Sons du héros joué, lus dans son paquet.
@@ -154,19 +179,66 @@ pub enum Profile {
     Speakers,
 }
 
+/// Sons que l'on règle ensemble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Family {
+    /// Tirs et rechargements.
+    Weapons,
+    Abilities,
+    /// Pas, sauts et réceptions.
+    Moves,
+    /// Ce que touchent les tirs, dans le décor.
+    Impacts,
+    /// Confirmation d'une touche.
+    Hits,
+}
+
 /// Réglages du son.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Audio {
     /// De 0 à 1.
     pub volume: f32,
+    /// Chaque famille ([`Family`]), de 0 à 1.
+    pub weapons: f32,
+    pub abilities: f32,
+    pub moves: f32,
+    pub impacts: f32,
+    pub hits: f32,
     pub profile: Profile,
+}
+
+impl Audio {
+    pub fn family(&self, family: Family) -> f32 {
+        match family {
+            Family::Weapons => self.weapons,
+            Family::Abilities => self.abilities,
+            Family::Moves => self.moves,
+            Family::Impacts => self.impacts,
+            Family::Hits => self.hits,
+        }
+    }
+
+    pub fn family_mut(&mut self, family: Family) -> &mut f32 {
+        match family {
+            Family::Weapons => &mut self.weapons,
+            Family::Abilities => &mut self.abilities,
+            Family::Moves => &mut self.moves,
+            Family::Impacts => &mut self.impacts,
+            Family::Hits => &mut self.hits,
+        }
+    }
 }
 
 impl Default for Audio {
     fn default() -> Self {
         Self {
             volume: 0.6,
+            weapons: 1.0,
+            abilities: 1.0,
+            moves: 1.0,
+            impacts: 1.0,
+            hits: 1.0,
             profile: Profile::default(),
         }
     }

@@ -79,6 +79,13 @@ sun_elevation = 50.0
 [audio]
 # Volume, de 0 à 1.
 volume = 0.6
+# Par famille de sons, de 0 à 1 : tirs et rechargements, capacités, pas et
+# sauts, impacts dans le décor, touches confirmées.
+weapons = 1.0
+abilities = 1.0
+moves = 1.0
+impacts = 1.0
+hits = 1.0
 # Écoute : "studio" (sans retouche), "headphones" (son 3D au casque, plus lourd
 # pour le processeur) ou "speakers" (gauche et droite bien séparées).
 profile = "studio"
