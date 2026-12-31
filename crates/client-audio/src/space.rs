@@ -15,6 +15,9 @@ const RAYS: usize = 32;
 /// Rayons lancés à chaque pas : une mesure s'étale sur huit.
 const PER_STEP: usize = 4;
 
+/// Pas immobiles après lesquels la mesure ne bouge plus, même adoucie.
+pub(crate) const TURNS: usize = 5 * RAYS / PER_STEP;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Open,

@@ -70,6 +70,9 @@ struct Around {
     shown: Space,
     kind: Kind,
     timer: Timer,
+    /// Dernière place mesurée, et mesures faites depuis.
+    place: Vec3,
+    settled: usize,
 }
 
 impl Default for Around {
@@ -79,9 +82,21 @@ impl Default for Around {
             shown: Space::default(),
             kind: Kind::Open,
             timer: Timer::new(Duration::from_millis(30), TimerMode::Repeating),
+            place: Vec3::ZERO,
+            settled: 0,
         }
     }
 }
+
+/// Sons du casque 3D joués ensemble ; les suivants passent par le placement
+/// simple.
+const IN_3D: usize = 8;
+/// Volume sous lequel un son ne s'entend plus : −54 dB.
+const FAINTEST: f32 = 0.002;
+/// Importance à partir de laquelle un son a droit au casque 3D même loin.
+const THREAT: i32 = 5;
+/// En deçà, tout y a droit, en mètres.
+const CLOSE: f32 = 12.0;
 
 fn build(mut commands: Commands) {
     commands.spawn(SpatialListener3D);
@@ -101,10 +116,11 @@ fn build(mut commands: Commands) {
         PoolSize(8..=24),
         sample_effects![SpatialBasicNode::default(), send()],
     ));
-    // Plus cher : moins de sons à la fois.
+    // Un filtre par oreille et par son, dix fois plus cher : réservé à ce qui
+    // compte ([`IN_3D`]).
     commands.spawn((
         SamplerPool(PlacedInHeadphones),
-        PoolSize(4..=16),
+        PoolSize(IN_3D..=IN_3D),
         sample_effects![HrtfNode::default(), send()],
     ));
     commands.spawn((SamplerPool(Own), PoolSize(4..=12), sample_effects![send()]));
@@ -140,6 +156,15 @@ fn measure(
     if !around.timer.tick(time.delta()).just_finished() {
         return;
     }
+    // Immobile, et tout mesuré : rien de neuf à apprendre.
+    if around.settled > space::TURNS && ears.position.distance(around.place) < 0.1 {
+        return;
+    }
+    if ears.position.distance(around.place) >= 0.1 {
+        around.place = ears.position;
+        around.settled = 0;
+    }
+    around.settled += 1;
     let space = around.probe.step(ears.position, ears.world.as_deref());
     let shown = &mut around.shown;
     shown.open += (space.open - shown.open) * 0.15;
@@ -169,7 +194,9 @@ fn play(
     samples: Res<Samples>,
     audio: Res<Audio>,
     ears: Res<Ears>,
+    in_3d: Query<(), With<PlacedInHeadphones>>,
 ) {
+    let mut left = IN_3D.saturating_sub(in_3d.iter().count());
     if audio.volume <= 0.0 {
         orders.clear();
         return;
@@ -195,9 +222,15 @@ fn play(
         };
         let heard = space::heard(ears.position, at, ears.world.as_deref());
         let level = level * (0.35 + 0.65 * heard);
+        // Moitié moins fort à dix mètres, puis chaque fois qu'elle double.
+        if level * 5.0 / ears.position.distance(at).max(5.0) < FAINTEST {
+            continue;
+        }
         let muffle_cutoff_hz = space::cutoff(heard);
         let place = Transform::from_translation(at);
-        if audio.profile == Profile::Headphones {
+        let matters = priority >= THREAT || ears.position.distance(at) < CLOSE;
+        if audio.profile == Profile::Headphones && matters && left > 0 {
+            left -= 1;
             let effect = HrtfNode {
                 muffle_cutoff_hz,
                 ..default()

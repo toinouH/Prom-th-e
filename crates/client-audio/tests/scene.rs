@@ -222,26 +222,31 @@ fn a_room_rings_and_a_field_does_not() {
 #[test]
 #[ignore = "mesure"]
 fn cost() {
+    let cases = [
+        ("silence", 0, Sound::Burst),
+        ("8 explosions", 8, Sound::Burst),
+        ("24 explosions", 24, Sound::Burst),
+        ("tirs et pas", 2, Sound::Shot),
+    ];
     for profile in [Profile::Studio, Profile::Headphones] {
-        let mut rig = Rig::new(profile, None);
-        for quiet in [true, false] {
-            rig.spent = Duration::ZERO;
-            rig.heard.clear();
-            for step in 0..300 {
-                if !quiet {
-                    // De quoi garder tous les lecteurs occupés.
-                    let turn = step as f32;
-                    let at = Vec3::new(turn.cos() * 6.0, 1.5, turn.sin() * 6.0);
-                    let sound = Sound::Burst;
-                    rig.app.world_mut().write_message(Play {
-                        sound,
-                        at: Some(at),
-                    });
+        for (name, together, sound) in cases {
+            let mut rig = Rig::new(profile, None);
+            let started = Instant::now();
+            for step in 0..600usize {
+                // Une explosion dure 0,9 s, soit 56 pas.
+                let period = if sound == Sound::Burst { 56 } else { 10 };
+                for index in (0..together).filter(|i| (step + i * period / together) % period == 0)
+                {
+                    let turn = (step + index) as f32;
+                    let at = Some(Vec3::new(turn.cos() * 6.0, 1.5, turn.sin() * 6.0));
+                    rig.app.world_mut().write_message(Play { sound, at });
                 }
                 rig.run(1);
             }
-            let load = rig.spent.as_secs_f64() / (300.0 * STEP.as_secs_f64()) * 100.0;
-            println!("{profile:?}, silence {quiet} : {load:.2} % d'un cœur");
+            let whole = 600.0 * STEP.as_secs_f64() / 100.0;
+            let engine = rig.spent.as_secs_f64() / whole;
+            let game = (started.elapsed() - rig.spent).as_secs_f64() / whole;
+            println!("{profile:?}, {name} : son {engine:.2} %, jeu {game:.2} % d'un cœur");
         }
     }
 }
