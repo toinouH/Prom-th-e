@@ -73,6 +73,9 @@ const _: () = assert!(
 
 /// Format du tampon de profondeur de la passe.
 const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+/// Images dessinées avec une nouvelle profondeur avant de refaire la carte d'ombre
+/// (voir [`ModelPipeline::shadow_late`]).
+const SHADOW_DELAY: u8 = 3;
 /// Zones d'ombre du soleil, une couche de la carte d'ombre chacune.
 const ZONES: usize = lighting::SHADOW_EXTENTS.len();
 const _: () = assert!(ZONES == 4);
@@ -387,6 +390,12 @@ struct ModelPipeline {
     lamps_source: Option<Arc<LampMaps>>,
     /// Carte d'ombre du soleil (ou une carte vide d'un texel sans ombre).
     shadow: ShadowTarget,
+    /// Images avant de recréer la carte d'ombre ; 0 : rien à faire. Sous OpenGL,
+    /// les cartes NVIDIA n'ont qu'une petite mémoire pour écarter d'un coup les
+    /// pixels cachés, donnée aux profondeurs dans l'ordre de leur création : une
+    /// ombre de 1536 à 2304 de côté, créée avant l'image (fenêtre agrandie), la
+    /// prenait toute, et l'image coûtait trois fois plus.
+    shadow_late: u8,
     /// Ombre de la carte gardée à part de celle des mobiles : demande de
     /// copier une texture de profondeur, ce que wgpu ne sait pas faire sous GL
     /// (il la lit comme une couleur).
@@ -1047,6 +1056,7 @@ fn init_model_pipeline(
         lamps: GpuLamps::new(&device, &queue, None),
         lamps_source: None,
         shadow: shadow_target(&device, None, false),
+        shadow_late: 0,
         split_shadows: adapter.backend != wgpu::Backend::Gl,
         shadow_sampler: device.create_sampler(&SamplerDescriptor {
             label: Some("model_shadow"),
@@ -2011,7 +2021,9 @@ fn upload_scene(
         .sun
         .and(lighting.shadows.resolution())
         .map(|side| side.min(device.limits().max_texture_dimension_2d));
-    if pipeline.shadow.resolution != tile.unwrap_or(0) {
+    let late = pipeline.shadow_late == 1;
+    pipeline.shadow_late = pipeline.shadow_late.saturating_sub(1);
+    if pipeline.shadow.resolution != tile.unwrap_or(0) || (late && tile.is_some()) {
         pipeline.shadow = shadow_target(device, tile, pipeline.split_shadows);
         pipeline.shadow_zones = Default::default();
         pipeline.frame_stale = true;
@@ -2434,6 +2446,10 @@ fn prepare_model(
                 view_formats: &[],
             })
             .create_view(&TextureViewDescriptor::default());
+        // Les ombres s'y copient sur les autres systèmes, qui n'ont pas ce défaut.
+        if !pipeline.split_shadows {
+            pipeline.shadow_late = SHADOW_DELAY;
+        }
         commands.entity(entity).insert(ModelView {
             pipeline: id,
             overlay,
