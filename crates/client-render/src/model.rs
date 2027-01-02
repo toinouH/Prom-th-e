@@ -81,7 +81,13 @@ const _: () = assert!(ZONES == 4);
 const SHADOW_STRIDE: u64 = 256;
 const _: () = assert!(shadow::ShadowParams::SIZE as u64 <= SHADOW_STRIDE);
 /// Format de la carte d'ombre.
-const SHADOW_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+fn shadow_format() -> TextureFormat {
+    match std::env::var("FORMAT").as_deref() {
+        Ok("24") => TextureFormat::Depth24Plus,
+        Ok("16") => TextureFormat::Depth16Unorm,
+        _ => TextureFormat::Depth32Float,
+    }
+}
 
 /// Matériau d'une partie de maillage.
 #[derive(Clone, Debug, PartialEq)]
@@ -1261,7 +1267,7 @@ fn shadow_pipeline_descriptor(pipeline: &ModelPipeline) -> RenderPipelineDescrip
             ..default()
         },
         depth_stencil: Some(DepthStencilState {
-            format: SHADOW_FORMAT,
+            format: shadow_format(),
             depth_write_enabled: Some(true),
             depth_compare: Some(CompareFunction::LessEqual),
             stencil: default(),
@@ -1293,7 +1299,7 @@ fn shadow_target(device: &RenderDevice, resolution: Option<u32>, split: bool) ->
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: SHADOW_FORMAT,
+            format: shadow_format(),
             usage: TextureUsages::RENDER_ATTACHMENT | usage,
             view_formats: &[],
         });
