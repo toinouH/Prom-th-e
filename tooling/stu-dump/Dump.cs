@@ -2,6 +2,7 @@
 //! Parcours des fiches, d'un héros à ses graphes.
 
 using System.Globalization;
+using System.Text.RegularExpressions;
 using DataTool;
 using DataTool.DataModels;
 using DataTool.Helper;
@@ -201,6 +202,67 @@ internal static class Dump
         }
         File.WriteAllLines(Path.Combine(output, "index.tsv"), refused);
         Console.WriteLine($"{written} fiches écrites dans {output}, {refused.Count} illisibles (index.tsv).");
+        return 0;
+    }
+
+    /// Les fiches de quelques familles qui citent l'un des identifiants, comme
+    /// `01B,003:1BF9.01C,1BFA.01C`. Seules celles trouvées sont écrites. Chacune doit
+    /// être lue en entier (ses identifiants sont brouillés dans le fichier) : compter
+    /// quelques minutes pour tous les graphes du jeu.
+    public static int Citing(string game, string query, string output)
+    {
+        if (query.Split(':') is not [var families, var names])
+        {
+            Console.Error.WriteLine($"Recherche illisible : {query}.");
+            return 2;
+        }
+        // `1BF9.01C` s'écrit `000000001BF9.01C` dans une fiche, ou son seul numéro
+        // (7161) là où un graphe lit une variable.
+        var wanted = names.Split(',').ToDictionary(name => name, name =>
+        {
+            var number = uint.Parse(name.Split('.')[0], NumberStyles.HexNumber);
+            return new Regex($"\"{name.PadLeft(16, '0')}\"|\"m_identifier\": {number}\\b");
+        });
+        Open(game);
+        Directory.CreateDirectory(output);
+        var (read, found) = (0, 0);
+        using var index = new StreamWriter(Path.Combine(output, "index.tsv")) { AutoFlush = true };
+        foreach (var family in families.Split(','))
+        {
+            if (!Tool.TrackedFiles.TryGetValue(ushort.Parse(family, NumberStyles.HexNumber), out var keys))
+                continue;
+            Parallel.ForEach(keys.Order(), key =>
+            {
+                string text;
+                try
+                {
+                    using var data = STUHelper.OpenSTUSafe(key);
+                    if (data?.Instances is not [{ } main, ..])
+                        return;
+                    var json = new Json(new Dictionary<ulong, ulong>());
+                    json.Write(main);
+                    text = json.ToString();
+                }
+                // Illisible ou protégée : on passe.
+                catch (Exception)
+                {
+                    return;
+                }
+                Interlocked.Increment(ref read);
+                var cited = wanted.Where(one => one.Value.IsMatch(text));
+                var line = string.Join(' ', cited.Select(one => one.Key));
+                if (line.Length == 0)
+                    return;
+                var name = teResourceGUID.AsString(key);
+                File.WriteAllText(Path.Combine(output, name + ".json"), text);
+                lock (index)
+                {
+                    found++;
+                    index.WriteLine($"{name}\t{line}");
+                }
+            });
+        }
+        Console.WriteLine($"{read} fiches lues, {found} écrites dans {output} (index.tsv).");
         return 0;
     }
 

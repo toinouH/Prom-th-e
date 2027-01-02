@@ -19,6 +19,7 @@ dotnet target/stu-dump/stu-dump.dll <dossier de DataTool.dll> "C:\Program Files 
 - `0x…` : un héros par son identifiant (plusieurs robots ont le même nom) ;
 - `carte:<nom ou numéro>` : les entités posées sur une carte, avec leur place et leurs réglages, un fichier par variante ;
 - `famille:<numéro>` : toutes les fiches d'une famille (`0C5` : les modes de jeu), et dans `index.tsv` celles qui ne s'ouvrent pas.
+- `cite:<familles>:<identifiants>` : les fiches de ces familles qui citent l'un des identifiants, par exemple `cite:01B,003:1BF9.01C` ; `index.tsv` dit laquelle cite quoi.
 
 Une apparence remplace des effets, des sons et des modèles : son nom, dans la langue du jeu, ou `0x0B28000000000050` pour le mode « Overwatch Classic ».
 

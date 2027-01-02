@@ -14,7 +14,8 @@ internal static class Program
     private const string Usage =
         "Usage : stu-dump <dossier de DataTool.dll> <dossier du jeu> <héros, dans la langue du jeu, ou son identifiant 0x…> <dossier de sortie> [apparence]\n" +
         "        stu-dump <dossier de DataTool.dll> <dossier du jeu> carte:<nom ou numéro> <dossier de sortie>\n" +
-        "        stu-dump <dossier de DataTool.dll> <dossier du jeu> famille:<numéro, 0C5 pour les modes de jeu> <dossier de sortie>";
+        "        stu-dump <dossier de DataTool.dll> <dossier du jeu> famille:<numéro, 0C5 pour les modes de jeu> <dossier de sortie>\n" +
+        "        stu-dump <dossier de DataTool.dll> <dossier du jeu> cite:<familles>:<identifiants, 1BF9.01C,…> <dossier de sortie>";
 
     private static int Main(string[] args)
     {
@@ -64,6 +65,7 @@ internal static class Program
         {
             ["carte", var map] => Placed.Map(game, map, output),
             ["famille", var kind] => Dump.Family(game, kind, output),
+            ["cite", var query] => Dump.Citing(game, query, output),
             _ => Dump.Hero(game, hero, output, skin),
         };
 
