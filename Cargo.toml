@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["third_party/wgpu-hal", "third_party/bevy_winit"]
+exclude = ["third_party/wgpu-hal", "third_party/bevy_winit", "third_party/winit"]
 members = [
     "crates/client",
     "crates/client-assets",
@@ -91,6 +91,7 @@ promethee-pack = { path = "tooling/promethee-pack" }
 wgpu-hal = { path = "third_party/wgpu-hal" }
 # Windows : une souris rapide ne ralentit plus les images.
 bevy_winit = { path = "third_party/bevy_winit" }
+winit = { path = "third_party/winit" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
