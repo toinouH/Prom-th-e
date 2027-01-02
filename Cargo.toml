@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["third_party/wgpu-hal"]
+exclude = ["third_party/wgpu-hal", "third_party/bevy_winit"]
 members = [
     "crates/client",
     "crates/client-assets",
@@ -89,6 +89,8 @@ promethee-pack = { path = "tooling/promethee-pack" }
 [patch.crates-io]
 # OpenGL sous Windows : garde le contexte pris pendant toute une image.
 wgpu-hal = { path = "third_party/wgpu-hal" }
+# Windows : une souris rapide ne ralentit plus les images.
+bevy_winit = { path = "third_party/bevy_winit" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
