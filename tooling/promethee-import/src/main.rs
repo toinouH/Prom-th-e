@@ -1006,7 +1006,10 @@ fn write_range(
             folder.display()
         ));
     }
-    let range = promethee_import::range::read(map, robot)?;
+    // Le paquet porte le nom de la carte.
+    let full = folder.canonicalize().map_err(|e| e.to_string())?;
+    let name = full.file_name().and_then(|name| name.to_str());
+    let range = promethee_import::range::read(name.unwrap_or_default(), map, robot)?;
     println!(
         "{} robot(s), départ : {:?}, arme : {:?}",
         range.robots.len(),

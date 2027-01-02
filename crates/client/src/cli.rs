@@ -40,6 +40,7 @@ options :
   --size <LxH>     taille de la fenêtre en pixels, par exemple 1920x1080
   --turn <deg/s>   tourne la caméra toute seule, pour mesurer la fluidité
   --play           le héros court, saute et tire tout seul, pour la même raison
+  --menu           ouvre le menu des réglages au lancement, pour le mesurer aussi
   -h, --help       affiche cette aide
 
 Les autres réglages sont dans promethee.toml, à côté de l'exécutable.
@@ -76,6 +77,7 @@ pub struct Options {
     pub size: Option<(u32, u32)>,
     /// Le héros joue tout seul.
     pub play: bool,
+    pub menu: bool,
     pub orbit: bool,
     pub help: bool,
 }
@@ -139,6 +141,7 @@ where
                 options.size = Some(size);
             }
             "--play" => options.play = true,
+            "--menu" => options.menu = true,
             "--orbit" => options.orbit = true,
             "--no-hero" => options.hero = Some(String::new()),
             "--hero" => {

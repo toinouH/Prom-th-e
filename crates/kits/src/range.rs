@@ -36,6 +36,12 @@ pub struct RangeFile {
 pub struct Spot {
     pub position: [f32; 3],
     pub yaw: f32,
+    /// Un robot qui tire, droit devant lui.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fires: bool,
+    /// Un robot qui reste sur place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -101,6 +107,8 @@ impl RangeFile {
         let place = |spot: &Spot| Place {
             position: spot.position,
             yaw: spot.yaw,
+            fires: spot.fires,
+            still: spot.still,
         };
         let places: Vec<_> = self.robots.iter().map(place).collect();
         let arms = self.arms.map(|arms| Bolts {

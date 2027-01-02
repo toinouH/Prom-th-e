@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use crate::abilities::{Abilities, Field};
 use crate::bomb::{Bomb, Flight};
 use crate::collision::{CollisionMesh, SPAWN_CLEARANCE, flags};
-use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, faded, guided, middle, trace};
+use crate::combat::{Hit, Shot, ShotKind, aim, body_distance, faded, guided, trace};
 use crate::heroes::{Kit, Rockets};
 use crate::mover::Mover;
 use crate::{Command, PlayerState, step_in};
@@ -29,10 +29,14 @@ pub const FIRST_BOT: u32 = 1;
 pub const MAX_BOTS: usize = 64;
 
 /// Place d'un robot : ses pieds, et où il regarde.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Place {
     pub position: [f32; 3],
     pub yaw: f32,
+    /// Il tire, toujours droit devant lui.
+    pub fires: bool,
+    /// Il reste sur place.
+    pub still: bool,
 }
 
 /// Arme d'un robot : des balles qu'on voit venir.
@@ -49,12 +53,11 @@ pub struct Bolts {
     pub far: f32,
 }
 
-/// Un robot armé tire des salves de ce nombre de balles, avec cette pause.
-/// Choix de Prométhée, comme la distance où il voit et un robot armé sur trois.
+/// Un robot armé tire des salves de ce nombre de balles, avec cette pause, tant
+/// qu'un joueur est assez près pour le voir. Choix de Prométhée.
 const SALVO: u32 = 8;
 const PAUSE: f32 = 2.5;
-const SIGHT: f32 = 30.0;
-const ARMED: usize = 3;
+const SIGHT: f32 = 80.0;
 
 /// Un joueur, pour ce que le reste du monde lui fait. Ses points de vie sont
 /// ceux de [`crate::abilities::AbilityState::hurt`].
@@ -290,7 +293,7 @@ impl Arena {
         arena
     }
 
-    /// Les robots d'une carte, à leur place. Un sur [`ARMED`] tire.
+    /// Les robots d'une carte, à leur place.
     pub fn placed(places: &[Place], arms: Option<Bolts>, world: Option<&CollisionMesh>) -> Self {
         let bots = places
             .iter()
@@ -313,9 +316,9 @@ impl Arena {
                     },
                     health: BOT_HEALTH,
                     home,
-                    way: i8::from(index % 2 == 1),
+                    way: i8::from(index % 2 == 1 && !place.still),
                     respawn: 0.0,
-                    armed: index % ARMED == 0,
+                    armed: place.fires,
                     salvo: 0,
                     wait: PAUSE,
                     history: VecDeque::new(),
@@ -477,7 +480,7 @@ impl Arena {
         }
     }
 
-    /// Les robots armés tirent sur le joueur le plus proche qu'ils voient.
+    /// Les robots armés tirent droit devant eux, qu'on y soit ou non.
     fn shoot(
         &mut self,
         dt: f32,
@@ -494,24 +497,15 @@ impl Arena {
             }
             let [x, y, z] = bot.state.position;
             let from = [x, y + EYES * 0.75, z];
-            let seen = fighters.iter().filter(|fighter| fighter.alive());
-            let seen = seen.filter_map(|fighter| {
-                let to = middle(fighter.feet);
-                let path = [0, 1, 2].map(|k| to[k] - from[k]);
-                let distance = path.iter().map(|k| k * k).sum::<f32>().sqrt();
-                if !(0.1..=SIGHT).contains(&distance) {
-                    return None;
-                }
-                let direction = path.map(|k| k / distance);
-                let target = [(fighter.id, fighter.feet)];
-                let clear = trace(from, direction, SIGHT, world, target).target;
-                clear.map(|_| (distance, direction))
-            });
-            let Some((_, direction)) = seen.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            let near = |fighter: &Fighter| {
+                let path = [0, 1, 2].map(|k| fighter.feet[k] - from[k]);
+                path.iter().map(|k| k * k).sum::<f32>() <= SIGHT * SIGHT
+            };
+            if !fighters.iter().any(near) {
                 (bot.salvo, bot.wait) = (0, 0.25);
                 continue;
-            };
-            bot.state.yaw = direction[0].atan2(direction[2]);
+            }
+            let direction = [bot.state.yaw.sin(), 0.0, bot.state.yaw.cos()];
             bot.salvo += 1;
             bot.wait += arms.interval;
             if bot.salvo >= SALVO {
@@ -892,13 +886,15 @@ mod tests {
         }
     }
 
-    /// Le robot armé tire sur le joueur qu'il voit, le met à terre, puis le
-    /// joueur se relève ; un mur l'abrite.
+    /// Le robot armé tire droit devant lui : il met à terre qui s'y tient, qui se
+    /// relève ensuite, et laisse celui d'à côté ; un mur abrite.
     #[test]
-    fn an_armed_robot_shoots_who_it_sees() {
+    fn an_armed_robot_shoots_straight_ahead() {
         let place = Place {
             position: [0.0, 0.0, 10.0],
-            yaw: 0.0,
+            yaw: std::f32::consts::PI,
+            fires: true,
+            still: true,
         };
         let mut arena = Arena::placed(&[place], Some(BOLTS), None);
         let mut player = [fighter([0.0; 3])];
@@ -912,6 +908,15 @@ mod tests {
         }
         assert!(bolts as u32 >= SALVO && worst >= 150.0 && back);
 
+        let mut arena = Arena::placed(&[place], Some(BOLTS), None);
+        let mut player = [fighter([3.0, 0.0, 0.0])];
+        let mut bolts = 0;
+        for tick in 1..600 {
+            bolts += arena.step(tick, DT, None, &mut player).len();
+        }
+        assert!(bolts as u32 >= SALVO && arena.bots[0].state.yaw == place.yaw);
+        assert_eq!(player[0].hurt, 0.0);
+
         let wall = [
             [-9.0, 0.0, 5.0],
             [9.0, 0.0, 5.0],
@@ -922,7 +927,7 @@ mod tests {
         let mut arena = Arena::placed(&[place], Some(BOLTS), Some(&wall));
         let mut player = [fighter([0.0; 3])];
         for tick in 1..600 {
-            assert!(arena.step(tick, DT, Some(&wall), &mut player).is_empty());
+            arena.step(tick, DT, Some(&wall), &mut player);
         }
         assert_eq!(player[0].hurt, 0.0);
     }

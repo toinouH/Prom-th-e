@@ -1,0 +1,30 @@
+# Robots qu'aucune fiche lisible du jeu ne place : la logique du champ de tir est
+# du côté du serveur. Relevés en jeu par un joueur, puis mesurés sur la carte.
+# `map` est le nom du paquet ; positions en mètres, `yaw` en radians. Ils restent
+# sur place, regardent toujours du même côté, et tirent tout droit s'ils tirent.
+
+# Renfoncement bleu, face à la salle de départ.
+[[robot]]
+map = "practice-range"
+position = [42.9, 2.0, 5.9]
+yaw = -0.63
+fires = false
+
+[[robot]]
+map = "practice-range"
+position = [45.2, 2.0, 9.15]
+yaw = -0.63
+fires = false
+
+# Hangar sous la structure jaune, dos au mur gris.
+[[robot]]
+map = "practice-range"
+position = [82.7, -2.0, -11.7]
+yaw = -0.63
+fires = true
+
+[[robot]]
+map = "practice-range"
+position = [86.0, -2.0, -9.5]
+yaw = -0.63
+fires = true

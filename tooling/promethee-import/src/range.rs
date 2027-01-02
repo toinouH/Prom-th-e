@@ -56,6 +56,8 @@ impl Placed {
             position: [self.position.x, self.position.y, self.position.z],
             // Tout est posé debout.
             yaw: turn(2.0 * self.rotation.y.atan2(self.rotation.w)),
+            fires: false,
+            still: false,
         }
     }
 }
@@ -107,6 +109,34 @@ fn places(folder: &Path) -> Result<(Vec<Spot>, Option<Spot>), String> {
         return Err(format!("{} : aucun robot posé", folder.display()));
     }
     Ok(best)
+}
+
+/// Robots que le jeu place sans que ses fichiers le disent, relevés en jeu.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Noted {
+    robot: Vec<NotedRobot>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotedRobot {
+    map: String,
+    position: [f32; 3],
+    yaw: f32,
+    fires: bool,
+}
+
+fn noted(name: &str) -> impl Iterator<Item = Spot> {
+    let table = include_str!("../data/robots.toml");
+    let table: Noted = toml::from_str(table).expect("table livrée");
+    let own = table.robot.into_iter().filter(move |one| one.map == name);
+    own.map(|one| Spot {
+        position: one.position,
+        yaw: one.yaw,
+        fires: one.fires,
+        still: true,
+    })
 }
 
 /// Arme du premier graphe qui tire une salve aux réglages fixes.
@@ -165,8 +195,9 @@ fn volley(graph: &Value) -> Option<ArmsEntry> {
 }
 
 /// `map` : export des entités de la carte ; `robot` : export d'un robot.
-pub fn read(map: &Path, robot: Option<&Path>) -> Result<RangeFile, String> {
-    let (robots, start) = places(map)?;
+pub fn read(name: &str, map: &Path, robot: Option<&Path>) -> Result<RangeFile, String> {
+    let (mut robots, start) = places(map)?;
+    robots.extend(noted(name));
     Ok(RangeFile {
         format: FORMAT,
         start,

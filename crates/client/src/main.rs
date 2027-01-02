@@ -244,6 +244,9 @@ fn main() {
                 play: options.play,
             });
         app.world_mut().resource_mut::<sim::Game>().local.kit = kit;
+        if let Some(mut menu) = app.world_mut().get_resource_mut::<menu::Menu>() {
+            menu.open = options.menu;
+        }
         if measuring {
             // Images comparables d'une version à l'autre : ni robots, ni
             // interface, et la caméra derrière le héros.
