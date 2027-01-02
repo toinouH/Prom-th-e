@@ -212,7 +212,7 @@ impl ShadowQuality {
         match self {
             Self::Off => None,
             Self::Low => Some(1024),
-            Self::Medium => Some(2048),
+            Self::Medium => Some(std::env::var("OMBRE").ok().and_then(|v| v.parse().ok()).unwrap_or(2048)),
             Self::High => Some(4096),
         }
     }
